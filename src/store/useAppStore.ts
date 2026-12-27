@@ -16,6 +16,7 @@ export type AppStage = "splash" | "onboarding" | "auth" | "dashboard";
 export type DashboardSection =
   | "home"
   | "all"
+  | "recent"
   | "favorites"
   | "trash"
   | "folders"
@@ -24,6 +25,7 @@ export type DashboardSection =
   | "support";
 
 export type SortOrder = "latest" | "oldest" | "title";
+export type LibraryViewMode = "grid" | "list";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -37,11 +39,14 @@ interface AppState {
   hasCompletedOnboarding: boolean;
   isAuthenticated: boolean;
   sortBy: SortOrder;
+  viewMode: LibraryViewMode;
 
   // Ephemeral UI & Lifecycle State
   hydrated: boolean;
   appStage: AppStage;
   activeSection: DashboardSection;
+  activeFolderId: string | null;
+  expandedFolderIds: string[];
   sidebarOpen: boolean;
   searchQuery: string;
   userProfile: UserProfileRecord | null;
@@ -57,12 +62,17 @@ interface AppState {
   toggleLocale: () => void;
   setAppStage: (stage: AppStage) => void;
   setActiveSection: (section: DashboardSection) => void;
+  setActiveFolderId: (folderId: string | null) => void;
+  toggleFolderExpanded: (folderId: string) => void;
+  expandFolder: (folderId: string) => void;
   setSidebarOpen: (open: boolean) => void;
   setSearchQuery: (q: string) => void;
   setSortBy: (sort: SortOrder) => void;
+  setViewMode: (mode: LibraryViewMode) => void;
   setDeferredInstallPrompt: (event: BeforeInstallPromptEvent | null) => void;
   setIsPwaInstalled: (installed: boolean) => void;
   showToast: (message: string | null) => void;
+  refreshUserProfile: () => Promise<void>;
 
   // Lifecycle & Auth Actions
   initializeSession: () => Promise<void>;
@@ -110,10 +120,13 @@ export const useAppStore = create<AppState>()(
       hasCompletedOnboarding: false,
       isAuthenticated: false,
       sortBy: "latest",
+      viewMode: "grid",
 
       hydrated: false,
       appStage: "splash",
       activeSection: "home",
+      activeFolderId: null,
+      expandedFolderIds: [],
       sidebarOpen: false,
       searchQuery: "",
       userProfile: null,
@@ -152,14 +165,42 @@ export const useAppStore = create<AppState>()(
 
       setAppStage: (appStage) => set({ appStage }),
       setActiveSection: (activeSection) =>
-        set({ activeSection, sidebarOpen: false }),
+        set((state) => ({
+          activeSection,
+          activeFolderId:
+            activeSection === "folders" ? state.activeFolderId : null,
+          sidebarOpen: false,
+        })),
+      setActiveFolderId: (activeFolderId) =>
+        set({
+          activeFolderId,
+          activeSection: "folders",
+          sidebarOpen: false,
+        }),
+      toggleFolderExpanded: (folderId) =>
+        set((state) => ({
+          expandedFolderIds: state.expandedFolderIds.includes(folderId)
+            ? state.expandedFolderIds.filter((id) => id !== folderId)
+            : [...state.expandedFolderIds, folderId],
+        })),
+      expandFolder: (folderId) =>
+        set((state) =>
+          state.expandedFolderIds.includes(folderId)
+            ? state
+            : { expandedFolderIds: [...state.expandedFolderIds, folderId] }
+        ),
       setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
       setSearchQuery: (searchQuery) => set({ searchQuery }),
       setSortBy: (sortBy) => set({ sortBy }),
+      setViewMode: (viewMode) => set({ viewMode }),
       setDeferredInstallPrompt: (deferredInstallPrompt) =>
         set({ deferredInstallPrompt }),
       setIsPwaInstalled: (isPwaInstalled) => set({ isPwaInstalled }),
       showToast: (statusToast) => set({ statusToast }),
+      refreshUserProfile: async () => {
+        const profile = await getActiveUserProfile();
+        if (profile) set({ userProfile: profile });
+      },
 
       initializeSession: async () => {
         const profile = await getActiveUserProfile();
@@ -324,6 +365,7 @@ export const useAppStore = create<AppState>()(
         hasCompletedOnboarding: state.hasCompletedOnboarding,
         isAuthenticated: state.isAuthenticated,
         sortBy: state.sortBy,
+        viewMode: state.viewMode,
       }),
     }
   )

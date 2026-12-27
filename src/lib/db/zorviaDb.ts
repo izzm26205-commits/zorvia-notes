@@ -2,6 +2,7 @@ import Dexie, { type Table } from "dexie";
 
 export type PlanType = "FREE" | "PRO" | "TEAM";
 export type AuthMode = "guest" | "google" | "email";
+export type PageOrientation = "portrait" | "landscape";
 
 export interface FolderRecord {
   id: string;
@@ -9,6 +10,7 @@ export interface FolderRecord {
   color: string;
   icon: string;
   parentId: string | null;
+  sortOrder?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -16,12 +18,18 @@ export interface FolderRecord {
 export interface NotebookRecord {
   id: string;
   title: string;
+  subjectTag?: string;
   folderId: string | null;
   coverColor: string;
   coverTheme: string;
+  coverDesignId?: string;
   templateId: string;
+  paperColor?: string;
+  orientation?: PageOrientation;
   isFavorite: boolean;
   isTrashed: boolean;
+  trashedAt?: number | null;
+  lastOpenedAt?: number | null;
   pageCount: number;
   previewThumbnail?: string;
   createdAt: number;
@@ -34,8 +42,12 @@ export interface PageRecord {
   pageNumber: number;
   templateId: string;
   backgroundColor: string;
+  orientation?: PageOrientation;
   width: number;
   height: number;
+  isBookmarked?: boolean;
+  bookmarkLabel?: string;
+  textContent?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -96,6 +108,9 @@ export interface UserProfileRecord {
 export const GOOGLE_DRIVE_FILE_SCOPE =
   "https://www.googleapis.com/auth/drive.file";
 
+export const TRASH_RETENTION_DAYS = 30;
+export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
 export const DEFAULT_ENTITLEMENTS: Pick<
   UserProfileRecord,
   "plan_type" | "storage_limit_gb" | "ai_daily_credits" | "ai_credits_max"
@@ -125,6 +140,46 @@ export class ZorviaDatabase extends Dexie {
       audioRecordings: "id, notebookId, pageId, createdAt",
       userProfile: "id, authMode, email, updatedAt",
     });
+
+    this.version(2)
+      .stores({
+        folders: "id, name, parentId, sortOrder, createdAt, updatedAt",
+        notebooks:
+          "id, title, subjectTag, folderId, isFavorite, isTrashed, trashedAt, lastOpenedAt, createdAt, updatedAt",
+        pages:
+          "id, notebookId, pageNumber, isBookmarked, createdAt, updatedAt",
+        strokes: "id, pageId, notebookId, brushId, createdAt",
+        audioRecordings: "id, notebookId, pageId, createdAt",
+        userProfile: "id, authMode, email, updatedAt",
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table<NotebookRecord>("notebooks")
+          .toCollection()
+          .modify((nb) => {
+            if (nb.subjectTag === undefined) nb.subjectTag = "";
+            if (!nb.orientation) nb.orientation = "portrait";
+            if (!nb.coverDesignId) nb.coverDesignId = "cosmic-violet";
+            if (!nb.paperColor) nb.paperColor = "#FFFFFF";
+            if (nb.trashedAt === undefined) {
+              nb.trashedAt = nb.isTrashed ? nb.updatedAt || Date.now() : null;
+            }
+            if (nb.lastOpenedAt === undefined) nb.lastOpenedAt = nb.updatedAt;
+          });
+
+        await tx
+          .table<PageRecord>("pages")
+          .toCollection()
+          .modify((page) => {
+            if (!page.orientation) {
+              page.orientation =
+                page.width > page.height ? "landscape" : "portrait";
+            }
+            if (page.isBookmarked === undefined) page.isBookmarked = false;
+            if (page.bookmarkLabel === undefined) page.bookmarkLabel = "";
+            if (page.textContent === undefined) page.textContent = "";
+          });
+      });
   }
 }
 
@@ -188,11 +243,12 @@ export async function upsertActiveUserProfile(
 export async function getDashboardCounts(): Promise<{
   allNotes: number;
   favorites: number;
+  recent: number;
   trash: number;
   folders: number;
 }> {
   if (typeof window === "undefined") {
-    return { allNotes: 0, favorites: 0, trash: 0, folders: 0 };
+    return { allNotes: 0, favorites: 0, recent: 0, trash: 0, folders: 0 };
   }
   const db = getZorviaDb();
   const [notebooks, folders] = await Promise.all([
@@ -203,6 +259,8 @@ export async function getDashboardCounts(): Promise<{
   let allNotes = 0;
   let favorites = 0;
   let trash = 0;
+  let recent = 0;
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
 
   for (const nb of notebooks) {
     if (nb.isTrashed) {
@@ -210,8 +268,10 @@ export async function getDashboardCounts(): Promise<{
     } else {
       allNotes += 1;
       if (nb.isFavorite) favorites += 1;
+      const lastTouch = nb.lastOpenedAt ?? nb.updatedAt;
+      if (lastTouch >= sevenDaysAgo) recent += 1;
     }
   }
 
-  return { allNotes, favorites, trash, folders };
+  return { allNotes, favorites, recent, trash, folders };
 }

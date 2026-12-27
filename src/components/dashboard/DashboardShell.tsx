@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useLiveQuery } from "dexie-react-hooks";
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,35 +10,67 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Cloud,
   Crown,
   FilePlus2,
   FileText,
   Folder,
   FolderPlus,
+  HardDrive,
   Headphones,
   Home,
-  ImagePlus,
+  LayoutGrid,
+  List,
   Menu,
   Mic,
   Paperclip,
+  Pencil,
   Plus,
-  Search,
   Settings,
   Sparkles,
   Star,
   Trash2,
   User,
-  Wallet,
   X,
   Zap,
 } from "lucide-react";
-import { AppBrandLogo } from "@/components/shared/AppBrandLogo";
-import { ThemeAndLangControls } from "@/components/shared/ThemeAndLangControls";
-import { GoogleOAuthModal } from "@/components/shared/GoogleOAuthModal";
+import { ConfirmModal } from "@/components/dashboard/ConfirmModal";
+import { CreateNotebookModal } from "@/components/dashboard/CreateNotebookModal";
+import { FolderModal } from "@/components/dashboard/FolderModal";
+import { FolderTree } from "@/components/dashboard/FolderTree";
+import { MoveToModal } from "@/components/dashboard/MoveToModal";
+import { NotebookCard } from "@/components/dashboard/NotebookCard";
 import { SettingsView } from "@/components/dashboard/SettingsView";
+import { SmartSearchBar } from "@/components/dashboard/SmartSearchBar";
+import { AppBrandLogo } from "@/components/shared/AppBrandLogo";
+import { GoogleOAuthModal } from "@/components/shared/GoogleOAuthModal";
+import { ThemeAndLangControls } from "@/components/shared/ThemeAndLangControls";
 import { useTranslation } from "@/hooks/useTranslation";
-import { getDashboardCounts } from "@/lib/db/zorviaDb";
+import {
+  calculateStorageUsage,
+  createFolder,
+  createNotebook,
+  createQuickNote,
+  deleteFolder,
+  deleteNotebookPermanently,
+  duplicateNotebook,
+  emptyTrash,
+  formatStorageBytes,
+  getFolderBreadcrumbs,
+  moveNotebookToFolder,
+  purgeExpiredTrash,
+  restoreNotebook,
+  toggleNotebookFavorite,
+  trashNotebook,
+  updateFolder,
+  updateNotebook,
+} from "@/lib/db/workspaceService";
+import {
+  getZorviaDb,
+  type FolderRecord,
+  type NotebookRecord,
+} from "@/lib/db/zorviaDb";
 import {
   useAppStore,
   type DashboardSection,
@@ -44,52 +78,161 @@ import {
 } from "@/store/useAppStore";
 
 export function DashboardShell() {
-  const { t, isRTL } = useTranslation();
+  const { t, locale, isRTL } = useTranslation();
+  const router = useRouter();
 
   const activeSection = useAppStore((s) => s.activeSection);
   const setActiveSection = useAppStore((s) => s.setActiveSection);
+  const activeFolderId = useAppStore((s) => s.activeFolderId);
+  const setActiveFolderId = useAppStore((s) => s.setActiveFolderId);
+  const expandFolder = useAppStore((s) => s.expandFolder);
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
   const setSidebarOpen = useAppStore((s) => s.setSidebarOpen);
-  const searchQuery = useAppStore((s) => s.searchQuery);
-  const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const sortBy = useAppStore((s) => s.sortBy);
   const setSortBy = useAppStore((s) => s.setSortBy);
+  const viewMode = useAppStore((s) => s.viewMode);
+  const setViewMode = useAppStore((s) => s.setViewMode);
   const userProfile = useAppStore((s) => s.userProfile);
   const linkGoogleDrive = useAppStore((s) => s.linkGoogleDrive);
+  const refreshUserProfile = useAppStore((s) => s.refreshUserProfile);
   const statusToast = useAppStore((s) => s.statusToast);
   const showToast = useAppStore((s) => s.showToast);
 
-  const [counts, setCounts] = useState({
-    allNotes: 0,
-    favorites: 0,
-    trash: 0,
-    folders: 0,
-  });
   const [notifOpen, setNotifOpen] = useState(false);
   const [googleModalOpen, setGoogleModalOpen] = useState(false);
   const [aiInput, setAiInput] = useState("");
 
+  // Modals state
+  const [notebookModal, setNotebookModal] = useState<{
+    open: boolean;
+    editing: NotebookRecord | null;
+    defaultFolderId: string | null;
+  }>({ open: false, editing: null, defaultFolderId: null });
+
+  const [folderModal, setFolderModal] = useState<{
+    open: boolean;
+    editing: FolderRecord | null;
+    defaultParentId: string | null;
+  }>({ open: false, editing: null, defaultParentId: null });
+
+  const [moveModal, setMoveModal] = useState<{
+    open: boolean;
+    notebook: NotebookRecord | null;
+  }>({ open: false, notebook: null });
+
+  const [confirmState, setConfirmState] = useState<
+    | { type: "delete-notebook"; notebook: NotebookRecord }
+    | { type: "empty-trash" }
+    | { type: "delete-folder"; folder: FolderRecord }
+    | null
+  >(null);
+
+  // Auto-purge trash items older than 30 days on dashboard mount
   useEffect(() => {
-    getDashboardCounts()
-      .then(setCounts)
-      .catch(() => {});
-  }, [activeSection]);
+    purgeExpiredTrash().catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!statusToast) return;
-    const timer = setTimeout(() => showToast(null), 3400);
+    const timer = setTimeout(() => showToast(null), 3200);
     return () => clearTimeout(timer);
   }, [statusToast, showToast]);
 
-  const FolderChevron = isRTL ? ChevronLeft : ChevronRight;
+  // Live IndexedDB queries via dexie-react-hooks
+  const foldersRaw = useLiveQuery(() => getZorviaDb().folders.toArray(), []);
+  const notebooksRaw = useLiveQuery(
+    () => getZorviaDb().notebooks.toArray(),
+    []
+  );
+  const storageLimitGb = userProfile?.storage_limit_gb ?? 10;
+  const storageStats = useLiveQuery(
+    () => calculateStorageUsage(storageLimitGb),
+    [storageLimitGb, foldersRaw?.length, notebooksRaw?.length]
+  );
+
+  const folders = useMemo(() => foldersRaw ?? [], [foldersRaw]);
+  const notebooks = useMemo(() => notebooksRaw ?? [], [notebooksRaw]);
+
+  const folderMap = useMemo(
+    () => new Map(folders.map((f) => [f.id, f])),
+    [folders]
+  );
+
+  const [mountTime] = useState(() => Date.now());
+  const sevenDaysAgo = mountTime - 7 * 24 * 60 * 60 * 1000;
+
+  // Live badge counts
+  const counts = useMemo(() => {
+    let allNotes = 0;
+    let favorites = 0;
+    let recent = 0;
+    let trash = 0;
+    for (const nb of notebooks) {
+      if (nb.isTrashed) {
+        trash += 1;
+      } else {
+        allNotes += 1;
+        if (nb.isFavorite) favorites += 1;
+        if ((nb.lastOpenedAt ?? nb.updatedAt) >= sevenDaysAgo) recent += 1;
+      }
+    }
+    return { allNotes, favorites, recent, trash };
+  }, [notebooks, sevenDaysAgo]);
+
+  // Breadcrumb trail for current folder
+  const breadcrumbs = useMemo(
+    () =>
+      activeSection === "folders"
+        ? getFolderBreadcrumbs(activeFolderId, folders)
+        : [],
+    [activeSection, activeFolderId, folders]
+  );
+
+  // Subfolders inside current folder view
+  const childFolders = useMemo(() => {
+    if (activeSection !== "folders") return [];
+    return folders
+      .filter((f) => f.parentId === (activeFolderId ?? null))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [activeSection, activeFolderId, folders]);
+
+  // Filtered & sorted notebooks for active section
+  const visibleNotebooks = useMemo(() => {
+    let list = notebooks.filter((nb) => {
+      switch (activeSection) {
+        case "trash":
+          return nb.isTrashed;
+        case "favorites":
+          return !nb.isTrashed && nb.isFavorite;
+        case "recent":
+          return (
+            !nb.isTrashed && (nb.lastOpenedAt ?? nb.updatedAt) >= sevenDaysAgo
+          );
+        case "folders":
+          return !nb.isTrashed && nb.folderId === (activeFolderId ?? null);
+        default:
+          return !nb.isTrashed;
+      }
+    });
+
+    list = [...list].sort((a, b) => {
+      if (sortBy === "title") return a.title.localeCompare(b.title);
+      const timeA = a.lastOpenedAt ?? a.updatedAt;
+      const timeB = b.lastOpenedAt ?? b.updatedAt;
+      return sortBy === "oldest" ? timeA - timeB : timeB - timeA;
+    });
+
+    return list;
+  }, [notebooks, activeSection, activeFolderId, sortBy, sevenDaysAgo]);
+
   const SendArrow = isRTL ? ArrowLeft : ArrowRight;
+  const CrumbChevron = isRTL ? ChevronLeft : ChevronRight;
 
   const primaryNav: Array<{
     id: DashboardSection;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
-    hasChevron?: boolean;
   }> = [
     { id: "home", label: t.dashboard.nav.home, icon: Home },
     {
@@ -97,6 +240,12 @@ export function DashboardShell() {
       label: t.dashboard.nav.allNotes,
       icon: FileText,
       badge: counts.allNotes,
+    },
+    {
+      id: "recent",
+      label: t.dashboard.navRecent,
+      icon: Clock,
+      badge: counts.recent,
     },
     {
       id: "favorites",
@@ -109,12 +258,6 @@ export function DashboardShell() {
       label: t.dashboard.nav.trash,
       icon: Trash2,
       badge: counts.trash,
-    },
-    {
-      id: "folders",
-      label: t.dashboard.nav.folders,
-      icon: Folder,
-      hasChevron: true,
     },
   ];
 
@@ -132,6 +275,16 @@ export function DashboardShell() {
     showToast(`${label} — ${t.common.comingSoonModule}`);
   };
 
+  const handleQuickNote = async () => {
+    const nb = await createQuickNote({
+      locale,
+      folderId: activeSection === "folders" ? activeFolderId : null,
+    });
+    await refreshUserProfile();
+    showToast(t.workspace.toasts.quickNoteCreated);
+    router.push(`/notebook/${nb.id}`);
+  };
+
   const handleAiBarSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!aiInput.trim()) return;
@@ -143,11 +296,15 @@ export function DashboardShell() {
     setAiInput("");
   };
 
+  const usedBytes = storageStats?.usedBytes ?? userProfile?.storage_used_bytes ?? 0;
+  const percentUsed = storageStats?.percentUsed ?? 0;
+  const formattedUsed = formatStorageBytes(usedBytes, locale);
+
   const sidebarContent = (
-    <div className="h-full flex flex-col justify-between p-4 select-none">
-      <div>
-        {/* Official App Icon at top of Sidebar matching reference */}
-        <div className="flex items-center justify-between px-2 pt-1 pb-5">
+    <div className="h-full flex flex-col justify-between p-4 select-none overflow-y-auto">
+      <div className="space-y-4">
+        {/* Official App Icon at top of Sidebar */}
+        <div className="flex items-center justify-between px-2 pt-1 pb-2">
           <div className="flex items-center gap-3">
             <AppBrandLogo size="md" />
             <div>
@@ -173,7 +330,7 @@ export function DashboardShell() {
         </div>
 
         {/* Primary Nav */}
-        <nav className="space-y-1.5" aria-label="Primary navigation">
+        <nav className="space-y-1" aria-label="Primary navigation">
           {primaryNav.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
@@ -182,7 +339,7 @@ export function DashboardShell() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSection(item.id)}
-                className={`w-full h-11 px-3.5 rounded-2xl flex items-center justify-between text-sm font-medium transition-all cursor-pointer ${
+                className={`w-full h-10 px-3.5 rounded-2xl flex items-center justify-between text-xs sm:text-sm font-medium transition-all cursor-pointer ${
                   active
                     ? "zorvia-btn-primary font-semibold"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/10"
@@ -203,18 +360,41 @@ export function DashboardShell() {
                     {item.badge}
                   </span>
                 )}
-                {item.hasChevron && (
-                  <FolderChevron className="w-4 h-4 opacity-70" />
-                )}
               </button>
             );
           })}
         </nav>
 
-        <div className="my-4 h-px bg-[var(--border-subtle)]" />
+        <div className="h-px bg-[var(--border-subtle)]" />
+
+        {/* Collapsible Nested Folder Tree */}
+        <FolderTree
+          folders={folders}
+          notebooks={notebooks}
+          onCreateSubfolder={(parentId) => {
+            if (parentId) expandFolder(parentId);
+            setFolderModal({
+              open: true,
+              editing: null,
+              defaultParentId: parentId,
+            });
+          }}
+          onEditFolder={(folder) =>
+            setFolderModal({
+              open: true,
+              editing: folder,
+              defaultParentId: folder.parentId,
+            })
+          }
+          onDeleteFolder={(folder) =>
+            setConfirmState({ type: "delete-folder", folder })
+          }
+        />
+
+        <div className="h-px bg-[var(--border-subtle)]" />
 
         {/* Secondary Nav */}
-        <nav className="space-y-1.5" aria-label="Secondary navigation">
+        <nav className="space-y-1" aria-label="Secondary navigation">
           {secondaryNav.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
@@ -223,7 +403,7 @@ export function DashboardShell() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSection(item.id)}
-                className={`w-full h-10 px-3.5 rounded-2xl flex items-center gap-3 text-sm font-medium transition-all cursor-pointer ${
+                className={`w-full h-9 px-3.5 rounded-2xl flex items-center gap-3 text-xs sm:text-sm font-medium transition-all cursor-pointer ${
                   active
                     ? "zorvia-btn-primary font-semibold"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/10"
@@ -237,15 +417,15 @@ export function DashboardShell() {
         </nav>
       </div>
 
-      {/* Bottom Profile + Plan + Storage/Credits Card matching reference */}
-      <div className="space-y-2.5 pt-4 border-t border-[var(--border-subtle)]">
+      {/* Bottom Profile + Live Storage Quota Card (10GB Free Tier) */}
+      <div className="space-y-2.5 pt-4 mt-4 border-t border-[var(--border-subtle)]">
         <button
           type="button"
           onClick={() => setActiveSection("settings")}
           className="w-full flex items-center gap-2.5 p-2 rounded-2xl hover:bg-violet-500/10 transition-colors text-start cursor-pointer"
         >
-          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-violet-500/35 to-indigo-600/35 border border-violet-400/40 flex items-center justify-center text-[var(--text-primary)] shrink-0">
-            <User className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-full bg-gradient-to-br from-violet-500/35 to-indigo-600/35 border border-violet-400/40 flex items-center justify-center text-[var(--text-primary)] shrink-0">
+            <User className="w-4 h-4" />
           </div>
           <div className="min-w-0 flex-1">
             <div className="text-xs font-bold text-[var(--text-primary)] truncate">
@@ -261,47 +441,79 @@ export function DashboardShell() {
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveSection("settings")}
-          className="zorvia-btn-primary w-full h-10 rounded-full text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>{t.dashboard.userCard.upgradePlan}</span>
-        </button>
-
-        <div className="rounded-2xl p-3 bg-[var(--bg-input)] border border-[var(--border-glass)] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-violet-500/15 flex items-center justify-center text-violet-600 dark:text-violet-400 shrink-0">
-              <Wallet className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[10px] text-[var(--text-muted)] truncate">
-                {t.dashboard.userCard.storageTitle}
+        {/* Live Storage & Quota Indicator */}
+        <div className="rounded-2xl p-3 bg-[var(--bg-input)] border border-[var(--border-glass)] space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-violet-500/15 flex items-center justify-center text-violet-600 dark:text-violet-400 shrink-0">
+                <HardDrive className="w-3.5 h-3.5" />
               </div>
-              <div className="text-xs font-bold text-[var(--text-primary)]">
-                0 MB / {userProfile?.storage_limit_gb ?? 10} GB ·{" "}
-                {userProfile?.ai_daily_credits ?? 2} AI
+              <div className="min-w-0">
+                <div className="text-[10px] font-semibold text-[var(--text-muted)] truncate">
+                  {t.workspace.storage.localStorage}
+                </div>
+                <div className="text-[11px] font-bold text-[var(--text-primary)] truncate">
+                  {formattedUsed} / {storageLimitGb} GB
+                </div>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() =>
+                userProfile?.googleDriveLinked
+                  ? setActiveSection("settings")
+                  : setGoogleModalOpen(true)
+              }
+              title={t.dashboard.driveBanner.linkNow}
+              aria-label="Link Google Drive"
+              className="w-6 h-6 rounded-full bg-violet-500/15 hover:bg-violet-500/30 text-violet-700 dark:text-violet-300 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              userProfile?.googleDriveLinked
-                ? setActiveSection("settings")
-                : setGoogleModalOpen(true)
-            }
-            aria-label="Link Google Drive"
-            title={t.dashboard.driveBanner.linkNow}
-            className="w-7 h-7 rounded-full bg-violet-500/15 hover:bg-violet-500/30 text-violet-700 dark:text-violet-300 flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
+
+          <div className="h-1.5 w-full rounded-full bg-[var(--border-subtle)] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-violet-500 to-sky-500 transition-all duration-500"
+              style={{ width: `${Math.max(usedBytes > 0 ? 2 : 0, percentUsed)}%` }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+            <span>{t.workspace.storage.freeTier}</span>
+            <span>
+              {userProfile?.ai_daily_credits ?? 2} AI
+            </span>
+          </div>
         </div>
       </div>
     </div>
   );
+
+  const sectionHeading = (() => {
+    switch (activeSection) {
+      case "all":
+        return { label: t.dashboard.nav.allNotes, icon: FileText };
+      case "recent":
+        return { label: t.dashboard.navRecent, icon: Clock };
+      case "favorites":
+        return { label: t.dashboard.nav.favorites, icon: Star };
+      case "trash":
+        return { label: t.dashboard.nav.trash, icon: Trash2 };
+      case "folders":
+        return {
+          label:
+            breadcrumbs.length > 0
+              ? breadcrumbs[breadcrumbs.length - 1].name
+              : t.workspace.libraryRoot,
+          icon: Folder,
+        };
+      default:
+        return { label: t.dashboard.myNotes.title, icon: FileText };
+    }
+  })();
+
+  const HeadingIcon = sectionHeading.icon;
 
   return (
     <div className="zorvia-aura-bg min-h-screen w-full flex relative z-10">
@@ -325,9 +537,9 @@ export function DashboardShell() {
 
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
-        {/* Top Bar matching reference */}
-        <header className="sticky top-0 z-30 px-4 sm:px-6 lg:px-8 py-3.5 backdrop-blur-xl bg-[var(--bg-canvas)]/70 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 flex-1 max-w-md">
+        {/* Top Bar with Instant Smart Search & One-Tap Quick Note */}
+        <header className="sticky top-0 z-30 px-4 sm:px-6 lg:px-8 py-3 backdrop-blur-xl bg-[var(--bg-canvas)]/75 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 flex-1 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
@@ -337,24 +549,26 @@ export function DashboardShell() {
               <Menu className="w-5 h-5" />
             </button>
 
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={t.dashboard.searchPlaceholder}
-                className="zorvia-input w-full h-10 rounded-full ps-10 pe-4 text-xs sm:text-sm"
-              />
-            </div>
+            <SmartSearchBar />
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex items-center gap-2 shrink-0">
+            {/* One-Tap Quick Note Button */}
+            <button
+              type="button"
+              onClick={handleQuickNote}
+              title={t.workspace.quickNote}
+              className="zorvia-btn-primary h-9 px-3 rounded-full text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t.workspace.quickNote}</span>
+            </button>
+
             {!userProfile?.googleDriveLinked && (
               <button
                 type="button"
                 onClick={() => setGoogleModalOpen(true)}
-                className="hidden md:inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-violet-500/12 dark:bg-violet-500/15 border border-violet-500/35 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/25 cursor-pointer"
+                className="hidden xl:inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-violet-500/12 dark:bg-violet-500/15 border border-violet-500/35 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/25 cursor-pointer"
               >
                 <Cloud className="w-3.5 h-3.5" />
                 <span>{t.dashboard.driveBanner.linkNow}</span>
@@ -419,197 +633,546 @@ export function DashboardShell() {
             <SettingsView onOpenGoogleLink={() => setGoogleModalOpen(true)} />
           ) : (
             <>
-              {/* Hero Welcome Banner matching the reference */}
-              <section
-                className="zorvia-glass rounded-[28px] p-5 sm:p-6 relative overflow-hidden flex flex-col sm:flex-row sm:items-center justify-between gap-5"
-                style={{ background: "var(--hero-gradient)" }}
-              >
-                <div className="space-y-2.5 max-w-lg relative z-10">
-                  <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--text-primary)] tracking-tight">
-                    {userProfile?.authMode === "guest"
-                      ? t.dashboard.hero.guestGreeting
-                      : t.dashboard.hero.greeting}{" "}
-                    <span aria-hidden="true">👋</span>
-                  </h1>
-                  <p className="text-sm text-[var(--text-secondary)]">
-                    {t.dashboard.hero.subtitle}
-                  </p>
-                  <div className="pt-1 flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleModulePreview(t.dashboard.hero.newNoteBtn)
-                      }
-                      className="zorvia-btn-primary h-10 px-5 rounded-full text-xs sm:text-sm font-bold flex items-center gap-2 cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>{t.dashboard.hero.newNoteBtn}</span>
-                    </button>
-
-                    {!userProfile?.googleDriveLinked && (
+              {/* Hero Welcome Banner on Home */}
+              {activeSection === "home" && (
+                <section
+                  className="zorvia-glass rounded-[28px] p-5 sm:p-6 relative overflow-hidden flex flex-col sm:flex-row sm:items-center justify-between gap-5"
+                  style={{ background: "var(--hero-gradient)" }}
+                >
+                  <div className="space-y-2.5 max-w-lg relative z-10">
+                    <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--text-primary)] tracking-tight">
+                      {userProfile?.authMode === "guest"
+                        ? t.dashboard.hero.guestGreeting
+                        : t.dashboard.hero.greeting}{" "}
+                      <span aria-hidden="true">👋</span>
+                    </h1>
+                    <p className="text-sm text-[var(--text-secondary)]">
+                      {t.dashboard.hero.subtitle}
+                    </p>
+                    <div className="pt-1 flex flex-wrap items-center gap-2.5">
                       <button
                         type="button"
-                        onClick={() => setGoogleModalOpen(true)}
+                        onClick={() =>
+                          setNotebookModal({
+                            open: true,
+                            editing: null,
+                            defaultFolderId: null,
+                          })
+                        }
+                        className="zorvia-btn-primary h-10 px-5 rounded-full text-xs sm:text-sm font-bold flex items-center gap-2 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>{t.workspace.newNotebook}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFolderModal({
+                            open: true,
+                            editing: null,
+                            defaultParentId: null,
+                          })
+                        }
                         className="h-10 px-4 rounded-full zorvia-glass text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5 hover:border-violet-400/60 cursor-pointer"
                       >
-                        <Cloud className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
-                        <span>{t.dashboard.driveBanner.guestPrompt}</span>
+                        <FolderPlus className="w-3.5 h-3.5 text-sky-500" />
+                        <span>{t.workspace.newFolder}</span>
                       </button>
-                    )}
+                    </div>
                   </div>
-                </div>
 
-                {/* Stylized 3D Floating Note & Pen Illustration */}
-                <div className="hidden sm:flex items-center justify-center relative shrink-0 pe-2">
-                  <div className="w-32 h-24 rounded-2xl bg-gradient-to-br from-violet-500/30 to-indigo-600/30 border border-violet-300/35 shadow-[0_0_36px_rgba(139,92,246,0.45)] flex items-center justify-center rotate-[-6deg] animate-float-slow">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src="/icons/zorvia-icon.png"
-                      alt=""
-                      className="w-16 h-16 rounded-2xl object-cover shadow-xl"
-                    />
+                  {/* Stylized 3D Floating Note Illustration */}
+                  <div className="hidden sm:flex items-center justify-center relative shrink-0 pe-2">
+                    <div className="w-32 h-24 rounded-2xl bg-gradient-to-br from-violet-500/30 to-indigo-600/30 border border-violet-300/35 shadow-[0_0_36px_rgba(139,92,246,0.45)] flex items-center justify-center rotate-[-6deg] animate-float-slow">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src="/icons/zorvia-icon.png"
+                        alt=""
+                        className="w-16 h-16 rounded-2xl object-cover shadow-xl"
+                      />
+                    </div>
                   </div>
-                </div>
-              </section>
+                </section>
+              )}
 
-              {/* Quick Actions Section matching the 4 color-coded cards */}
-              <section className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
-                    <Zap className="w-4 h-4 text-amber-500 dark:text-amber-400" />
-                    <span>{t.dashboard.quickActions.title}</span>
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleModulePreview(t.dashboard.quickActions.seeAll)
-                    }
-                    className="text-xs font-semibold text-violet-600 dark:text-violet-400 hover:text-violet-500 dark:hover:text-violet-300 flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>{t.dashboard.quickActions.seeAll}</span>
-                    <SendArrow className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
-                  {[
-                    {
-                      label: t.dashboard.quickActions.newNote,
-                      icon: FilePlus2,
-                      tint: "from-violet-500/20 dark:from-violet-600/35 via-purple-500/5 dark:via-purple-900/20 to-transparent border-violet-500/35 dark:border-violet-400/45 text-violet-700 dark:text-violet-300",
-                    },
-                    {
-                      label: t.dashboard.quickActions.newFolder,
-                      icon: FolderPlus,
-                      tint: "from-sky-500/20 dark:from-sky-600/30 via-blue-500/5 dark:via-blue-950/20 to-transparent border-sky-500/35 dark:border-sky-400/40 text-sky-700 dark:text-sky-300",
-                    },
-                    {
-                      label: t.dashboard.quickActions.addImage,
-                      icon: ImagePlus,
-                      tint: "from-emerald-500/20 dark:from-emerald-600/30 via-teal-500/5 dark:via-teal-950/20 to-transparent border-emerald-500/35 dark:border-emerald-400/40 text-emerald-700 dark:text-emerald-300",
-                    },
-                    {
-                      label: t.dashboard.quickActions.aiAssistant,
-                      icon: Sparkles,
-                      tint: "from-amber-500/20 dark:from-amber-600/30 via-orange-500/5 dark:via-orange-950/20 to-transparent border-amber-500/35 dark:border-amber-400/40 text-amber-700 dark:text-amber-300",
-                    },
-                  ].map((action) => {
-                    const Icon = action.icon;
-                    return (
-                      <button
-                        key={action.label}
-                        type="button"
-                        onClick={() => handleModulePreview(action.label)}
-                        className={`zorvia-glass rounded-2xl p-3.5 sm:p-4 bg-gradient-to-b ${action.tint} hover:-translate-y-0.5 transition-all flex flex-col items-center justify-center gap-2 text-center cursor-pointer`}
-                      >
-                        <div className="w-9 h-9 rounded-xl bg-violet-500/10 dark:bg-white/10 flex items-center justify-center">
-                          <Icon className="w-5 h-5" />
-                        </div>
-                        <span className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
-                          {action.label}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {/* My Notes — Empty Dashboard Shell Ready for Notebooks/Canvas */}
-              <section className="space-y-2.5">
-                <div className="flex items-center justify-between gap-3">
-                  <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
-                    <FileText className="w-4 h-4 text-violet-600 dark:text-violet-400" />
-                    <span>{t.dashboard.myNotes.title}</span>
-                  </h2>
-
-                  <div className="relative">
-                    <select
-                      aria-label="Sort notes"
-                      value={sortBy}
-                      onChange={(e) => setSortBy(e.target.value as SortOrder)}
-                      className="zorvia-glass h-9 ps-3 pe-8 rounded-full text-xs font-medium text-[var(--text-secondary)] appearance-none cursor-pointer"
+              {/* Quick Actions on Home */}
+              {activeSection === "home" && (
+                <section className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
+                      <Zap className="w-4 h-4 text-amber-500 dark:text-amber-400" />
+                      <span>{t.dashboard.quickActions.title}</span>
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection("all")}
+                      className="text-xs font-semibold text-violet-600 dark:text-violet-400 hover:text-violet-500 dark:hover:text-violet-300 flex items-center gap-1 cursor-pointer"
                     >
-                      <option value="latest">
-                        {t.dashboard.myNotes.sortLatest}
-                      </option>
-                      <option value="oldest">
-                        {t.dashboard.myNotes.sortOldest}
-                      </option>
-                      <option value="title">
-                        {t.dashboard.myNotes.sortTitle}
-                      </option>
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-2.5 pointer-events-none" />
-                  </div>
-                </div>
-
-                {/* Empty Dashboard Shell Card */}
-                <div className="zorvia-glass rounded-[28px] p-5 sm:p-7 text-center flex flex-col items-center justify-center space-y-3">
-                  <div className="w-12 h-12 rounded-2xl bg-violet-500/15 border border-violet-400/30 flex items-center justify-center shadow-[0_0_24px_rgba(124,58,237,0.22)]">
-                    <Sparkles className="w-6 h-6 text-violet-600 dark:text-violet-400" />
-                  </div>
-                  <div className="space-y-1 max-w-md">
-                    <h3 className="text-base sm:text-lg font-bold text-[var(--text-primary)]">
-                      {t.dashboard.myNotes.emptyTitle}
-                    </h3>
-                    <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-                      {t.dashboard.myNotes.emptySubtitle}
-                    </p>
+                      <span>{t.dashboard.quickActions.seeAll}</span>
+                      <SendArrow className="w-3.5 h-3.5" />
+                    </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+                    {[
+                      {
+                        key: "new-notebook",
+                        label: t.workspace.newNotebook,
+                        icon: FilePlus2,
+                        tint: "from-violet-500/20 dark:from-violet-600/35 via-purple-500/5 dark:via-purple-900/20 to-transparent border-violet-500/35 dark:border-violet-400/45 text-violet-700 dark:text-violet-300",
+                        onClick: () =>
+                          setNotebookModal({
+                            open: true,
+                            editing: null,
+                            defaultFolderId: null,
+                          }),
+                      },
+                      {
+                        key: "quick-note",
+                        label: t.workspace.quickNote,
+                        icon: Zap,
+                        tint: "from-emerald-500/20 dark:from-emerald-600/30 via-teal-500/5 dark:via-teal-950/20 to-transparent border-emerald-500/35 dark:border-emerald-400/40 text-emerald-700 dark:text-emerald-300",
+                        onClick: handleQuickNote,
+                      },
+                      {
+                        key: "new-folder",
+                        label: t.workspace.newFolder,
+                        icon: FolderPlus,
+                        tint: "from-sky-500/20 dark:from-sky-600/30 via-blue-500/5 dark:via-blue-950/20 to-transparent border-sky-500/35 dark:border-sky-400/40 text-sky-700 dark:text-sky-300",
+                        onClick: () =>
+                          setFolderModal({
+                            open: true,
+                            editing: null,
+                            defaultParentId: null,
+                          }),
+                      },
+                      {
+                        key: "ai",
+                        label: t.dashboard.quickActions.aiAssistant,
+                        icon: Sparkles,
+                        tint: "from-amber-500/20 dark:from-amber-600/30 via-orange-500/5 dark:via-orange-950/20 to-transparent border-amber-500/35 dark:border-amber-400/40 text-amber-700 dark:text-amber-300",
+                        onClick: () =>
+                          handleModulePreview(
+                            t.dashboard.quickActions.aiAssistant
+                          ),
+                      },
+                    ].map((action) => {
+                      const Icon = action.icon;
+                      return (
+                        <button
+                          key={action.key}
+                          type="button"
+                          onClick={action.onClick}
+                          className={`zorvia-glass rounded-2xl p-3.5 sm:p-4 bg-gradient-to-b ${action.tint} hover:-translate-y-0.5 transition-all flex flex-col items-center justify-center gap-2 text-center cursor-pointer`}
+                        >
+                          <div className="w-9 h-9 rounded-xl bg-violet-500/10 dark:bg-white/10 flex items-center justify-center">
+                            <Icon className="w-5 h-5" />
+                          </div>
+                          <span className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                            {action.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Breadcrumb Bar on Folders View */}
+              {activeSection === "folders" && (
+                <nav
+                  aria-label="Folder breadcrumbs"
+                  className="zorvia-glass rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm">
+                    <button
+                      type="button"
+                      onClick={() => setActiveFolderId(null)}
+                      className={`px-2 py-1 rounded-lg flex items-center gap-1.5 font-semibold transition-colors cursor-pointer ${
+                        !activeFolderId
+                          ? "text-[var(--text-primary)] bg-violet-500/15"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <Home className="w-3.5 h-3.5 text-violet-500" />
+                      <span>{t.workspace.libraryRoot}</span>
+                    </button>
+
+                    {breadcrumbs.map((crumb, idx) => {
+                      const isLast = idx === breadcrumbs.length - 1;
+                      return (
+                        <React.Fragment key={crumb.id}>
+                          <CrumbChevron className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                          <button
+                            type="button"
+                            onClick={() => setActiveFolderId(crumb.id)}
+                            className={`px-2 py-1 rounded-lg flex items-center gap-1.5 font-semibold transition-colors cursor-pointer ${
+                              isLast
+                                ? "text-[var(--text-primary)] bg-violet-500/15"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <Folder
+                              className="w-3.5 h-3.5"
+                              style={{ color: crumb.color }}
+                            />
+                            <span>{crumb.name}</span>
+                          </button>
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() =>
-                        userProfile?.googleDriveLinked
-                          ? setActiveSection("settings")
-                          : setGoogleModalOpen(true)
+                        setFolderModal({
+                          open: true,
+                          editing: null,
+                          defaultParentId: activeFolderId,
+                        })
                       }
-                      className="zorvia-btn-primary h-10 px-5 rounded-full text-xs font-bold flex items-center gap-2 cursor-pointer"
+                      className="h-8 px-3 rounded-full bg-[var(--bg-input)] border border-[var(--border-glass)] text-xs font-semibold text-[var(--text-primary)] hover:border-violet-400/50 flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Cloud className="w-4 h-4" />
-                      <span>
-                        {userProfile?.googleDriveLinked
-                          ? t.dashboard.myNotes.emptyCtaLinked
-                          : t.dashboard.myNotes.emptyCtaPrimary}
+                      <FolderPlus className="w-3.5 h-3.5 text-sky-500" />
+                      <span className="hidden sm:inline">
+                        {t.workspace.newSubfolder}
                       </span>
                     </button>
-
                     <button
                       type="button"
-                      onClick={() => setActiveSection("settings")}
-                      className="zorvia-glass h-10 px-5 rounded-full text-xs font-semibold text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
+                      onClick={() =>
+                        setNotebookModal({
+                          open: true,
+                          editing: null,
+                          defaultFolderId: activeFolderId,
+                        })
+                      }
+                      className="zorvia-btn-primary h-8 px-3 rounded-full text-xs font-bold flex items-center gap-1 cursor-pointer"
                     >
-                      {t.dashboard.myNotes.emptyCtaSecondary}
+                      <Plus className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">
+                        {t.workspace.newNotebook}
+                      </span>
                     </button>
                   </div>
+                </nav>
+              )}
+
+              {/* Trash 30-day Retention Banner */}
+              {activeSection === "trash" && (
+                <div className="zorvia-glass rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-amber-500/30">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0">
+                      <Trash2 className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                        {t.workspace.trash.bannerTitle}
+                      </h2>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        {t.workspace.trash.bannerDesc}
+                      </p>
+                    </div>
+                  </div>
+                  {counts.trash > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmState({ type: "empty-trash" })}
+                      className="h-9 px-4 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shrink-0 cursor-pointer"
+                    >
+                      {t.workspace.actions.emptyTrash}
+                    </button>
+                  )}
                 </div>
+              )}
+
+              {/* Subfolders Grid inside Folders view */}
+              {activeSection === "folders" && childFolders.length > 0 && (
+                <section className="space-y-2.5">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] px-1">
+                    {t.workspace.subfoldersLabel} ({childFolders.length})
+                  </h2>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                    {childFolders.map((folder) => {
+                      const directNbCount = notebooks.filter(
+                        (nb) => !nb.isTrashed && nb.folderId === folder.id
+                      ).length;
+                      const directSubCount = folders.filter(
+                        (f) => f.parentId === folder.id
+                      ).length;
+                      return (
+                        <div
+                          key={folder.id}
+                          className="group zorvia-glass rounded-2xl p-3.5 flex items-center gap-3 hover:-translate-y-0.5 hover:border-violet-400/50 transition-all"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (activeFolderId) expandFolder(activeFolderId);
+                              setActiveFolderId(folder.id);
+                            }}
+                            className="flex items-center gap-3 flex-1 min-w-0 text-start cursor-pointer"
+                          >
+                            <div
+                              className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-md"
+                              style={{ backgroundColor: folder.color }}
+                            >
+                              <Folder className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-[var(--text-primary)] truncate">
+                                {folder.name}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                {directNbCount} {t.workspace.notebooksLabel}
+                                {directSubCount > 0
+                                  ? ` · ${directSubCount} ${t.workspace.subfoldersLabel}`
+                                  : ""}
+                              </div>
+                            </div>
+                          </button>
+                          <div className="hidden group-hover:flex flex-col gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFolderModal({
+                                  open: true,
+                                  editing: folder,
+                                  defaultParentId: folder.parentId,
+                                })
+                              }
+                              aria-label={t.workspace.editFolder}
+                              className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-violet-500/15 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmState({ type: "delete-folder", folder })
+                              }
+                              aria-label={t.workspace.deleteFolder}
+                              className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Library Section Header + View Mode Toggle + Sort */}
+              <section className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
+                    <HeadingIcon className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+                    <span>{sectionHeading.label}</span>
+                    <span className="min-w-6 h-5 px-2 rounded-full text-[11px] font-semibold bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[var(--text-muted)] flex items-center justify-center">
+                      {visibleNotebooks.length}
+                    </span>
+                  </h2>
+
+                  <div className="flex items-center gap-2">
+                    {/* Grid / List View Switcher */}
+                    <div
+                      role="group"
+                      aria-label="View mode"
+                      className="zorvia-glass h-9 p-1 rounded-full flex items-center gap-0.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setViewMode("grid")}
+                        title={t.workspace.gridView}
+                        aria-label={t.workspace.gridView}
+                        className={`w-7 h-7 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                          viewMode === "grid"
+                            ? "bg-violet-600 text-white shadow"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode("list")}
+                        title={t.workspace.listView}
+                        aria-label={t.workspace.listView}
+                        className={`w-7 h-7 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                          viewMode === "list"
+                            ? "bg-violet-600 text-white shadow"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <List className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Sort Select */}
+                    <div className="relative">
+                      <select
+                        aria-label="Sort notes"
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as SortOrder)}
+                        className="zorvia-glass h-9 ps-3 pe-8 rounded-full text-xs font-medium text-[var(--text-secondary)] appearance-none cursor-pointer"
+                      >
+                        <option value="latest">
+                          {t.dashboard.myNotes.sortLatest}
+                        </option>
+                        <option value="oldest">
+                          {t.dashboard.myNotes.sortOldest}
+                        </option>
+                        <option value="title">
+                          {t.dashboard.myNotes.sortTitle}
+                        </option>
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-2.5 pointer-events-none" />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Notebooks Grid / List or Empty State */}
+                {visibleNotebooks.length === 0 ? (
+                  <div className="zorvia-glass rounded-[28px] p-7 sm:p-10 text-center flex flex-col items-center justify-center space-y-3">
+                    <div className="w-12 h-12 rounded-2xl bg-violet-500/15 border border-violet-400/30 flex items-center justify-center shadow-[0_0_24px_rgba(124,58,237,0.22)]">
+                      {activeSection === "trash" ? (
+                        <Trash2 className="w-6 h-6 text-violet-500" />
+                      ) : activeSection === "favorites" ? (
+                        <Star className="w-6 h-6 text-amber-500" />
+                      ) : activeSection === "folders" ? (
+                        <Folder className="w-6 h-6 text-sky-500" />
+                      ) : (
+                        <Sparkles className="w-6 h-6 text-violet-600 dark:text-violet-400" />
+                      )}
+                    </div>
+                    <div className="space-y-1 max-w-md">
+                      <h3 className="text-base sm:text-lg font-bold text-[var(--text-primary)]">
+                        {activeSection === "trash"
+                          ? t.workspace.trash.emptyTitle
+                          : activeSection === "favorites"
+                            ? t.workspace.emptyStates.favoritesTitle
+                            : activeSection === "recent"
+                              ? t.workspace.emptyStates.recentTitle
+                              : activeSection === "folders"
+                                ? t.workspace.emptyStates.folderTitle
+                                : t.workspace.emptyStates.allTitle}
+                      </h3>
+                      <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+                        {activeSection === "trash"
+                          ? t.workspace.trash.emptySubtitle
+                          : activeSection === "favorites"
+                            ? t.workspace.emptyStates.favoritesSubtitle
+                            : activeSection === "recent"
+                              ? t.workspace.emptyStates.recentSubtitle
+                              : activeSection === "folders"
+                                ? t.workspace.emptyStates.folderSubtitle
+                                : t.workspace.emptyStates.allSubtitle}
+                      </p>
+                    </div>
+
+                    {activeSection !== "trash" && (
+                      <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setNotebookModal({
+                              open: true,
+                              editing: null,
+                              defaultFolderId:
+                                activeSection === "folders"
+                                  ? activeFolderId
+                                  : null,
+                            })
+                          }
+                          className="zorvia-btn-primary h-10 px-5 rounded-full text-xs font-bold flex items-center gap-2 cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>{t.workspace.newNotebook}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleQuickNote}
+                          className="zorvia-glass h-10 px-5 rounded-full text-xs font-semibold text-[var(--text-primary)] hover:border-violet-400/50 flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Zap className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>{t.workspace.quickNote}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    className={
+                      viewMode === "grid"
+                        ? "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4"
+                        : "flex flex-col gap-2.5"
+                    }
+                  >
+                    {visibleNotebooks.map((nb) => (
+                      <NotebookCard
+                        key={nb.id}
+                        notebook={nb}
+                        folderName={
+                          nb.folderId
+                            ? folderMap.get(nb.folderId)?.name ?? null
+                            : null
+                        }
+                        viewMode={viewMode}
+                        onToggleFavorite={async (item) => {
+                          const nowFav = await toggleNotebookFavorite(item.id);
+                          showToast(
+                            nowFav
+                              ? t.workspace.toasts.favoriteAdded
+                              : t.workspace.toasts.favoriteRemoved
+                          );
+                        }}
+                        onDuplicate={async (item) => {
+                          await duplicateNotebook(
+                            item.id,
+                            t.workspace.copySuffix
+                          );
+                          await refreshUserProfile();
+                          showToast(t.workspace.toasts.notebookDuplicated);
+                        }}
+                        onEdit={(item) =>
+                          setNotebookModal({
+                            open: true,
+                            editing: item,
+                            defaultFolderId: item.folderId,
+                          })
+                        }
+                        onMoveTo={(item) =>
+                          setMoveModal({ open: true, notebook: item })
+                        }
+                        onTrash={async (item) => {
+                          await trashNotebook(item.id);
+                          showToast(t.workspace.toasts.notebookTrashed);
+                        }}
+                        onRestore={async (item) => {
+                          await restoreNotebook(item.id);
+                          showToast(t.workspace.toasts.notebookRestored);
+                        }}
+                        onDeleteForever={(item) =>
+                          setConfirmState({
+                            type: "delete-notebook",
+                            notebook: item,
+                          })
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
               </section>
             </>
           )}
         </main>
 
-        {/* Sticky Bottom AI Quick Input Pill matching the reference */}
+        {/* Sticky Bottom AI Quick Input Pill */}
         <div className="sticky bottom-0 z-20 px-4 sm:px-6 lg:px-8 pb-3.5 pt-2 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)]/85 to-transparent">
           <form
             onSubmit={handleAiBarSubmit}
@@ -660,11 +1223,136 @@ export function DashboardShell() {
         </div>
       </div>
 
+      {/* Modals */}
+      <CreateNotebookModal
+        open={notebookModal.open}
+        folders={folders}
+        editingNotebook={notebookModal.editing}
+        defaultFolderId={notebookModal.defaultFolderId}
+        onClose={() =>
+          setNotebookModal({
+            open: false,
+            editing: null,
+            defaultFolderId: null,
+          })
+        }
+        onSubmit={async (payload) => {
+          if (notebookModal.editing) {
+            await updateNotebook(notebookModal.editing.id, payload);
+            await refreshUserProfile();
+            showToast(t.workspace.toasts.notebookUpdated);
+          } else {
+            const { notebook } = await createNotebook(payload);
+            await refreshUserProfile();
+            showToast(t.workspace.toasts.notebookCreated);
+            router.push(`/notebook/${notebook.id}`);
+          }
+        }}
+      />
+
+      <FolderModal
+        open={folderModal.open}
+        folders={folders}
+        editingFolder={folderModal.editing}
+        defaultParentId={folderModal.defaultParentId}
+        onClose={() =>
+          setFolderModal({ open: false, editing: null, defaultParentId: null })
+        }
+        onSubmit={async (payload) => {
+          if (folderModal.editing) {
+            await updateFolder(folderModal.editing.id, payload);
+            showToast(t.workspace.toasts.folderUpdated);
+          } else {
+            const created = await createFolder(payload);
+            if (payload.parentId) expandFolder(payload.parentId);
+            setActiveFolderId(created.id);
+            showToast(t.workspace.toasts.folderCreated);
+          }
+        }}
+      />
+
+      <MoveToModal
+        open={moveModal.open}
+        itemTitle={moveModal.notebook?.title ?? ""}
+        folders={folders}
+        currentFolderId={moveModal.notebook?.folderId ?? null}
+        onClose={() => setMoveModal({ open: false, notebook: null })}
+        onMove={async (targetFolderId) => {
+          if (!moveModal.notebook) return;
+          await moveNotebookToFolder(moveModal.notebook.id, targetFolderId);
+          showToast(t.workspace.toasts.notebookMoved);
+        }}
+      />
+
+      <ConfirmModal
+        open={confirmState !== null}
+        title={
+          confirmState?.type === "empty-trash"
+            ? t.workspace.trash.confirmEmptyTitle
+            : confirmState?.type === "delete-folder"
+              ? `${t.workspace.deleteFolder}: ${confirmState.folder.name}`
+              : t.workspace.trash.confirmDeleteTitle
+        }
+        description={
+          confirmState?.type === "empty-trash"
+            ? t.workspace.trash.confirmEmptyDesc
+            : confirmState?.type === "delete-folder"
+              ? t.workspace.deleteFolderDesc
+              : t.workspace.trash.confirmDeleteDesc
+        }
+        confirmLabel={
+          confirmState?.type === "delete-folder"
+            ? t.workspace.deleteFolderTrashAll
+            : confirmState?.type === "empty-trash"
+              ? t.workspace.actions.emptyTrash
+              : t.workspace.actions.deleteForever
+        }
+        secondaryLabel={
+          confirmState?.type === "delete-folder"
+            ? t.workspace.deleteFolderMoveUp
+            : undefined
+        }
+        onClose={() => setConfirmState(null)}
+        onSecondary={
+          confirmState?.type === "delete-folder"
+            ? async () => {
+                const target = confirmState.folder;
+                setConfirmState(null);
+                await deleteFolder(target.id, "move-to-parent");
+                if (activeFolderId === target.id) {
+                  setActiveFolderId(target.parentId);
+                }
+                showToast(t.workspace.toasts.folderDeleted);
+              }
+            : undefined
+        }
+        onConfirm={async () => {
+          if (!confirmState) return;
+          if (confirmState.type === "delete-notebook") {
+            await deleteNotebookPermanently(confirmState.notebook.id);
+            await refreshUserProfile();
+            showToast(t.workspace.toasts.notebookDeleted);
+          } else if (confirmState.type === "empty-trash") {
+            await emptyTrash();
+            await refreshUserProfile();
+            showToast(t.workspace.toasts.trashEmptied);
+          } else if (confirmState.type === "delete-folder") {
+            await deleteFolder(confirmState.folder.id, "trash-contents");
+            if (activeFolderId === confirmState.folder.id) {
+              setActiveFolderId(confirmState.folder.parentId);
+            }
+            await refreshUserProfile();
+            showToast(t.workspace.toasts.folderDeleted);
+          }
+          setConfirmState(null);
+        }}
+      />
+
       {/* Feedback Toast */}
       {statusToast && (
         <div
           role="status"
-          className="fixed bottom-20 start-1/2 -translate-x-1/2 z-50 zorvia-glass px-4 py-2.5 rounded-full text-xs font-semibold text-[var(--text-primary)] border border-violet-400/50 shadow-xl"
+          className="fixed bottom-20 start-1/2 -translate-x-1/2 z-50 zorvia-glass px-4 py-2.5 rounded-full text-xs font-semibold text-[var(--text-primary)] border border-violet-400/50 shadow-xl whitespace-nowrap"
         >
           {statusToast}
         </div>

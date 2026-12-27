@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { ThemeAndLangControls } from "@/components/shared/ThemeAndLangControls";
 import { useTranslation } from "@/hooks/useTranslation";
+import { formatStorageBytes } from "@/lib/db/workspaceService";
 import { useAppStore } from "@/store/useAppStore";
 
 interface SettingsViewProps {
@@ -23,7 +24,7 @@ interface SettingsViewProps {
 }
 
 export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const userProfile = useAppStore((s) => s.userProfile);
   const unlinkGoogleDrive = useAppStore((s) => s.unlinkGoogleDrive);
   const replayOnboarding = useAppStore((s) => s.replayOnboarding);
@@ -145,6 +146,10 @@ export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
             </div>
             <div className="mt-1 text-lg font-extrabold text-[var(--text-primary)]">
               {userProfile?.storage_limit_gb ?? 10} GB
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+              {formatStorageBytes(userProfile?.storage_used_bytes ?? 0, locale)}{" "}
+              {t.workspace.storage.usedLabel}
             </div>
           </div>
 
