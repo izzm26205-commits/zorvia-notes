@@ -1,0 +1,330 @@
+"use client";
+
+import { create } from "zustand";
+import { persist, createJSONStorage } from "zustand/middleware";
+import {
+  buildDefaultUserProfile,
+  getActiveUserProfile,
+  GOOGLE_DRIVE_FILE_SCOPE,
+  upsertActiveUserProfile,
+  type UserProfileRecord,
+} from "@/lib/db/zorviaDb";
+
+export type AppTheme = "dark" | "light";
+export type AppLocale = "en" | "ar";
+export type AppStage = "splash" | "onboarding" | "auth" | "dashboard";
+export type DashboardSection =
+  | "home"
+  | "all"
+  | "favorites"
+  | "trash"
+  | "folders"
+  | "ai"
+  | "settings"
+  | "support";
+
+export type SortOrder = "latest" | "oldest" | "title";
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
+interface AppState {
+  // Persisted Preferences
+  theme: AppTheme;
+  locale: AppLocale;
+  hasCompletedOnboarding: boolean;
+  isAuthenticated: boolean;
+  sortBy: SortOrder;
+
+  // Ephemeral UI & Lifecycle State
+  hydrated: boolean;
+  appStage: AppStage;
+  activeSection: DashboardSection;
+  sidebarOpen: boolean;
+  searchQuery: string;
+  userProfile: UserProfileRecord | null;
+  deferredInstallPrompt: BeforeInstallPromptEvent | null;
+  isPwaInstalled: boolean;
+  statusToast: string | null;
+
+  // Actions
+  setHydrated: () => void;
+  setTheme: (theme: AppTheme) => void;
+  toggleTheme: () => void;
+  setLocale: (locale: AppLocale) => void;
+  toggleLocale: () => void;
+  setAppStage: (stage: AppStage) => void;
+  setActiveSection: (section: DashboardSection) => void;
+  setSidebarOpen: (open: boolean) => void;
+  setSearchQuery: (q: string) => void;
+  setSortBy: (sort: SortOrder) => void;
+  setDeferredInstallPrompt: (event: BeforeInstallPromptEvent | null) => void;
+  setIsPwaInstalled: (installed: boolean) => void;
+  showToast: (message: string | null) => void;
+
+  // Lifecycle & Auth Actions
+  initializeSession: () => Promise<void>;
+  completeOnboarding: () => void;
+  replayOnboarding: () => void;
+  continueAsGuest: (displayName?: string) => Promise<void>;
+  signInWithGoogle: (googleAccount: {
+    email: string;
+    displayName: string;
+    avatarUrl?: string | null;
+  }) => Promise<void>;
+  signInWithEmail: (
+    email: string,
+    mode: "signin" | "signup",
+    displayName?: string
+  ) => Promise<void>;
+  linkGoogleDrive: (googleAccount: {
+    email: string;
+    displayName?: string;
+    avatarUrl?: string | null;
+  }) => Promise<void>;
+  unlinkGoogleDrive: () => Promise<void>;
+  signOut: () => void;
+}
+
+function syncDomTheme(theme: AppTheme) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.setAttribute("data-theme", theme);
+  root.classList.toggle("dark", theme === "dark");
+}
+
+function syncDomLocale(locale: AppLocale) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.setAttribute("lang", locale);
+  root.setAttribute("dir", locale === "ar" ? "rtl" : "ltr");
+}
+
+export const useAppStore = create<AppState>()(
+  persist(
+    (set, get) => ({
+      theme: "dark",
+      locale: "en",
+      hasCompletedOnboarding: false,
+      isAuthenticated: false,
+      sortBy: "latest",
+
+      hydrated: false,
+      appStage: "splash",
+      activeSection: "home",
+      sidebarOpen: false,
+      searchQuery: "",
+      userProfile: null,
+      deferredInstallPrompt: null,
+      isPwaInstalled: false,
+      statusToast: null,
+
+      setHydrated: () => {
+        const { theme, locale } = get();
+        syncDomTheme(theme);
+        syncDomLocale(locale);
+        set({ hydrated: true });
+      },
+
+      setTheme: (theme) => {
+        syncDomTheme(theme);
+        set({ theme });
+      },
+
+      toggleTheme: () => {
+        const next = get().theme === "dark" ? "light" : "dark";
+        syncDomTheme(next);
+        set({ theme: next });
+      },
+
+      setLocale: (locale) => {
+        syncDomLocale(locale);
+        set({ locale });
+      },
+
+      toggleLocale: () => {
+        const next = get().locale === "en" ? "ar" : "en";
+        syncDomLocale(next);
+        set({ locale: next });
+      },
+
+      setAppStage: (appStage) => set({ appStage }),
+      setActiveSection: (activeSection) =>
+        set({ activeSection, sidebarOpen: false }),
+      setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+      setSearchQuery: (searchQuery) => set({ searchQuery }),
+      setSortBy: (sortBy) => set({ sortBy }),
+      setDeferredInstallPrompt: (deferredInstallPrompt) =>
+        set({ deferredInstallPrompt }),
+      setIsPwaInstalled: (isPwaInstalled) => set({ isPwaInstalled }),
+      showToast: (statusToast) => set({ statusToast }),
+
+      initializeSession: async () => {
+        const profile = await getActiveUserProfile();
+        const { hasCompletedOnboarding, isAuthenticated } = get();
+
+        if (profile && isAuthenticated) {
+          set({
+            userProfile: profile,
+            appStage: "dashboard",
+          });
+          return;
+        }
+
+        if (!hasCompletedOnboarding) {
+          set({ userProfile: profile, appStage: "onboarding" });
+        } else {
+          set({ userProfile: profile, appStage: "auth" });
+        }
+      },
+
+      completeOnboarding: () => {
+        set({ hasCompletedOnboarding: true, appStage: "auth" });
+      },
+
+      replayOnboarding: () => {
+        set({ appStage: "onboarding", sidebarOpen: false });
+      },
+
+      continueAsGuest: async (displayName) => {
+        const existing = await getActiveUserProfile();
+        const profile = existing
+          ? await upsertActiveUserProfile({
+              ...existing,
+              authMode: existing.googleDriveLinked ? existing.authMode : "guest",
+              displayName:
+                displayName?.trim() ||
+                existing.displayName ||
+                (get().locale === "ar" ? "مستكشف محلي" : "Guest Explorer"),
+            })
+          : await upsertActiveUserProfile(
+              buildDefaultUserProfile({
+                authMode: "guest",
+                displayName:
+                  displayName?.trim() ||
+                  (get().locale === "ar" ? "مستكشف محلي" : "Guest Explorer"),
+              })
+            );
+
+        set({
+          userProfile: profile,
+          hasCompletedOnboarding: true,
+          isAuthenticated: true,
+          appStage: "dashboard",
+          activeSection: "home",
+        });
+      },
+
+      signInWithGoogle: async ({ email, displayName, avatarUrl }) => {
+        const existing = await getActiveUserProfile();
+        const base = existing ?? buildDefaultUserProfile();
+        const profile = await upsertActiveUserProfile({
+          ...base,
+          authMode: "google",
+          email,
+          displayName,
+          avatarUrl: avatarUrl ?? null,
+          googleDriveLinked: true,
+          googleDriveEmail: email,
+          googleScopes: [
+            "openid",
+            "email",
+            "profile",
+            GOOGLE_DRIVE_FILE_SCOPE,
+          ],
+          lastCloudSyncAt: Date.now(),
+        });
+
+        set({
+          userProfile: profile,
+          hasCompletedOnboarding: true,
+          isAuthenticated: true,
+          appStage: "dashboard",
+          activeSection: "home",
+        });
+      },
+
+      signInWithEmail: async (email, mode, displayName) => {
+        const existing = await getActiveUserProfile();
+        const base = existing ?? buildDefaultUserProfile();
+        const derivedName =
+          displayName?.trim() ||
+          email.split("@")[0]?.replace(/[._-]/g, " ") ||
+          "Zorvia Member";
+
+        const profile = await upsertActiveUserProfile({
+          ...base,
+          authMode: "email",
+          email,
+          displayName:
+            mode === "signup"
+              ? derivedName
+              : existing?.email === email
+                ? existing.displayName
+                : derivedName,
+        });
+
+        set({
+          userProfile: profile,
+          hasCompletedOnboarding: true,
+          isAuthenticated: true,
+          appStage: "dashboard",
+          activeSection: "home",
+        });
+      },
+
+      linkGoogleDrive: async ({ email, displayName, avatarUrl }) => {
+        const existing =
+          (await getActiveUserProfile()) ?? buildDefaultUserProfile();
+        const profile = await upsertActiveUserProfile({
+          ...existing,
+          displayName:
+            existing.authMode === "guest" && displayName
+              ? displayName
+              : existing.displayName,
+          email: existing.email ?? email,
+          avatarUrl: existing.avatarUrl ?? avatarUrl ?? null,
+          googleDriveLinked: true,
+          googleDriveEmail: email,
+          googleScopes: [GOOGLE_DRIVE_FILE_SCOPE],
+          lastCloudSyncAt: Date.now(),
+        });
+        set({ userProfile: profile });
+      },
+
+      unlinkGoogleDrive: async () => {
+        const existing = await getActiveUserProfile();
+        if (!existing) return;
+        const profile = await upsertActiveUserProfile({
+          ...existing,
+          googleDriveLinked: false,
+          googleDriveEmail: null,
+          googleScopes: [],
+        });
+        set({ userProfile: profile });
+      },
+
+      signOut: () => {
+        set({
+          isAuthenticated: false,
+          appStage: "auth",
+          activeSection: "home",
+          sidebarOpen: false,
+        });
+      },
+    }),
+    {
+      name: "zorvia-app-preferences",
+      storage: createJSONStorage(() => localStorage),
+      partialize: (state) => ({
+        theme: state.theme,
+        locale: state.locale,
+        hasCompletedOnboarding: state.hasCompletedOnboarding,
+        isAuthenticated: state.isAuthenticated,
+        sortBy: state.sortBy,
+      }),
+    }
+  )
+);

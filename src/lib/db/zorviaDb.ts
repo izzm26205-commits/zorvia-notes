@@ -1,0 +1,217 @@
+import Dexie, { type Table } from "dexie";
+
+export type PlanType = "FREE" | "PRO" | "TEAM";
+export type AuthMode = "guest" | "google" | "email";
+
+export interface FolderRecord {
+  id: string;
+  name: string;
+  color: string;
+  icon: string;
+  parentId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface NotebookRecord {
+  id: string;
+  title: string;
+  folderId: string | null;
+  coverColor: string;
+  coverTheme: string;
+  templateId: string;
+  isFavorite: boolean;
+  isTrashed: boolean;
+  pageCount: number;
+  previewThumbnail?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PageRecord {
+  id: string;
+  notebookId: string;
+  pageNumber: number;
+  templateId: string;
+  backgroundColor: string;
+  width: number;
+  height: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StrokePoint {
+  x: number;
+  y: number;
+  pressure: number;
+  tiltX?: number;
+  tiltY?: number;
+  timestamp: number;
+}
+
+export interface StrokeRecord {
+  id: string;
+  pageId: string;
+  notebookId: string;
+  brushId: string;
+  color: string;
+  width: number;
+  opacity: number;
+  points: StrokePoint[];
+  createdAt: number;
+}
+
+export interface AudioRecordingRecord {
+  id: string;
+  notebookId: string;
+  pageId: string | null;
+  title: string;
+  durationMs: number;
+  mimeType: string;
+  blob: Blob;
+  transcript?: string;
+  createdAt: number;
+}
+
+export interface UserProfileRecord {
+  id: string; // singleton "active_user"
+  authMode: AuthMode;
+  email: string | null;
+  displayName: string;
+  avatarUrl: string | null;
+  googleDriveLinked: boolean;
+  googleDriveEmail: string | null;
+  googleScopes: string[];
+  lastCloudSyncAt: number | null;
+  plan_type: PlanType;
+  storage_limit_gb: number;
+  storage_used_bytes: number;
+  ai_daily_credits: number;
+  ai_credits_max: number;
+  ai_credits_reset_at: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const GOOGLE_DRIVE_FILE_SCOPE =
+  "https://www.googleapis.com/auth/drive.file";
+
+export const DEFAULT_ENTITLEMENTS: Pick<
+  UserProfileRecord,
+  "plan_type" | "storage_limit_gb" | "ai_daily_credits" | "ai_credits_max"
+> = {
+  plan_type: "FREE",
+  storage_limit_gb: 10,
+  ai_daily_credits: 2,
+  ai_credits_max: 2,
+};
+
+export class ZorviaDatabase extends Dexie {
+  folders!: Table<FolderRecord, string>;
+  notebooks!: Table<NotebookRecord, string>;
+  pages!: Table<PageRecord, string>;
+  strokes!: Table<StrokeRecord, string>;
+  audioRecordings!: Table<AudioRecordingRecord, string>;
+  userProfile!: Table<UserProfileRecord, string>;
+
+  constructor() {
+    super("ZorviaNotesDB");
+    this.version(1).stores({
+      folders: "id, name, parentId, createdAt, updatedAt",
+      notebooks:
+        "id, title, folderId, isFavorite, isTrashed, createdAt, updatedAt",
+      pages: "id, notebookId, pageNumber, createdAt, updatedAt",
+      strokes: "id, pageId, notebookId, brushId, createdAt",
+      audioRecordings: "id, notebookId, pageId, createdAt",
+      userProfile: "id, authMode, email, updatedAt",
+    });
+  }
+}
+
+let dbInstance: ZorviaDatabase | null = null;
+
+export function getZorviaDb(): ZorviaDatabase {
+  if (typeof window === "undefined") {
+    throw new Error("ZorviaDatabase is only available in browser contexts.");
+  }
+  if (!dbInstance) {
+    dbInstance = new ZorviaDatabase();
+  }
+  return dbInstance;
+}
+
+export function buildDefaultUserProfile(
+  overrides: Partial<UserProfileRecord> = {}
+): UserProfileRecord {
+  const now = Date.now();
+  const nextMidnight = new Date();
+  nextMidnight.setHours(24, 0, 0, 0);
+
+  return {
+    id: "active_user",
+    authMode: "guest",
+    email: null,
+    displayName: "Guest Explorer",
+    avatarUrl: null,
+    googleDriveLinked: false,
+    googleDriveEmail: null,
+    googleScopes: [],
+    lastCloudSyncAt: null,
+    plan_type: DEFAULT_ENTITLEMENTS.plan_type,
+    storage_limit_gb: DEFAULT_ENTITLEMENTS.storage_limit_gb,
+    storage_used_bytes: 0,
+    ai_daily_credits: DEFAULT_ENTITLEMENTS.ai_daily_credits,
+    ai_credits_max: DEFAULT_ENTITLEMENTS.ai_credits_max,
+    ai_credits_reset_at: nextMidnight.getTime(),
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+export async function getActiveUserProfile(): Promise<UserProfileRecord | null> {
+  if (typeof window === "undefined") return null;
+  const db = getZorviaDb();
+  const profile = await db.userProfile.get("active_user");
+  return profile ?? null;
+}
+
+export async function upsertActiveUserProfile(
+  profile: UserProfileRecord
+): Promise<UserProfileRecord> {
+  const db = getZorviaDb();
+  const updated = { ...profile, updatedAt: Date.now() };
+  await db.userProfile.put(updated);
+  return updated;
+}
+
+export async function getDashboardCounts(): Promise<{
+  allNotes: number;
+  favorites: number;
+  trash: number;
+  folders: number;
+}> {
+  if (typeof window === "undefined") {
+    return { allNotes: 0, favorites: 0, trash: 0, folders: 0 };
+  }
+  const db = getZorviaDb();
+  const [notebooks, folders] = await Promise.all([
+    db.notebooks.toArray(),
+    db.folders.count(),
+  ]);
+
+  let allNotes = 0;
+  let favorites = 0;
+  let trash = 0;
+
+  for (const nb of notebooks) {
+    if (nb.isTrashed) {
+      trash += 1;
+    } else {
+      allNotes += 1;
+      if (nb.isFavorite) favorites += 1;
+    }
+  }
+
+  return { allNotes, favorites, trash, folders };
+}
