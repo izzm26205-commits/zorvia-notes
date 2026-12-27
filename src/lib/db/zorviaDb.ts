@@ -70,6 +70,27 @@ export interface StrokeRecord {
   width: number;
   opacity: number;
   points: StrokePoint[];
+  blendMode?: "source-over" | "multiply" | "screen";
+  layer?: "highlight" | "ink";
+  stabilization?: number;
+  dashPattern?: number[];
+  nibAngleDeg?: number;
+  nibRatio?: number;
+  grainStrength?: number;
+  glowBlur?: number;
+  createdAt: number;
+}
+
+export interface ColorPaletteRecord {
+  id: string;
+  name: string;
+  colors: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FavoriteColorRecord {
+  hex: string; // normalized uppercase #RRGGBB primary key
   createdAt: number;
 }
 
@@ -126,6 +147,8 @@ export class ZorviaDatabase extends Dexie {
   notebooks!: Table<NotebookRecord, string>;
   pages!: Table<PageRecord, string>;
   strokes!: Table<StrokeRecord, string>;
+  colorPalettes!: Table<ColorPaletteRecord, string>;
+  favoriteColors!: Table<FavoriteColorRecord, string>;
   audioRecordings!: Table<AudioRecordingRecord, string>;
   userProfile!: Table<UserProfileRecord, string>;
 
@@ -180,6 +203,19 @@ export class ZorviaDatabase extends Dexie {
             if (page.textContent === undefined) page.textContent = "";
           });
       });
+
+    this.version(3).stores({
+      folders: "id, name, parentId, sortOrder, createdAt, updatedAt",
+      notebooks:
+        "id, title, subjectTag, folderId, isFavorite, isTrashed, trashedAt, lastOpenedAt, createdAt, updatedAt",
+      pages:
+        "id, notebookId, pageNumber, isBookmarked, createdAt, updatedAt",
+      strokes: "id, pageId, notebookId, brushId, createdAt",
+      colorPalettes: "id, name, createdAt, updatedAt",
+      favoriteColors: "hex, createdAt",
+      audioRecordings: "id, notebookId, pageId, createdAt",
+      userProfile: "id, authMode, email, updatedAt",
+    });
   }
 }
 

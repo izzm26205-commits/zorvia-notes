@@ -314,7 +314,7 @@ export function PaperTemplateSurface({
 
   return (
     <div
-      className={`relative overflow-hidden ${className}`}
+      className={`relative isolate overflow-hidden ${className}`}
       style={{ backgroundColor }}
     >
       {renderPattern()}

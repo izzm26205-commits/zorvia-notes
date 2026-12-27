@@ -1,0 +1,203 @@
+"use client";
+
+import React, { useState } from "react";
+import { Eraser, Hand, Scissors, Trash2, X } from "lucide-react";
+import { useTranslation } from "@/hooks/useTranslation";
+import type { EraserMode } from "@/store/useAppStore";
+
+interface EraserPopoverProps {
+  open: boolean;
+  eraserMode: EraserMode;
+  eraserSizeMm: number;
+  handEraseMode: boolean;
+  hasStrokes: boolean;
+  onModeChange: (mode: EraserMode) => void;
+  onSizeChange: (sizeMm: number) => void;
+  onToggleHandErase: () => void;
+  onClearPage: () => void;
+  onClose: () => void;
+}
+
+export function EraserPopover({
+  open,
+  eraserMode,
+  eraserSizeMm,
+  handEraseMode,
+  hasStrokes,
+  onModeChange,
+  onSizeChange,
+  onToggleHandErase,
+  onClearPage,
+  onClose,
+}: EraserPopoverProps) {
+  const { t } = useTranslation();
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-x-3 top-32 sm:absolute sm:inset-x-auto sm:start-1/2 sm:-translate-x-1/2 sm:top-full sm:mt-2 z-[55] sm:w-[300px] zorvia-dropdown rounded-3xl p-4 space-y-3"
+      role="dialog"
+      aria-label={t.editor.canvas.eraserTitle}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Eraser className="w-4 h-4 text-rose-500" />
+          <h3 className="text-sm font-extrabold text-[var(--text-primary)]">
+            {t.editor.canvas.eraserTitle}
+          </h3>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setConfirmClear(false);
+            onClose();
+          }}
+          aria-label={t.common.close}
+          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-violet-500/15 cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Mode Selection: Stroke vs Precision */}
+      <div className="space-y-1.5">
+        <button
+          type="button"
+          onClick={() => onModeChange("precision")}
+          className={`w-full p-2.5 rounded-2xl border flex items-start gap-2.5 text-start cursor-pointer transition-all ${
+            eraserMode === "precision"
+              ? "border-rose-400 bg-rose-500/15 ring-1 ring-rose-400/35"
+              : "border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-rose-400/40"
+          }`}
+        >
+          <Scissors className="w-4 h-4 text-rose-500 mt-0.5 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-[var(--text-primary)]">
+              {t.editor.canvas.eraserPrecision}
+            </div>
+            <div className="text-[10px] text-[var(--text-muted)]">
+              {t.editor.canvas.eraserPrecisionDesc}
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onModeChange("stroke")}
+          className={`w-full p-2.5 rounded-2xl border flex items-start gap-2.5 text-start cursor-pointer transition-all ${
+            eraserMode === "stroke"
+              ? "border-rose-400 bg-rose-500/15 ring-1 ring-rose-400/35"
+              : "border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-rose-400/40"
+          }`}
+        >
+          <Eraser className="w-4 h-4 text-rose-500 mt-0.5 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-[var(--text-primary)]">
+              {t.editor.canvas.eraserStroke}
+            </div>
+            <div className="text-[10px] text-[var(--text-muted)]">
+              {t.editor.canvas.eraserStrokeDesc}
+            </div>
+          </div>
+        </button>
+      </div>
+
+      {/* Diameter Slider */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="font-semibold text-[var(--text-secondary)]">
+            {t.editor.canvas.eraserSizeLabel}
+          </span>
+          <span className="font-mono font-bold text-[var(--text-primary)]">
+            {eraserSizeMm}mm
+          </span>
+        </div>
+        <div className="flex items-center gap-2.5">
+          <input
+            type="range"
+            min={4}
+            max={50}
+            step={1}
+            value={eraserSizeMm}
+            onChange={(e) => onSizeChange(parseInt(e.target.value, 10))}
+            className="flex-1 accent-rose-500 cursor-pointer"
+          />
+          <span
+            className="rounded-full border-2 border-rose-400 bg-rose-400/20 shrink-0"
+            style={{
+              width: `${Math.max(12, Math.min(34, eraserSizeMm * 0.72))}px`,
+              height: `${Math.max(12, Math.min(34, eraserSizeMm * 0.72))}px`,
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Hand/Finger Erase Mode Quick Toggle */}
+      <button
+        type="button"
+        onClick={onToggleHandErase}
+        className={`w-full h-10 px-3 rounded-2xl border flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-all ${
+          handEraseMode
+            ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-700 dark:text-cyan-200"
+            : "bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-cyan-400/40"
+        }`}
+      >
+        <span className="flex items-center gap-2">
+          <Hand className="w-4 h-4 text-cyan-500" />
+          {t.editor.canvas.handEraseTitle}
+        </span>
+        <span
+          className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold ${
+            handEraseMode
+              ? "bg-cyan-500 text-slate-950"
+              : "bg-black/10 dark:bg-white/10 text-[var(--text-muted)]"
+          }`}
+        >
+          {handEraseMode ? "ON" : "OFF"}
+        </span>
+      </button>
+
+      {/* Clear Page */}
+      <div className="pt-2 border-t border-[var(--border-subtle)]">
+        {!confirmClear ? (
+          <button
+            type="button"
+            disabled={!hasStrokes}
+            onClick={() => setConfirmClear(true)}
+            className="w-full h-9 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-35 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {t.editor.canvas.clearPage}
+          </button>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-[11px] text-[var(--text-secondary)] text-center">
+              {t.editor.canvas.clearPageConfirm}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmClear(false)}
+                className="flex-1 h-8 rounded-xl bg-[var(--bg-input)] text-[var(--text-secondary)] text-xs font-bold cursor-pointer"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmClear(false);
+                  onClearPage();
+                }}
+                className="flex-1 h-8 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold cursor-pointer"
+              >
+                {t.common.confirm}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

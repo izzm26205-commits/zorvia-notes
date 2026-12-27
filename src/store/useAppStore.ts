@@ -26,6 +26,14 @@ export type DashboardSection =
 
 export type SortOrder = "latest" | "oldest" | "title";
 export type LibraryViewMode = "grid" | "list";
+export type EditorTool = "select" | "pen" | "highlighter" | "eraser" | "text";
+export type EraserMode = "stroke" | "precision";
+
+export interface BrushOverrideSettings {
+  widthMm: number;
+  opacity: number;
+  stabilization: number;
+}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -40,6 +48,18 @@ interface AppState {
   isAuthenticated: boolean;
   sortBy: SortOrder;
   viewMode: LibraryViewMode;
+
+  // Persisted Canvas Preferences
+  activeEditorTool: EditorTool;
+  activePenId: string;
+  activeHighlighterId: string;
+  activeColor: string;
+  activeHighlighterColor: string;
+  brushOverrides: Record<string, BrushOverrideSettings>;
+  eraserMode: EraserMode;
+  eraserSizeMm: number;
+  handEraseMode: boolean;
+  recentColors: string[];
 
   // Ephemeral UI & Lifecycle State
   hydrated: boolean;
@@ -73,6 +93,17 @@ interface AppState {
   setIsPwaInstalled: (installed: boolean) => void;
   showToast: (message: string | null) => void;
   refreshUserProfile: () => Promise<void>;
+
+  // Canvas Actions
+  setActiveEditorTool: (tool: EditorTool) => void;
+  setActivePenId: (brushId: string) => void;
+  setActiveHighlighterId: (brushId: string) => void;
+  setActiveColor: (hex: string, target?: "pen" | "highlighter") => void;
+  setBrushOverride: (brushId: string, patch: Partial<BrushOverrideSettings>, defaults: BrushOverrideSettings) => void;
+  setEraserMode: (mode: EraserMode) => void;
+  setEraserSizeMm: (sizeMm: number) => void;
+  toggleHandEraseMode: () => void;
+  setHandEraseMode: (enabled: boolean) => void;
 
   // Lifecycle & Auth Actions
   initializeSession: () => Promise<void>;
@@ -121,6 +152,17 @@ export const useAppStore = create<AppState>()(
       isAuthenticated: false,
       sortBy: "latest",
       viewMode: "grid",
+
+      activeEditorTool: "pen",
+      activePenId: "gel-smooth",
+      activeHighlighterId: "highlighter-classic",
+      activeColor: "#7C3AED",
+      activeHighlighterColor: "#FACC15",
+      brushOverrides: {},
+      eraserMode: "precision",
+      eraserSizeMm: 12,
+      handEraseMode: false,
+      recentColors: ["#0F172A", "#7C3AED", "#2563EB", "#DC2626", "#16A34A", "#FACC15"],
 
       hydrated: false,
       appStage: "splash",
@@ -201,6 +243,44 @@ export const useAppStore = create<AppState>()(
         const profile = await getActiveUserProfile();
         if (profile) set({ userProfile: profile });
       },
+
+      setActiveEditorTool: (activeEditorTool) => set({ activeEditorTool }),
+      setActivePenId: (activePenId) =>
+        set({ activePenId, activeEditorTool: "pen" }),
+      setActiveHighlighterId: (activeHighlighterId) =>
+        set({ activeHighlighterId, activeEditorTool: "highlighter" }),
+      setActiveColor: (hex, target) =>
+        set((state) => {
+          const upper = hex.toUpperCase();
+          const tool = target ?? (state.activeEditorTool === "highlighter" ? "highlighter" : "pen");
+          const nextRecent = [
+            upper,
+            ...state.recentColors.filter((c) => c.toUpperCase() !== upper),
+          ].slice(0, 12);
+          return tool === "highlighter"
+            ? { activeHighlighterColor: upper, recentColors: nextRecent }
+            : { activeColor: upper, recentColors: nextRecent };
+        }),
+      setBrushOverride: (brushId, patch, defaults) =>
+        set((state) => {
+          const current = state.brushOverrides[brushId] ?? defaults;
+          return {
+            brushOverrides: {
+              ...state.brushOverrides,
+              [brushId]: {
+                widthMm: patch.widthMm ?? current.widthMm,
+                opacity: patch.opacity ?? current.opacity,
+                stabilization: patch.stabilization ?? current.stabilization,
+              },
+            },
+          };
+        }),
+      setEraserMode: (eraserMode) => set({ eraserMode }),
+      setEraserSizeMm: (eraserSizeMm) =>
+        set({ eraserSizeMm: Math.min(50, Math.max(4, Math.round(eraserSizeMm))) }),
+      toggleHandEraseMode: () =>
+        set((state) => ({ handEraseMode: !state.handEraseMode })),
+      setHandEraseMode: (handEraseMode) => set({ handEraseMode }),
 
       initializeSession: async () => {
         const profile = await getActiveUserProfile();
@@ -366,6 +446,16 @@ export const useAppStore = create<AppState>()(
         isAuthenticated: state.isAuthenticated,
         sortBy: state.sortBy,
         viewMode: state.viewMode,
+        activeEditorTool: state.activeEditorTool,
+        activePenId: state.activePenId,
+        activeHighlighterId: state.activeHighlighterId,
+        activeColor: state.activeColor,
+        activeHighlighterColor: state.activeHighlighterColor,
+        brushOverrides: state.brushOverrides,
+        eraserMode: state.eraserMode,
+        eraserSizeMm: state.eraserSizeMm,
+        handEraseMode: state.handEraseMode,
+        recentColors: state.recentColors,
       }),
     }
   )
