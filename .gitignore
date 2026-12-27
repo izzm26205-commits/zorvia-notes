@@ -45,7 +45,9 @@ next-env.d.ts
 /.cache/
 /.config/
 /.gemini/
+/.gitconfig
 /.gradle/
+/.local/
 /.npm/
 /.bash_logout
 /.bashrc
