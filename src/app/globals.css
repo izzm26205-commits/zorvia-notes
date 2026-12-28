@@ -247,3 +247,233 @@ input[type="search"]::-webkit-search-results-decoration {
 .animate-pulse-ring {
   animation: pulseRing 2.6s ease-in-out infinite;
 }
+
+/* ============================================================================
+   Hyper-Realistic Hardware Calculator (Casio / HP / TI Tactile Aesthetic)
+   ============================================================================ */
+
+.calc-chassis {
+  background-color: #1c1f26;
+  background-image:
+    radial-gradient(circle at 18% 0%, rgba(255, 255, 255, 0.065), transparent 45%),
+    repeating-linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.014) 0px,
+      rgba(255, 255, 255, 0.014) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    linear-gradient(170deg, #272b34 0%, #191c22 58%, #121419 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 28px 70px -12px rgba(0, 0, 0, 0.85),
+    0 2px 0 rgba(255, 255, 255, 0.12) inset,
+    0 -3px 8px rgba(0, 0, 0, 0.65) inset;
+}
+
+.calc-solar {
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(120, 72, 46, 0.28) 0px,
+      rgba(120, 72, 46, 0.28) 1px,
+      transparent 1px,
+      transparent 12px
+    ),
+    linear-gradient(180deg, #3c2720 0%, #241612 52%, #1b100d 100%);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.75), 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.calc-lcd-bezel {
+  background: linear-gradient(180deg, #0b0d10 0%, #14171c 100%);
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.calc-lcd {
+  background-color: #c5d6b7;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(26, 38, 22, 0.032) 0px,
+      rgba(26, 38, 22, 0.032) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(26, 38, 22, 0.022) 0px,
+      rgba(26, 38, 22, 0.022) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    linear-gradient(165deg, #d2e2c6 0%, #c1d4b2 55%, #b1c6a0 100%);
+  color: #162114;
+  box-shadow:
+    inset 0 2px 8px rgba(15, 28, 12, 0.36),
+    inset 0 -1px 2px rgba(255, 255, 255, 0.25);
+  border: 1px solid rgba(22, 34, 20, 0.45);
+}
+
+@keyframes calcCursorBlink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.calc-lcd-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1.15em;
+  vertical-align: -0.18em;
+  background-color: #162114;
+  animation: calcCursorBlink 1s step-end infinite;
+  margin-left: 1px;
+}
+
+.calc-key {
+  position: relative;
+  border-radius: 7px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  cursor: pointer;
+  transition: transform 0.06s ease, box-shadow 0.06s ease, filter 0.08s ease;
+}
+
+.calc-key:active:not(:disabled) {
+  transform: translateY(2px);
+}
+
+.calc-key:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.calc-key-white {
+  background: linear-gradient(180deg, #fafbfc 0%, #e6eaef 68%, #d2d8e0 100%);
+  color: #111827;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 3px 0 #94a3b8,
+    0 4px 6px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.calc-key-white:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+.calc-key-white:active:not(:disabled) {
+  box-shadow: 0 1px 0 #94a3b8, 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.calc-key-dark {
+  background: linear-gradient(180deg, #3c414d 0%, #2b2f38 72%, #22262e 100%);
+  color: #f1f5f9;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 3px 0 #0e1015,
+    0 4px 6px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.calc-key-dark:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.calc-key-dark:active:not(:disabled) {
+  box-shadow: 0 1px 0 #0e1015, 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+.calc-key-blue {
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 68%, #1d4ed8 100%);
+  color: #ffffff;
+  border: 1px solid rgba(147, 197, 253, 0.55);
+  box-shadow:
+    0 3px 0 #1e3a8a,
+    0 4px 7px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.calc-key-blue:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.calc-key-blue:active:not(:disabled) {
+  box-shadow: 0 1px 0 #1e3a8a, 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.calc-key-gold {
+  background: linear-gradient(180deg, #fbbf24 0%, #f59e0b 65%, #d97706 100%);
+  color: #1f1300;
+  border: 1px solid rgba(254, 243, 199, 0.65);
+  box-shadow:
+    0 3px 0 #92400e,
+    0 4px 6px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.calc-key-gold:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.calc-key-gold:active:not(:disabled) {
+  box-shadow: 0 1px 0 #92400e, 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.calc-key-rose {
+  background: linear-gradient(180deg, #fb7185 0%, #e11d48 68%, #be123c 100%);
+  color: #ffffff;
+  border: 1px solid rgba(254, 205, 211, 0.55);
+  box-shadow:
+    0 3px 0 #881337,
+    0 4px 6px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.calc-key-rose:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.calc-key-rose:active:not(:disabled) {
+  box-shadow: 0 1px 0 #881337, 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.calc-key-eq {
+  background: linear-gradient(180deg, #34d399 0%, #10b981 65%, #059669 100%);
+  color: #022c22;
+  border: 1px solid rgba(167, 243, 208, 0.65);
+  box-shadow:
+    0 3px 0 #065f46,
+    0 4px 7px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.calc-key-eq:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.calc-key-eq:active:not(:disabled) {
+  box-shadow: 0 1px 0 #065f46, 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.calc-dpad {
+  background: radial-gradient(circle at 38% 30%, #4b5262 0%, #2c313c 60%, #1b1e25 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 4px 0 #0a0b0e,
+    0 6px 12px rgba(0, 0, 0, 0.58),
+    inset 0 1px 2px rgba(255, 255, 255, 0.22);
+}
+
+/* Zero-jitter GPU-locked header & toolbar */
+.zorvia-locked-chrome {
+  contain: layout style paint;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+}

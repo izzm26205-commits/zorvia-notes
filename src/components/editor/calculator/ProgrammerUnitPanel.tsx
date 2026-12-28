@@ -39,24 +39,26 @@ export function ProgrammerUnitPanel({ onInsertResult }: ProgrammerUnitPanelProps
   const { t, locale } = useTranslation();
   const [subTab, setSubTab] = useState<"prog" | "unit">("prog");
 
-  // Programmer state
+  // Programmer state (100% empty clean start)
   const [activeBase, setActiveBase] = useState<BaseRadix>(10);
-  const [progInput, setProgInput] = useState("255");
+  const [progInput, setProgInput] = useState("");
   const [bitOpPending, setBitOpPending] = useState<{ val: bigint; op: "AND" | "OR" | "XOR" } | null>(null);
 
+  const progHasValue = progInput.trim().length > 0;
   const progValue = useMemo(
-    () => parseBigIntInBase(progInput, activeBase),
-    [progInput, activeBase]
+    () => (progHasValue ? parseBigIntInBase(progInput, activeBase) : BigInt(0)),
+    [progHasValue, progInput, activeBase]
   );
 
-  // Unit Converter state
+  // Unit Converter state (100% empty clean start)
   const [catId, setCatId] = useState("length");
   const category = UNIT_CATEGORIES.find((c) => c.id === catId) ?? UNIT_CATEGORIES[0];
   const [fromId, setFromId] = useState(category.units[0].id);
   const [toId, setToId] = useState(category.units[1]?.id ?? category.units[0].id);
-  const [unitInput, setUnitInput] = useState("1");
+  const [unitInput, setUnitInput] = useState("");
 
   const convertedValue = useMemo(() => {
+    if (!unitInput.trim()) return NaN;
     const n = Number(unitInput);
     if (!Number.isFinite(n)) return NaN;
     return convertUnitValue(catId, fromId, toId, n);
@@ -71,12 +73,12 @@ export function ProgrammerUnitPanel({ onInsertResult }: ProgrammerUnitPanelProps
 
   const handleProgKey = (k: string) => {
     if (k === "AC") {
-      setProgInput("0");
+      setProgInput("");
       setBitOpPending(null);
       return;
     }
     if (k === "⌫") {
-      setProgInput((s) => (s.length <= 1 ? "0" : s.slice(0, -1)));
+      setProgInput((s) => (s.length <= 1 ? "" : s.slice(0, -1)));
       return;
     }
     if (k === "NOT") {
@@ -89,7 +91,7 @@ export function ProgrammerUnitPanel({ onInsertResult }: ProgrammerUnitPanelProps
       setProgInput(formatBigIntInBase(next, activeBase).replace(/\s+/g, ""));
       return;
     }
-    setProgInput((s) => (s === "0" ? k : s + k));
+    setProgInput((s) => (s === "" || s === "0" ? k : s + k));
   };
 
   const applyBitwise = (op: "AND" | "OR" | "XOR" | "=") => {
@@ -292,9 +294,11 @@ export function ProgrammerUnitPanel({ onInsertResult }: ProgrammerUnitPanelProps
             <div className="flex items-center gap-1.5">
               <div
                 dir="ltr"
-                className="h-9 flex-1 rounded-lg px-2.5 font-mono text-sm font-extrabold flex items-center bg-violet-500/12 border border-violet-400/40 text-[var(--text-primary)] truncate"
+                className="calc-lcd h-9 flex-1 rounded-lg px-2.5 font-mono text-sm font-extrabold flex items-center truncate"
               >
-                {formatCalcNumber(convertedValue)}
+                {unitInput.trim() && Number.isFinite(convertedValue)
+                  ? formatCalcNumber(convertedValue)
+                  : ""}
               </div>
               <select
                 value={toId}

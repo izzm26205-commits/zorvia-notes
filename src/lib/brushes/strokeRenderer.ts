@@ -1144,20 +1144,89 @@ export function renderStroke(
   }
 }
 
+export interface WorldViewport {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+interface StrokeBBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+const strokeBBoxCache = new WeakMap<StrokeRecord, StrokeBBox>();
+
+export function getStrokeBBox(stroke: StrokeRecord): StrokeBBox {
+  const cached = strokeBBoxCache.get(stroke);
+  if (cached) return cached;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const pts = stroke.points;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const pad = stroke.width * 1.5 + (stroke.glowBlur ?? 0) * 1.6 + 8;
+  const box = {
+    minX: minX - pad,
+    minY: minY - pad,
+    maxX: maxX + pad,
+    maxY: maxY + pad,
+  };
+  if (pts.length > 0) {
+    strokeBBoxCache.set(stroke, box);
+  }
+  return box;
+}
+
 export function renderStrokesToCanvas(
   ctx: CanvasRenderingContext2D,
   strokes: StrokeRecord[],
   width: number,
   height: number,
   dpr: number,
-  isDarkPaper = false
+  isDarkPaper = false,
+  camera?: { panX: number; panY: number; zoom: number }
 ) {
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, Math.round(width * dpr), Math.round(height * dpr));
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const panX = camera?.panX ?? 0;
+  const panY = camera?.panY ?? 0;
+  const zoom = camera?.zoom ?? 1;
+
+  // True vector world-space scaling: razor-sharp ink at every zoom level!
+  ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * panX, dpr * panY);
+
+  const viewMinX = -panX / zoom;
+  const viewMinY = -panY / zoom;
+  const viewMaxX = (width - panX) / zoom;
+  const viewMaxY = (height - panY) / zoom;
+
   for (let i = 0; i < strokes.length; i++) {
-    renderStroke(ctx, strokes[i], isDarkPaper);
+    const stroke = strokes[i];
+    if (camera && stroke.points.length > 0) {
+      const box = getStrokeBBox(stroke);
+      if (
+        box.maxX < viewMinX ||
+        box.minX > viewMaxX ||
+        box.maxY < viewMinY ||
+        box.minY > viewMaxY
+      ) {
+        continue; // Viewport culled!
+      }
+    }
+    renderStroke(ctx, stroke, isDarkPaper);
   }
   ctx.restore();
 }

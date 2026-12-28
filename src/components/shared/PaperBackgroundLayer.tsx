@@ -10,6 +10,8 @@ export interface PaperBackgroundLayerProps {
   lineOpacity?: number;
   mini?: boolean;
   className?: string;
+  /** Optional SVG patternTransform for seamless 360° infinite pan/zoom tiling */
+  patternTransform?: string;
 }
 
 /**
@@ -23,6 +25,7 @@ export function PaperBackgroundLayer({
   lineOpacity = 1,
   mini = false,
   className = "",
+  patternTransform,
 }: PaperBackgroundLayerProps) {
   const rawId = useId();
   const uid = useMemo(() => rawId.replace(/[^a-zA-Z0-9_-]/g, ""), [rawId]);
@@ -121,7 +124,7 @@ export function PaperBackgroundLayer({
         return (
           <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
             <defs>
-              <pattern id={`${uid}-papyrus`} width="28" height="28" patternUnits="userSpaceOnUse">
+              <pattern id={`${uid}-papyrus`} width="28" height="28" patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
                 <line x1="0" y1="4" x2="28" y2="4" stroke="rgba(120,82,28,0.18)" strokeWidth="2.4" />
                 <line x1="0" y1="12" x2="28" y2="12" stroke="rgba(155,112,48,0.14)" strokeWidth="3.2" />
                 <line x1="0" y1="22" x2="28" y2="22" stroke="rgba(110,74,24,0.16)" strokeWidth="1.8" />
@@ -180,7 +183,7 @@ export function PaperBackgroundLayer({
         return (
           <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
             <defs>
-              <pattern id={`${uid}-linen`} width={templateId === "oil-canvas" ? 10 : 8} height={templateId === "oil-canvas" ? 10 : 8} patternUnits="userSpaceOnUse">
+              <pattern id={`${uid}-linen`} width={templateId === "oil-canvas" ? 10 : 8} height={templateId === "oil-canvas" ? 10 : 8} patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
                 <path
                   d={`M 0 0 H ${templateId === "oil-canvas" ? 10 : 8} M 0 4 H ${templateId === "oil-canvas" ? 10 : 8}`}
                   stroke={dark ? "rgba(255,255,255,0.06)" : "rgba(100,88,70,0.11)"}
@@ -201,7 +204,7 @@ export function PaperBackgroundLayer({
         return (
           <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
             <defs>
-              <pattern id={`${uid}-leather`} width="14" height="14" patternUnits="userSpaceOnUse">
+              <pattern id={`${uid}-leather`} width="14" height="14" patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
                 <circle cx="3.5" cy="3.5" r="2.6" fill="rgba(255,255,255,0.035)" stroke="rgba(0,0,0,0.32)" strokeWidth="0.7" />
                 <circle cx="10.5" cy="10.5" r="2.8" fill="rgba(255,255,255,0.03)" stroke="rgba(0,0,0,0.3)" strokeWidth="0.7" />
                 <circle cx="10.5" cy="3.5" r="2.1" fill="rgba(255,255,255,0.02)" />
@@ -252,7 +255,7 @@ export function PaperBackgroundLayer({
   const renderRuledSvg = (lineStep: number, marginLeft?: string | number, marginRight?: string | number, doubleLine?: boolean, dashedMid?: boolean, threeLine?: boolean) => (
     <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
       <defs>
-        <pattern id={`${uid}-r`} width="40" height={lineStep} patternUnits="userSpaceOnUse">
+        <pattern id={`${uid}-r`} width="40" height={lineStep} patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
           <line x1="0" y1={lineStep - 0.5} x2="40" y2={lineStep - 0.5} stroke={colors.line} strokeWidth={sw} />
           {doubleLine && (
             <line x1="0" y1={lineStep * 0.62} x2="40" y2={lineStep * 0.62} stroke={colors.dash} strokeWidth={sw * 0.85} />
@@ -269,10 +272,10 @@ export function PaperBackgroundLayer({
         </pattern>
       </defs>
       <rect width="100%" height="100%" fill={`url(#${uid}-r)`} />
-      {marginLeft !== undefined && (
+      {!patternTransform && marginLeft !== undefined && (
         <line x1={marginLeft} y1="0" x2={marginLeft} y2="100%" stroke={colors.margin} strokeWidth={swStrong} />
       )}
-      {marginRight !== undefined && (
+      {!patternTransform && marginRight !== undefined && (
         <line x1={marginRight} y1="0" x2={marginRight} y2="100%" stroke={colors.margin} strokeWidth={swStrong} />
       )}
     </svg>
@@ -281,11 +284,17 @@ export function PaperBackgroundLayer({
   const renderGridSvg = (cell: number, majorEvery = 0) => (
     <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
       <defs>
-        <pattern id={`${uid}-g`} width={cell} height={cell} patternUnits="userSpaceOnUse">
+        <pattern
+          id={`${uid}-g`}
+          width={cell}
+          height={cell}
+          patternUnits="userSpaceOnUse"
+          patternTransform={majorEvery > 0 ? undefined : patternTransform}
+        >
           <path d={`M ${cell} 0 L 0 0 0 ${cell}`} fill="none" stroke={colors.line} strokeWidth={sw * 0.85} />
         </pattern>
         {majorEvery > 0 && (
-          <pattern id={`${uid}-gm`} width={cell * majorEvery} height={cell * majorEvery} patternUnits="userSpaceOnUse">
+          <pattern id={`${uid}-gm`} width={cell * majorEvery} height={cell * majorEvery} patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
             <rect width={cell * majorEvery} height={cell * majorEvery} fill={`url(#${uid}-g)`} />
             <path d={`M ${cell * majorEvery} 0 L 0 0 0 ${cell * majorEvery}`} fill="none" stroke={colors.strong} strokeWidth={swStrong} />
           </pattern>
@@ -300,12 +309,12 @@ export function PaperBackgroundLayer({
     return (
       <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
         <defs>
-          <pattern id={`${uid}-d`} width={cell} height={cell} patternUnits="userSpaceOnUse">
+          <pattern id={`${uid}-d`} width={cell} height={cell} patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
             <circle cx={cell * 0.5} cy={cell * 0.5} r={r} fill={colors.dot} />
           </pattern>
         </defs>
         <rect width="100%" height="100%" fill={`url(#${uid}-d)`} />
-        {framed && (
+        {framed && !patternTransform && (
           <rect x="4%" y="5%" width="92%" height="90%" rx="8" fill="none" stroke={colors.strong} strokeWidth={sw} />
         )}
       </svg>
@@ -386,7 +395,7 @@ export function PaperBackgroundLayer({
         return (
           <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
             <defs>
-              <pattern id={`${uid}-cal`} width="60" height={step * 1.35} patternUnits="userSpaceOnUse">
+              <pattern id={`${uid}-cal`} width="60" height={step * 1.35} patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
                 <line x1="0" y1={step * 0.25} x2="60" y2={step * 0.25} stroke={colors.dash} strokeWidth={sw * 0.8} strokeDasharray="3 3" />
                 <line x1="0" y1={step * 0.65} x2="60" y2={step * 0.65} stroke={colors.accent} strokeWidth={swStrong} />
                 <line x1="0" y1={step * 1.0} x2="60" y2={step * 1.0} stroke={colors.strong} strokeWidth={swStrong} />
@@ -612,7 +621,7 @@ export function PaperBackgroundLayer({
         return (
           <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
             <defs>
-              <pattern id={`${uid}-iso`} width={s * 2} height={h} patternUnits="userSpaceOnUse">
+              <pattern id={`${uid}-iso`} width={s * 2} height={h} patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
                 <path
                   d={`M 0 0 L ${s * 2} ${h} M ${s * 2} 0 L 0 ${h} M ${s} 0 L ${s} ${h} M 0 ${h / 2} L ${s * 2} ${h / 2}`}
                   fill="none"
@@ -647,7 +656,7 @@ export function PaperBackgroundLayer({
         return (
           <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
             <defs>
-              <pattern id={`${uid}-hex`} width={w} height={r * 3} patternUnits="userSpaceOnUse">
+              <pattern id={`${uid}-hex`} width={w} height={r * 3} patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
                 <path d={p} fill="none" stroke={colors.line} strokeWidth={sw * 0.9} />
                 <path d={p} transform={`translate(${w / 2}, ${r * 1.5})`} fill="none" stroke={colors.line} strokeWidth={sw * 0.9} />
                 <path d={p} transform={`translate(${-w / 2}, ${r * 1.5})`} fill="none" stroke={colors.line} strokeWidth={sw * 0.9} />
@@ -791,7 +800,7 @@ export function PaperBackgroundLayer({
         return (
           <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
             <defs>
-              <pattern id={`${uid}-cir`} width={step * 1.2} height={step * 1.2} patternUnits="userSpaceOnUse">
+              <pattern id={`${uid}-cir`} width={step * 1.2} height={step * 1.2} patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
                 <path d={`M ${step * 1.2} 0 L 0 0 0 ${step * 1.2}`} fill="none" stroke={colors.dash} strokeWidth={sw * 0.7} strokeDasharray="2 3" />
                 <circle cx="0" cy="0" r={mini ? 1 : 1.7} fill={colors.accent} />
               </pattern>
@@ -1204,7 +1213,7 @@ export function PaperBackgroundLayer({
         return (
           <svg aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none">
             <defs>
-              <pattern id={`${uid}-let`} width="44" height={step * 1.4} patternUnits="userSpaceOnUse">
+              <pattern id={`${uid}-let`} width="44" height={step * 1.4} patternUnits="userSpaceOnUse" patternTransform={patternTransform}>
                 <line x1="0" y1={step * 0.25} x2="44" y2={step * 0.25} stroke={colors.dash} strokeWidth={sw * 0.75} strokeDasharray="3 3" />
                 <line x1="0" y1={step * 0.85} x2="44" y2={step * 0.85} stroke={colors.accent} strokeWidth={swStrong} />
                 <line x1="0" y1={step * 1.4} x2="44" y2={step * 1.4} stroke={colors.line} strokeWidth={sw} />

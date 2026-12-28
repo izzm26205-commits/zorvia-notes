@@ -3,24 +3,34 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Calculator,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Crown,
   Delete,
   FilePlus2,
   GripHorizontal,
-  History,
   Lock,
   Minus,
   PlayCircle,
   Trash2,
   X,
 } from "lucide-react";
+import { CalcHardwareLcd } from "@/components/editor/calculator/CalcHardwareLcd";
 import { GraphingPanel } from "@/components/editor/calculator/GraphingPanel";
+import { PercentagePanel } from "@/components/editor/calculator/PercentagePanel";
 import { ProgrammerUnitPanel } from "@/components/editor/calculator/ProgrammerUnitPanel";
 import { ScientificPanel } from "@/components/editor/calculator/ScientificPanel";
 import { evaluateExpression, formatCalcNumber } from "@/lib/calculator/mathEngine";
 import { useTranslation } from "@/hooks/useTranslation";
 
-export type CalcModelTab = "standard" | "scientific" | "graphing" | "programmer";
+export type CalcModelTab =
+  | "standard"
+  | "scientific"
+  | "percent"
+  | "graphing"
+  | "programmer";
 
 export interface CalcStampInsertPayload {
   kind: "calc-result" | "calc-graph" | "calc-table" | "calc-converter";
@@ -72,14 +82,18 @@ export function FloatingCalculatorWidget({
   const [activeTab, setActiveTab] = useState<CalcModelTab>("standard");
   const [adUnlocking, setAdUnlocking] = useState(false);
   const [adUnlockedNow, setAdUnlockedNow] = useState(false);
+  const [lcdFontScale, setLcdFontScale] = useState(1);
 
-  // Standard calculator state
+  // Standard calculator state — 100% CLEAN EMPTY START on first open!
   const [stdExpr, setStdExpr] = useState("");
-  const [stdDisplay, setStdDisplay] = useState("0");
+  const [stdCursorPos, setStdCursorPos] = useState(0);
+  const [stdDisplay, setStdDisplay] = useState("");
   const [stdAns, setStdAns] = useState(0);
   const [memory, setMemory] = useState(0);
   const [showTape, setShowTape] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [historyIdx, setHistoryIdx] = useState(-1);
+  const stdInputRef = useRef<HTMLInputElement>(null);
 
   // Button drag & edge-snap
   const [liveBtnPos, setLiveBtnPos] = useState<{ x: number; y: number } | null>(null);
@@ -149,10 +163,10 @@ export function FloatingCalculatorWidget({
 
   const getDefaultWinPos = () => {
     if (typeof window === "undefined") return { x: 24, y: 76 };
-    const w = Math.min(364, window.innerWidth - 24);
+    const w = Math.min(380, window.innerWidth - 20);
     return {
-      x: Math.max(12, Math.round((window.innerWidth - w) * 0.5)),
-      y: Math.max(58, Math.min(110, Math.round(window.innerHeight * 0.12))),
+      x: Math.max(10, Math.round((window.innerWidth - w) * 0.5)),
+      y: Math.max(54, Math.min(96, Math.round(window.innerHeight * 0.1))),
     };
   };
 
@@ -235,8 +249,17 @@ export function FloatingCalculatorWidget({
   };
 
   // Standard calculator actions
+  const stdInsertAtCursor = (tok: string) => {
+    setStdExpr((prev) => {
+      const clamped = Math.max(0, Math.min(prev.length, stdCursorPos));
+      const next = prev.slice(0, clamped) + tok + prev.slice(clamped);
+      setStdCursorPos(clamped + tok.length);
+      return next;
+    });
+  };
+
   const stdEval = () => {
-    const source = stdExpr.trim() || stdDisplay;
+    const source = stdExpr.trim() || stdDisplay.trim();
     if (!source) return;
     try {
       const val = evaluateExpression(source, { angleMode: "DEG", ans: stdAns });
@@ -247,29 +270,38 @@ export function FloatingCalculatorWidget({
         setHistory((prev) =>
           [{ id: `${Date.now()}_${Math.random()}`, expr: source, result: formatted }, ...prev].slice(0, 30)
         );
+        setHistoryIdx(-1);
       }
       setStdExpr("");
+      setStdCursorPos(0);
     } catch {
-      setStdDisplay("Error");
+      setStdDisplay("Syntax Error");
     }
   };
 
   const stdKey = (k: string) => {
-    if (k === "AC") {
+    if (k === "CLR") {
       setStdExpr("");
-      setStdDisplay("0");
+      setStdCursorPos(0);
+      setStdDisplay("");
+      setHistoryIdx(-1);
       return;
     }
-    if (k === "C") {
-      setStdExpr("");
-      return;
-    }
-    if (k === "⌫") {
-      setStdExpr((s) => s.slice(0, -1));
+    if (k === "DEL") {
+      setStdExpr((prev) => {
+        if (stdCursorPos <= 0) return prev;
+        const clamped = Math.max(0, Math.min(prev.length, stdCursorPos));
+        setStdCursorPos(clamped - 1);
+        return prev.slice(0, clamped - 1) + prev.slice(clamped);
+      });
       return;
     }
     if (k === "±") {
-      setStdExpr((s) => (s.startsWith("-") ? s.slice(1) : s ? `-(${s})` : `-(${stdDisplay})`));
+      setStdExpr((s) => {
+        const next = s.startsWith("-") ? s.slice(1) : s ? `-(${s})` : stdDisplay ? `-(${stdDisplay})` : "-";
+        setStdCursorPos(next.length);
+        return next;
+      });
       return;
     }
     if (k === "=") {
@@ -277,19 +309,35 @@ export function FloatingCalculatorWidget({
       return;
     }
     if (k === "M+") {
-      const n = Number(stdDisplay);
+      const n = Number(stdDisplay || stdExpr);
       if (Number.isFinite(n)) setMemory((m) => m + n);
       return;
     }
     if (k === "MR") {
-      setStdExpr((s) => s + formatCalcNumber(memory));
+      stdInsertAtCursor(formatCalcNumber(memory));
       return;
     }
     if (k === "MC") {
       setMemory(0);
       return;
     }
-    setStdExpr((s) => s + k);
+    stdInsertAtCursor(k);
+  };
+
+  const cycleStdHistory = (delta: -1 | 1) => {
+    if (history.length === 0) return;
+    const nextIdx = Math.max(-1, Math.min(history.length - 1, historyIdx + delta));
+    setHistoryIdx(nextIdx);
+    if (nextIdx === -1) {
+      setStdExpr("");
+      setStdCursorPos(0);
+      setStdDisplay("");
+    } else {
+      const item = history[nextIdx];
+      setStdExpr(item.expr);
+      setStdCursorPos(item.expr.length);
+      setStdDisplay(item.result);
+    }
   };
 
   const handleWatchRewardedAd = () => {
@@ -304,22 +352,17 @@ export function FloatingCalculatorWidget({
   const tabs: { id: CalcModelTab; label: string; pro: boolean }[] = [
     { id: "standard", label: t.editor.calculator.models.standard, pro: false },
     { id: "scientific", label: t.editor.calculator.models.scientific, pro: false },
+    { id: "percent", label: t.editor.calculator.models.percent, pro: false },
     { id: "graphing", label: t.editor.calculator.models.graphing, pro: true },
     { id: "programmer", label: t.editor.calculator.models.programmer, pro: true },
   ];
 
-  const stdKeys = [
-    "MC", "MR", "M+", "⌫", "AC",
-    "(", ")", "%", "÷", "C",
-    "7", "8", "9", "×", "±",
-    "4", "5", "6", "−", "Ans",
-    "1", "2", "3", "+", "=",
-    "0", ".",
-  ];
+  const stdBefore = stdExpr.slice(0, stdCursorPos);
+  const stdAfter = stdExpr.slice(stdCursorPos);
 
   return (
     <>
-      {/* Draggable Circular Edge-Snapping Floating Calculator Button (46px sleek) */}
+      {/* Draggable Circular Edge-Snapping Floating Calculator Button */}
       <div
         data-testid="floating-calc-widget"
         className="fixed z-[59] select-none"
@@ -345,13 +388,13 @@ export function FloatingCalculatorWidget({
             background: "var(--bg-surface)",
             backdropFilter: "blur(20px)",
             WebkitBackdropFilter: "blur(20px)",
-            border: open ? "2px solid #0ea5e9" : "2px solid rgba(14,165,233,0.65)",
+            border: open ? "2px solid #10b981" : "2px solid rgba(14,165,233,0.65)",
             boxShadow: open
-              ? "0 0 20px -2px rgba(14,165,233,0.75), 0 8px 22px -8px rgba(0,0,0,0.6)"
+              ? "0 0 20px -2px rgba(16,185,129,0.75), 0 8px 22px -8px rgba(0,0,0,0.6)"
               : "0 0 16px -4px rgba(14,165,233,0.5), 0 8px 20px -8px rgba(0,0,0,0.55)",
           }}
         >
-          <Calculator className="w-[19px] h-[19px] text-sky-500" />
+          <Calculator className="w-[19px] h-[19px] text-emerald-400" />
           <span
             aria-hidden="true"
             className="absolute bottom-0.5 left-1/2 -translate-x-1/2 opacity-45"
@@ -361,38 +404,48 @@ export function FloatingCalculatorWidget({
         </button>
       </div>
 
-      {/* Movable Floating Multi-Model Calculator Window */}
+      {/* Movable Hyper-Realistic Hardware Calculator Chassis (Casio / HP / TI Style) */}
       {open && (
         <div
           data-testid="floating-calc-window"
           role="dialog"
           aria-label={t.editor.calculator.title}
-          className="fixed z-[64] w-[348px] sm:w-[368px] max-w-[calc(100vw-20px)] max-h-[82vh] zorvia-dropdown rounded-2xl shadow-2xl border border-sky-400/40 flex flex-col overflow-hidden"
+          className="fixed z-[64] w-[364px] sm:w-[382px] max-w-[calc(100vw-16px)] max-h-[86vh] calc-chassis rounded-[22px] flex flex-col overflow-hidden text-slate-100"
           style={{
             left: `${resolvedWinPos.x}px`,
             top: `${resolvedWinPos.y}px`,
           }}
         >
-          {/* Draggable Title Bar */}
+          {/* Metallic Hardware Top Nameplate + Solar Panel + Drag Bar */}
           <div
             onPointerDown={handleWinDragDown}
             onPointerMove={handleWinDragMove}
             onPointerUp={handleWinDragUp}
             onPointerCancel={handleWinDragUp}
-            className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 cursor-move select-none touch-none bg-sky-500/10"
+            className="px-3.5 pt-2.5 pb-2 border-b border-white/10 flex items-center justify-between gap-2 cursor-move select-none touch-none bg-gradient-to-b from-white/[0.06] to-transparent"
           >
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Calculator className="w-4 h-4 text-sky-500 shrink-0" />
-              <span className="text-xs font-extrabold text-[var(--text-primary)] truncate">
-                {t.editor.calculator.title}
-              </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex flex-col leading-none min-w-0">
+                <span className="text-[11px] font-black tracking-[0.18em] text-slate-100">
+                  ZORVIA
+                </span>
+                <span className="text-[8px] font-mono font-bold tracking-[0.12em] text-amber-300/90 mt-0.5">
+                  fx-PRO · Natural-V.P.A.M.
+                </span>
+              </div>
+              {/* Authentic Solar Strip */}
+              <div
+                aria-hidden="true"
+                className="calc-solar w-14 h-5 rounded-[4px] border border-white/15 shrink-0 hidden sm:block"
+              />
             </div>
+
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => setMinimized((m) => !m)}
                 title={minimized ? t.editor.calculator.expandBtn : t.editor.calculator.minimizeBtn}
-                className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/10 cursor-pointer"
+                className="w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
@@ -400,7 +453,7 @@ export function FloatingCalculatorWidget({
                 type="button"
                 onClick={() => setOpen(false)}
                 title={t.common.close}
-                className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                className="w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -410,7 +463,7 @@ export function FloatingCalculatorWidget({
                   setOpen(false);
                   onDisable();
                 }}
-                className="px-1.5 h-5 rounded-full text-[9px] font-bold text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
+                className="px-1.5 h-5 rounded-full text-[9px] font-bold text-slate-400 hover:text-rose-400 cursor-pointer"
               >
                 {t.editor.calculator.hideBtn}
               </button>
@@ -418,9 +471,9 @@ export function FloatingCalculatorWidget({
           </div>
 
           {!minimized && (
-            <div className="p-2.5 space-y-2.5 overflow-y-auto">
-              {/* 4 Model Tabs */}
-              <div className="grid grid-cols-4 gap-1 p-0.5 rounded-xl bg-[var(--bg-input)] border border-[var(--border-subtle)]">
+            <div className="p-3 space-y-2.5 overflow-y-auto">
+              {/* 5 Model Tabs */}
+              <div className="grid grid-cols-5 gap-1 p-0.5 rounded-xl bg-black/45 border border-white/10">
                 {tabs.map((tab) => {
                   const active = activeTab === tab.id;
                   const locked = tab.pro && !isProUnlocked;
@@ -430,69 +483,79 @@ export function FloatingCalculatorWidget({
                       type="button"
                       data-testid={`calc-tab-${tab.id}`}
                       onClick={() => setActiveTab(tab.id)}
-                      className={`h-7 px-1 rounded-lg text-[9.5px] font-extrabold flex items-center justify-center gap-0.5 cursor-pointer transition-all truncate ${
+                      className={`h-7 px-0.5 rounded-lg text-[8.5px] font-extrabold flex items-center justify-center gap-0.5 cursor-pointer transition-all truncate ${
                         active
-                          ? "zorvia-btn-primary shadow-sm"
-                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          ? "bg-gradient-to-b from-slate-200 to-slate-300 text-slate-950 shadow-sm"
+                          : "text-slate-300 hover:text-white"
                       }`}
                     >
                       <span className="truncate">{tab.label}</span>
-                      {locked && <Lock className="w-2.5 h-2.5 shrink-0 opacity-80" />}
+                      {locked && <Lock className="w-2.5 h-2.5 shrink-0 opacity-75" />}
                     </button>
                   );
                 })}
               </div>
 
-              {/* MODEL 1: Standard & History Tape (FREE) */}
+              {/* MODEL 1: Standard Hardware Calculator (FREE — 100% Empty Start) */}
               {activeTab === "standard" && (
                 <div className="space-y-2">
-                  <div
-                    dir="ltr"
-                    className="rounded-xl p-2.5 border border-[var(--border-subtle)] bg-[var(--bg-input)] space-y-1 font-mono"
+                  <CalcHardwareLcd
+                    angleMode="DEG"
+                    indicators={["MATH", "NORM"]}
+                    memoryActive={memory !== 0}
+                    fontScale={lcdFontScale}
+                    onChangeFontScale={setLcdFontScale}
+                    copyText={stdDisplay || stdExpr}
+                    onToggleHistory={() => setShowTape((v) => !v)}
+                    historyCount={history.length}
                   >
-                    <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
-                      <span>{memory !== 0 ? `M=${formatCalcNumber(memory)}` : "STD"}</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowTape((v) => !v)}
-                        className="inline-flex items-center gap-1 hover:text-sky-500 cursor-pointer font-bold"
-                      >
-                        <History className="w-3 h-3" />
-                        {t.editor.calculator.historyTitle} ({history.length})
-                      </button>
+                    <div
+                      onClick={() => stdInputRef.current?.focus()}
+                      className="relative min-h-[20px] text-[13px] font-bold flex items-center overflow-x-auto whitespace-nowrap cursor-text"
+                    >
+                      <span>{stdBefore}</span>
+                      <span className="calc-lcd-cursor" aria-hidden="true" />
+                      <span>{stdAfter}</span>
+                      <input
+                        ref={stdInputRef}
+                        type="text"
+                        value={stdExpr}
+                        aria-label="Standard expression"
+                        onChange={(e) => {
+                          setStdExpr(e.target.value);
+                          setStdCursorPos(e.target.selectionStart ?? e.target.value.length);
+                        }}
+                        onClick={(e) => {
+                          setStdCursorPos((e.target as HTMLInputElement).selectionStart ?? stdExpr.length);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") stdEval();
+                        }}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-text"
+                      />
                     </div>
-                    <input
-                      type="text"
-                      value={stdExpr}
-                      onChange={(e) => setStdExpr(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") stdEval();
-                      }}
-                      placeholder="0"
-                      className="w-full bg-transparent outline-none text-xs text-[var(--text-secondary)] text-end"
-                    />
-                    <div className="text-2xl font-extrabold text-[var(--text-primary)] text-end truncate">
+                    <div className="min-h-[30px] text-2xl font-extrabold text-end truncate">
                       {stdDisplay}
                     </div>
-                  </div>
+                  </CalcHardwareLcd>
 
                   {showTape && (
-                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/70 p-2 max-h-28 overflow-y-auto space-y-1">
-                      <div className="flex items-center justify-between text-[9.5px] font-bold text-[var(--text-muted)]">
+                    <div className="rounded-lg border border-white/10 bg-black/45 p-2 max-h-24 overflow-y-auto space-y-1">
+                      <div className="flex items-center justify-between text-[9px] font-bold text-slate-400">
                         <span>{t.editor.calculator.historyTitle}</span>
                         {history.length > 0 && (
                           <button
                             type="button"
                             onClick={() => setHistory([])}
-                            className="inline-flex items-center gap-0.5 hover:text-rose-500 cursor-pointer"
+                            className="inline-flex items-center gap-0.5 text-rose-400 hover:text-rose-300 cursor-pointer"
                           >
-                            <Trash2 className="w-3 h-3" />
+                            <Trash2 className="w-2.5 h-2.5" />
                             {t.editor.calculator.clearHistory}
                           </button>
                         )}
                       </div>
                       {history.length === 0 ? (
-                        <p className="text-[10px] text-[var(--text-muted)] text-center py-2">
+                        <p className="text-[9.5px] text-slate-500 text-center py-1">
                           {t.editor.calculator.historyEmpty}
                         </p>
                       ) : (
@@ -502,14 +565,15 @@ export function FloatingCalculatorWidget({
                             type="button"
                             onClick={() => {
                               setStdExpr(h.result);
+                              setStdCursorPos(h.result.length);
                               setShowTape(false);
                             }}
-                            className="w-full px-2 py-1 rounded-lg hover:bg-violet-500/15 flex items-center justify-between gap-2 text-[10px] font-mono cursor-pointer"
+                            className="w-full px-1.5 py-1 rounded hover:bg-white/10 flex items-center justify-between gap-2 text-[10px] font-mono cursor-pointer"
                           >
-                            <span dir="ltr" className="text-[var(--text-muted)] truncate">
+                            <span dir="ltr" className="text-slate-400 truncate">
                               {h.expr} =
                             </span>
-                            <span dir="ltr" className="font-bold text-[var(--text-primary)] shrink-0">
+                            <span dir="ltr" className="font-bold text-emerald-300 shrink-0">
                               {h.result}
                             </span>
                           </button>
@@ -518,44 +582,106 @@ export function FloatingCalculatorWidget({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-5 gap-1">
-                    {stdKeys.map((k) => {
-                      const isEq = k === "=";
-                      const isZero = k === "0";
-                      const isClear = k === "AC" || k === "C";
-                      return (
-                        <button
-                          key={k}
-                          type="button"
-                          onClick={() => stdKey(k)}
-                          className={`h-9 rounded-lg text-xs font-bold flex items-center justify-center border border-[var(--border-subtle)] cursor-pointer active:scale-95 transition-all ${
-                            isZero ? "col-span-3" : ""
-                          } ${
-                            isEq
-                              ? "row-span-2 h-auto zorvia-btn-primary border-transparent text-sm"
-                              : isClear
-                                ? "bg-rose-500/18 text-rose-600 dark:text-rose-300"
-                                : "bg-[var(--bg-input)] text-[var(--text-primary)] hover:border-sky-400/60"
-                          }`}
-                        >
-                          {k === "⌫" ? <Delete className="w-4 h-4" /> : k}
-                        </button>
-                      );
-                    })}
+                  {/* Hardware Control & Central D-Pad Strip */}
+                  <div className="grid grid-cols-[1fr_1fr_76px_1fr_1fr] items-center gap-1.5">
+                    <button type="button" onClick={() => stdKey("MC")} className="calc-key calc-key-dark h-8 text-[9.5px]">
+                      MC
+                    </button>
+                    <button type="button" onClick={() => stdKey("MR")} className="calc-key calc-key-dark h-8 text-[9.5px]">
+                      MR
+                    </button>
+
+                    <div className="calc-dpad w-[72px] h-[44px] mx-auto rounded-[18px] relative flex items-center justify-center">
+                      <button
+                        type="button"
+                        aria-label="History previous"
+                        onClick={() => cycleStdHistory(1)}
+                        className="absolute top-0 left-1/2 -translate-x-1/2 w-5 h-3.5 flex items-center justify-center text-slate-200 hover:text-amber-300 cursor-pointer"
+                      >
+                        <ChevronUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="History next"
+                        onClick={() => cycleStdHistory(-1)}
+                        className="absolute bottom-0 left-1/2 -translate-x-1/2 w-5 h-3.5 flex items-center justify-center text-slate-200 hover:text-amber-300 cursor-pointer"
+                      >
+                        <ChevronDown className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Cursor left"
+                        onClick={() => setStdCursorPos((p) => Math.max(0, p - 1))}
+                        className="absolute left-0.5 top-1/2 -translate-y-1/2 w-4 h-5 flex items-center justify-center text-slate-200 hover:text-amber-300 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Cursor right"
+                        onClick={() => setStdCursorPos((p) => Math.min(stdExpr.length, p + 1))}
+                        className="absolute right-0.5 top-1/2 -translate-y-1/2 w-4 h-5 flex items-center justify-center text-slate-200 hover:text-amber-300 cursor-pointer"
+                      >
+                        <ChevronRight className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    <button type="button" onClick={() => stdKey("M+")} className="calc-key calc-key-dark h-8 text-[9.5px]">
+                      M+
+                    </button>
+                    <button type="button" onClick={() => setActiveTab("percent")} className="calc-key calc-key-gold h-8 text-[10px]">
+                      %
+                    </button>
+                  </div>
+
+                  {/* 3D Tactile Color-Coded Standard Keypad */}
+                  <div className="grid grid-cols-5 gap-1.5">
+                    <button type="button" onClick={() => stdKey("(")} className="calc-key calc-key-dark h-9 text-xs">(</button>
+                    <button type="button" onClick={() => stdKey(")")} className="calc-key calc-key-dark h-9 text-xs">)</button>
+                    <button type="button" onClick={() => stdKey("±")} className="calc-key calc-key-dark h-9 text-xs">±</button>
+                    <button type="button" onClick={() => stdKey("DEL")} className="calc-key calc-key-blue h-9 text-[10px] gap-0.5">
+                      <Delete className="w-3.5 h-3.5" />
+                      DEL
+                    </button>
+                    <button type="button" onClick={() => stdKey("CLR")} className="calc-key calc-key-blue h-9 text-[10px]">CLR</button>
+
+                    <button type="button" onClick={() => stdKey("7")} className="calc-key calc-key-white h-10 text-sm">7</button>
+                    <button type="button" onClick={() => stdKey("8")} className="calc-key calc-key-white h-10 text-sm">8</button>
+                    <button type="button" onClick={() => stdKey("9")} className="calc-key calc-key-white h-10 text-sm">9</button>
+                    <button type="button" onClick={() => stdKey("×")} className="calc-key calc-key-dark h-10 text-base">×</button>
+                    <button type="button" onClick={() => stdKey("÷")} className="calc-key calc-key-dark h-10 text-base">÷</button>
+
+                    <button type="button" onClick={() => stdKey("4")} className="calc-key calc-key-white h-10 text-sm">4</button>
+                    <button type="button" onClick={() => stdKey("5")} className="calc-key calc-key-white h-10 text-sm">5</button>
+                    <button type="button" onClick={() => stdKey("6")} className="calc-key calc-key-white h-10 text-sm">6</button>
+                    <button type="button" onClick={() => stdKey("+")} className="calc-key calc-key-dark h-10 text-base">+</button>
+                    <button type="button" onClick={() => stdKey("−")} className="calc-key calc-key-dark h-10 text-base">−</button>
+
+                    <button type="button" onClick={() => stdKey("1")} className="calc-key calc-key-white h-10 text-sm">1</button>
+                    <button type="button" onClick={() => stdKey("2")} className="calc-key calc-key-white h-10 text-sm">2</button>
+                    <button type="button" onClick={() => stdKey("3")} className="calc-key calc-key-white h-10 text-sm">3</button>
+                    <button type="button" onClick={() => stdKey("Ans")} className="calc-key calc-key-dark h-10 text-[10px]">Ans</button>
+                    <button type="button" onClick={() => stdKey("=")} className="calc-key calc-key-eq row-span-2 text-lg">=</button>
+
+                    <button type="button" onClick={() => stdKey("0")} className="calc-key calc-key-white col-span-2 h-10 text-sm">0</button>
+                    <button type="button" onClick={() => stdKey(".")} className="calc-key calc-key-white h-10 text-base">.</button>
+                    <button type="button" onClick={() => stdKey("%")} className="calc-key calc-key-dark h-10 text-xs">%</button>
                   </div>
 
                   <button
                     type="button"
                     data-testid="calc-insert-result-btn"
-                    onClick={() =>
+                    onClick={() => {
+                      const resultText = stdDisplay || stdExpr;
+                      if (!resultText) return;
                       onInsertStamp({
                         kind: "calc-result",
                         title: "Standard Calculator",
                         expression: stdExpr || history[0]?.expr || "",
-                        resultText: stdDisplay,
-                      })
-                    }
-                    className="w-full min-h-[36px] rounded-xl zorvia-btn-primary text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        resultText,
+                      });
+                    }}
+                    className="w-full min-h-[36px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
                   >
                     <FilePlus2 className="w-4 h-4" />
                     {t.editor.calculator.insertResultBtn}
@@ -563,9 +689,11 @@ export function FloatingCalculatorWidget({
                 </div>
               )}
 
-              {/* MODEL 2: Scientific Pro — Casio fx-991EX ClassWiz Style (FREE) */}
+              {/* MODEL 2: Scientific Pro — Casio fx-991EX ClassWiz Hardware Style (FREE) */}
               {activeTab === "scientific" && (
                 <ScientificPanel
+                  fontScale={lcdFontScale}
+                  onChangeFontScale={setLcdFontScale}
                   onInsertResult={(payload) =>
                     onInsertStamp({
                       kind: "calc-result",
@@ -575,7 +703,21 @@ export function FloatingCalculatorWidget({
                 />
               )}
 
-              {/* MODEL 3: Graphing Calculator — TI-84 Plus CE Style (VIP / Rewarded Ad) */}
+              {/* MODEL 3: Dedicated Percentage & Discount Utility (FREE) */}
+              {activeTab === "percent" && (
+                <PercentagePanel
+                  fontScale={lcdFontScale}
+                  onChangeFontScale={setLcdFontScale}
+                  onInsertResult={(payload) =>
+                    onInsertStamp({
+                      kind: "calc-result",
+                      ...payload,
+                    })
+                  }
+                />
+              )}
+
+              {/* MODEL 4: Graphing Calculator — TI-84 Plus CE Style (VIP / Rewarded Ad) */}
               {activeTab === "graphing" &&
                 (isProUnlocked ? (
                   <GraphingPanel
@@ -596,7 +738,7 @@ export function FloatingCalculatorWidget({
                   />
                 ))}
 
-              {/* MODEL 4: Programmer (BIN/OCT/DEC/HEX) & Unit Converter (VIP / Rewarded Ad) */}
+              {/* MODEL 5: Programmer (BIN/OCT/DEC/HEX) & Unit Converter (VIP / Rewarded Ad) */}
               {activeTab === "programmer" &&
                 (isProUnlocked ? (
                   <ProgrammerUnitPanel onInsertResult={(payload) => onInsertStamp(payload)} />
@@ -629,18 +771,18 @@ function ProCalcLockGate({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-b from-amber-500/12 to-violet-500/10 p-4 text-center space-y-3">
-      <div className="w-11 h-11 mx-auto rounded-2xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-500">
+    <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-b from-amber-500/12 to-black/40 p-4 text-center space-y-3">
+      <div className="w-11 h-11 mx-auto rounded-2xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-400">
         <Crown className="w-5 h-5" />
       </div>
       <div className="space-y-1">
-        <div className="text-xs font-extrabold text-[var(--text-primary)]">
+        <div className="text-xs font-extrabold text-slate-100">
           {modelName}
         </div>
-        <div className="text-[11px] font-bold text-amber-600 dark:text-amber-300">
+        <div className="text-[11px] font-bold text-amber-300">
           {t.editor.calculator.vipUnlockTitle}
         </div>
-        <p className="text-[10px] text-[var(--text-muted)] leading-relaxed">
+        <p className="text-[10px] text-slate-400 leading-relaxed">
           {t.editor.calculator.vipUnlockDesc}
         </p>
       </div>
@@ -650,7 +792,7 @@ function ProCalcLockGate({
           data-testid="calc-watch-ad-btn"
           disabled={adUnlocking}
           onClick={onWatchAd}
-          className="w-full min-h-[36px] rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+          className="calc-key calc-key-gold w-full min-h-[36px] text-xs gap-1.5"
         >
           <PlayCircle className="w-4 h-4" />
           {adUnlocking ? t.editor.calculator.watchingAdBtn : t.editor.calculator.watchAdBtn}
@@ -659,7 +801,7 @@ function ProCalcLockGate({
           type="button"
           data-testid="calc-simulate-vip-btn"
           onClick={onSimulateVip}
-          className="w-full min-h-[36px] rounded-xl border border-violet-500/45 bg-violet-500/15 hover:bg-violet-500/25 text-violet-700 dark:text-violet-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          className="calc-key calc-key-dark w-full min-h-[36px] text-xs text-violet-300 gap-1.5"
         >
           <Crown className="w-3.5 h-3.5" />
           {t.editor.calculator.simulateVipBtn}

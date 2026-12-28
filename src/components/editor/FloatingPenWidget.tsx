@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Eraser,
   GripHorizontal,
@@ -86,6 +86,7 @@ export function FloatingPenWidget({
   const [expanded, setExpanded] = useState(false);
   const [activeSubPanel, setActiveSubPanel] = useState<"none" | "pens" | "colors" | "size">("none");
 
+  const widgetRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<{
     pointerId: number;
     startX: number;
@@ -96,6 +97,34 @@ export function FloatingPenWidget({
   } | null>(null);
 
   const [livePos, setLivePos] = useState<{ x: number; y: number } | null>(null);
+
+  // Instant write-through auto-dismiss: NEVER block canvas pointerdown with a backdrop!
+  useEffect(() => {
+    if (!expanded) return;
+    const onPointerDownOutside = (e: PointerEvent) => {
+      if (widgetRef.current && !widgetRef.current.contains(e.target as Node)) {
+        setExpanded(false);
+        setActiveSubPanel("none");
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setExpanded(false);
+        setActiveSubPanel("none");
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDownOutside, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDownOutside, {
+        capture: true,
+      });
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [expanded]);
 
   const defaultPos = useMemo(() => {
     if (typeof window === "undefined") return { x: 24, y: 240 };
@@ -256,6 +285,7 @@ export function FloatingPenWidget({
 
   return (
     <div
+      ref={widgetRef}
       data-testid="floating-pen-widget"
       className="fixed z-[60] select-none"
       style={{
@@ -265,18 +295,9 @@ export function FloatingPenWidget({
         height: `${BUTTON_SIZE}px`,
       }}
     >
-      {/* Expanded Radial Action Ring */}
+      {/* Expanded Radial Action Ring (no blocking backdrop — write-through straight to canvas!) */}
       {expanded && (
         <>
-          {/* Click-away backdrop */}
-          <div
-            className="fixed inset-0 -z-10"
-            onClick={() => {
-              setExpanded(false);
-              setActiveSubPanel("none");
-            }}
-          />
-
           {radialActions.map((act) => {
             const rad = (act.angleDeg * Math.PI) / 180;
             const ox = Math.cos(rad) * radialRadius;

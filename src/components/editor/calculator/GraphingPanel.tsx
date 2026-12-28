@@ -33,10 +33,10 @@ interface GraphingPanelProps {
 }
 
 const DEFAULT_FUNCS: GraphFunction[] = [
-  { id: "y1", label: "Y₁", expr: "sin(x)", color: "#2563EB", visible: true },
-  { id: "y2", label: "Y₂", expr: "0.15*x^2 - 2", color: "#DC2626", visible: true },
-  { id: "y3", label: "Y₃", expr: "cos(x)", color: "#16A34A", visible: false },
-  { id: "y4", label: "Y₄", expr: "x", color: "#9333EA", visible: false },
+  { id: "y1", label: "Y₁", expr: "", color: "#2563EB", visible: true },
+  { id: "y2", label: "Y₂", expr: "", color: "#DC2626", visible: true },
+  { id: "y3", label: "Y₃", expr: "", color: "#16A34A", visible: false },
+  { id: "y4", label: "Y₄", expr: "", color: "#9333EA", visible: false },
 ];
 
 export function drawPlotToCanvas(

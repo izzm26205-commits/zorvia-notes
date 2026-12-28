@@ -1,4 +1,5 @@
 "use client";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -13,8 +14,6 @@ import {
   Calculator,
   Check,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Copy,
   Eraser,
   FilePlus2,
@@ -54,6 +53,7 @@ import { PageTemplateModal } from "@/components/editor/PageTemplateModal";
 import { PaperSettingsPopover } from "@/components/editor/PaperSettingsPopover";
 import { PenPickerPopover } from "@/components/editor/PenPickerPopover";
 import { RealisticPenIcon } from "@/components/editor/RealisticPenIcon";
+import { PaperBackgroundLayer } from "@/components/shared/PaperBackgroundLayer";
 import { PaperTemplateSurface } from "@/components/shared/PaperTemplateSurface";
 import { ThemeAndLangControls } from "@/components/shared/ThemeAndLangControls";
 import { useTranslation } from "@/hooks/useTranslation";
@@ -178,13 +178,14 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const [saveState, setSaveState] = useState<"saved" | "saving" | "drawing">(
     "saved"
   );
-  const [zoom, setZoom] = useState(100);
+  // True vector world-space camera state (zoom: 0.15..6.0, completely unbounded pan in 360°)
+  const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [spacePressed, setSpacePressed] = useState(false);
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
   const [dragOverPageId, setDragOverPageId] = useState<string | null>(null);
 
-  // Dynamic viewport measurement for responsive auto fit-to-screen paper sizing
+  // Dynamic viewport measurement for true infinite canvas
   const [viewportSize, setViewportSize] = useState<{
     width: number;
     height: number;
@@ -218,6 +219,14 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const lastAutoAppendRef = useRef(0);
   const didInitialScrollRef = useRef(false);
 
+  const dismissAllPopovers = useCallback(() => {
+    setOpenPopover("none");
+    setAddMenuOpen(false);
+    setPaperSettingsOpen(false);
+    setHandErasePopoverOpen(false);
+    setBookmarkEditorOpen(false);
+  }, []);
+
   useEffect(() => {
     setHydrated();
     refreshUserProfile().catch(() => {});
@@ -230,7 +239,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     return () => clearTimeout(timer);
   }, [statusToast, showToast]);
 
-  // Dynamic ResizeObserver for Responsive Auto Fit-to-Screen Paper Engine
+  // Dynamic ResizeObserver for Infinite Canvas Viewport
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -247,33 +256,65 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     return () => ro.disconnect();
   }, [sidebarOpen, toolbarDockPosition]);
 
+  // Instant write-through auto-dismiss for ALL popovers & dropdowns on outside pointerdown
+  // Capture + passive: NEVER blocks the first pen touch from reaching the canvas!
   useEffect(() => {
-    if (!addMenuOpen) return;
-    const onOutside = (e: MouseEvent) => {
-      if (
-        addMenuRef.current &&
-        !addMenuRef.current.contains(e.target as Node)
-      ) {
+    const anyOpen =
+      openPopover !== "none" ||
+      addMenuOpen ||
+      paperSettingsOpen ||
+      handErasePopoverOpen ||
+      bookmarkEditorOpen;
+    if (!anyOpen) return;
+
+    const onPointerDownOutside = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+
+      if (addMenuOpen && addMenuRef.current && !addMenuRef.current.contains(target)) {
         setAddMenuOpen(false);
       }
-    };
-    document.addEventListener("mousedown", onOutside);
-    return () => document.removeEventListener("mousedown", onOutside);
-  }, [addMenuOpen]);
-
-  useEffect(() => {
-    if (openPopover === "none") return;
-    const onOutside = (e: MouseEvent) => {
-      if (
-        toolbarRef.current &&
-        !toolbarRef.current.contains(e.target as Node)
-      ) {
+      if (openPopover !== "none" && toolbarRef.current && !toolbarRef.current.contains(target)) {
         setOpenPopover("none");
       }
+      if (
+        paperSettingsOpen &&
+        !target.closest('[data-testid="paper-settings-popover"]') &&
+        !target.closest('[data-testid="paper-settings-toggle"]')
+      ) {
+        setPaperSettingsOpen(false);
+      }
+      if (
+        handErasePopoverOpen &&
+        !target.closest('[data-testid="hand-erase-popover"]') &&
+        !target.closest('[data-testid="hand-erase-popover-trigger"]')
+      ) {
+        setHandErasePopoverOpen(false);
+      }
+      if (
+        bookmarkEditorOpen &&
+        !target.closest('[data-testid="bookmark-editor-popover"]')
+      ) {
+        setBookmarkEditorOpen(false);
+      }
     };
-    document.addEventListener("mousedown", onOutside);
-    return () => document.removeEventListener("mousedown", onOutside);
-  }, [openPopover]);
+
+    document.addEventListener("pointerdown", onPointerDownOutside, {
+      capture: true,
+      passive: true,
+    });
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDownOutside, {
+        capture: true,
+      });
+    };
+  }, [
+    addMenuOpen,
+    bookmarkEditorOpen,
+    handErasePopoverOpen,
+    openPopover,
+    paperSettingsOpen,
+  ]);
 
   // Live Dexie query for notebook, pages, and all strokes in this notebook
   const data = useLiveQuery(async () => {
@@ -409,41 +450,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     }
   }, [notebook, pages, showToast, t.editor.canvas.autoPageAdded]);
 
-  const handleViewportScroll = useCallback(() => {
-    const scroller = viewportRef.current;
-    if (!scroller || pages.length === 0) return;
-
-    // 1. Update active page counter based on which page center is closest to viewport top/middle
-    const scrollerRect = scroller.getBoundingClientRect();
-    const targetY = scrollerRect.top + scrollerRect.height * 0.32;
-    let closestId = pages[0].id;
-    let closestDist = Infinity;
-
-    for (const pg of pages) {
-      const node = pageRefsMap.current.get(pg.id);
-      if (!node) continue;
-      const r = node.getBoundingClientRect();
-      const dist =
-        targetY >= r.top && targetY <= r.bottom
-          ? 0
-          : Math.min(Math.abs(r.top - targetY), Math.abs(r.bottom - targetY));
-      if (dist < closestDist) {
-        closestDist = dist;
-        closestId = pg.id;
-      }
-    }
-    if (closestId !== activePageId) {
-      setActivePageId(closestId);
-    }
-
-    // 2. Auto-append new page when user intentionally scrolls past bottom of the last page
-    const canScroll = scroller.scrollHeight > scroller.clientHeight + 80;
-    const distanceToBottom =
-      scroller.scrollHeight - (scroller.scrollTop + scroller.clientHeight);
-    if (canScroll && scroller.scrollTop > 120 && distanceToBottom <= 8) {
-      maybeAutoAppendPage();
-    }
-  }, [activePageId, maybeAutoAppendPage, pages]);
+  // Infinite 360° canvas eliminates scroll-based vertical page tracking.
 
   // Push snapshot onto Undo stack for a page
   const pushUndoSnapshot = useCallback(
@@ -649,7 +656,28 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     };
   }, [handleRedo, handleUndo, setActiveTool]);
 
-  // Ctrl/Cmd + Mouse Wheel zoom (Zoom Lock blocks zoom scale ONLY — normal scrolling stays 100% free!)
+  // Track latest camera in a ref so anchored wheel/pinch zoom never hits stale closures
+  const cameraRef = useRef({ zoom: 1, panX: 0, panY: 0 });
+  useEffect(() => {
+    cameraRef.current = { zoom, panX: pan.x, panY: pan.y };
+  }, [pan.x, pan.y, zoom]);
+
+  const applyCameraZoomAt = useCallback(
+    (scaleFactor: number, anchorX: number, anchorY: number, dx = 0, dy = 0) => {
+      const prev = cameraRef.current;
+      const nextZoom = Math.max(0.15, Math.min(6, prev.zoom * scaleFactor));
+      const worldX = (anchorX - prev.panX) / prev.zoom;
+      const worldY = (anchorY - prev.panY) / prev.zoom;
+      const nextPanX = anchorX - worldX * nextZoom + dx;
+      const nextPanY = anchorY - worldY * nextZoom + dy;
+      cameraRef.current = { zoom: nextZoom, panX: nextPanX, panY: nextPanY };
+      setZoom(nextZoom);
+      setPan({ x: nextPanX, y: nextPanY });
+    },
+    []
+  );
+
+  // Wheel: Ctrl/Cmd+Wheel = anchored vector zoom (Zoom Lock respected); plain Wheel = unbounded 360° pan!
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -657,31 +685,50 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         if (!canvasLocked) {
-          const factor = e.deltaY < 0 ? 1.08 : 0.92;
-          setZoom((z) => Math.max(50, Math.min(300, Math.round(z * factor))));
+          const rect = el.getBoundingClientRect();
+          const anchorX = e.clientX - rect.left;
+          const anchorY = e.clientY - rect.top;
+          const factor = Math.exp(-e.deltaY * 0.0022);
+          applyCameraZoomAt(factor, anchorX, anchorY);
         }
+      } else {
+        // Infinite 360° omnidirectional wheel/trackpad panning
+        e.preventDefault();
+        const prev = cameraRef.current;
+        const nextPanX = prev.panX - e.deltaX;
+        const nextPanY = prev.panY - e.deltaY;
+        cameraRef.current = { ...prev, panX: nextPanX, panY: nextPanY };
+        setPan({ x: nextPanX, y: nextPanY });
       }
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [canvasLocked]);
+  }, [applyCameraZoomAt, canvasLocked]);
 
-  // Zoom Lock freezes zoom percentage ONLY — panning (Up/Down/Left/Right) stays 100% unlocked!
+  // Zoom Lock freezes zoom scale ONLY — 360° panning stays 100% unbounded & unlocked!
   const handlePinchTransform = useCallback(
-    (delta: { scaleFactor?: number; dx?: number; dy?: number }) => {
+    (delta: {
+      scaleFactor?: number;
+      dx?: number;
+      dy?: number;
+      anchorX?: number;
+      anchorY?: number;
+    }) => {
+      const dx = delta.dx ?? 0;
+      const dy = delta.dy ?? 0;
       if (delta.scaleFactor && !canvasLocked) {
-        setZoom((z) =>
-          Math.max(50, Math.min(300, Math.round(z * delta.scaleFactor!)))
-        );
-      }
-      if (delta.dx || delta.dy) {
-        setPan((prev) => ({
-          x: Math.max(-900, Math.min(900, prev.x + (delta.dx ?? 0))),
-          y: Math.max(-900, Math.min(900, prev.y + (delta.dy ?? 0))),
-        }));
+        const ax = delta.anchorX ?? viewportSize.width * 0.5;
+        const ay = delta.anchorY ?? viewportSize.height * 0.5;
+        applyCameraZoomAt(delta.scaleFactor, ax, ay, dx, dy);
+      } else if (dx || dy) {
+        const prev = cameraRef.current;
+        const nextPanX = prev.panX + dx;
+        const nextPanY = prev.panY + dy;
+        cameraRef.current = { ...prev, panX: nextPanX, panY: nextPanY };
+        setPan({ x: nextPanX, y: nextPanY });
       }
     },
-    [canvasLocked]
+    [applyCameraZoomAt, canvasLocked, viewportSize.height, viewportSize.width]
   );
 
   const handleNoteChange = (pageId: string, value: string) => {
@@ -1415,51 +1462,30 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         }
       />
 
-      {/* Previous (↑) / Live Page Counter Badge / Next (↓) */}
-      <div
-        data-testid="toolbar-page-nav"
-        className={`flex items-center gap-0.5 shrink-0 ${
-          vertical ? "flex-col" : "flex-row px-0.5"
+      {/* Sleek Zero-Jitter Vector Zoom Readout & Reset */}
+      <button
+        type="button"
+        data-testid="fit-screen-button"
+        onClick={handleFitScreen}
+        title={t.editor.canvas.fitScreen}
+        className={`inline-flex items-center justify-center gap-1 rounded-full border cursor-pointer shrink-0 font-mono font-extrabold tabular-nums transition-colors ${
+          vertical
+            ? "w-9 h-7 text-[9px] flex-col gap-0"
+            : "h-7 px-2 text-[10px]"
+        } ${
+          canvasLocked
+            ? "bg-rose-500/15 border-rose-400/50 text-rose-500"
+            : "bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-violet-400/60"
         }`}
       >
-        <button
-          type="button"
-          data-testid="toolbar-prev-page"
-          disabled={activeIdx <= 0}
-          title={t.editor.canvas.prevPageArrow}
-          aria-label={t.editor.canvas.prevPageArrow}
-          onClick={() =>
-            activeIdx > 0 && handleJumpToPage(pages[activeIdx - 1].id)
-          }
-          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
-        >
-          <ArrowUp className="w-3.5 h-3.5" />
-        </button>
-
-        <span
-          data-testid="toolbar-page-counter"
-          className={`font-mono font-extrabold text-[var(--text-primary)] bg-[var(--bg-input)] border border-[var(--border-subtle)] rounded-full whitespace-nowrap text-center ${
-            vertical ? "text-[8.5px] px-1 py-0.5" : "text-[10px] px-1.5 py-0.5"
-          }`}
-        >
-          {activeIdx + 1}/{Math.max(1, pages.length)}
-        </span>
-
-        <button
-          type="button"
-          data-testid="toolbar-next-page"
-          disabled={activeIdx >= pages.length - 1}
-          title={t.editor.canvas.nextPageArrow}
-          aria-label={t.editor.canvas.nextPageArrow}
-          onClick={() =>
-            activeIdx < pages.length - 1 &&
-            handleJumpToPage(pages[activeIdx + 1].id)
-          }
-          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
-        >
-          <ArrowDown className="w-3.5 h-3.5" />
-        </button>
-      </div>
+        {!vertical &&
+          (canvasLocked ? (
+            <Lock className="w-2.5 h-2.5 shrink-0" />
+          ) : (
+            <Maximize2 className="w-2.5 h-2.5 shrink-0 opacity-70" />
+          ))}
+        <span>{Math.round(zoom * 100)}%</span>
+      </button>
 
       <div
         className={
@@ -1822,7 +1848,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         {isLeftDock && (
           <div
             ref={toolbarRef}
-            className="fixed left-2 top-14 z-[45]"
+            className="zorvia-locked-chrome fixed left-2 top-14 z-[45]"
           >
             {renderMainToolbarControls(true)}
             {renderToolbarPopovers()}
@@ -1857,25 +1883,34 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           </aside>
         )}
 
-        {/* Responsive Auto Fit-to-Screen Continuous Vertical Canvas Viewport */}
+        {/* 360° Seamless Omnidirectional Infinite Zero-Gap Canvas Viewport */}
         <main
           ref={viewportRef}
-          onScroll={handleViewportScroll}
-          className={`flex-1 min-w-0 flex flex-col items-center overflow-auto relative ${
-            paperEdgeToEdge
-              ? "p-0"
-              : `p-2 sm:p-4 pb-24 ${isLeftDock ? "pl-[60px] sm:pl-[64px]" : ""}`
-          }`}
+          data-testid="infinite-canvas-viewport"
+          className="flex-1 min-w-0 relative overflow-hidden p-0 select-none"
+          style={{
+            backgroundColor:
+              activePage?.backgroundColor ??
+              getTemplateById(activePage?.templateId ?? notebook.templateId).defaultBg ??
+              "#FFFFFF",
+          }}
         >
-          {/* Top Horizontal Docked Toolbar (floats sleekly over edge-to-edge paper!) */}
+          {/* Seamless Infinite 360° Vector Paper Pattern Tiling (ZERO dead gaps at ANY zoom level!) */}
+          {activePage && (
+            <PaperBackgroundLayer
+              templateId={activePage.templateId}
+              backgroundColor={activePage.backgroundColor}
+              spacingMm={activePage.paperSpacingMm}
+              lineOpacity={activePage.paperLineOpacity}
+              patternTransform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}
+            />
+          )}
+
+          {/* Top Horizontal Docked Toolbar (GPU-locked zero-jitter chrome) */}
           {!isLeftDock && (
             <div
               ref={toolbarRef}
-              className={
-                paperEdgeToEdge
-                  ? "fixed top-[50px] left-1/2 -translate-x-1/2 z-[44] max-w-[96vw]"
-                  : "sticky top-0 z-30 mb-3 max-w-full relative"
-              }
+              className="zorvia-locked-chrome fixed top-[50px] left-1/2 -translate-x-1/2 z-[44] max-w-[96vw]"
             >
               {renderMainToolbarControls(false)}
               {renderToolbarPopovers()}
@@ -1884,13 +1919,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
           {/* Active Palm-Erase Mode Banner Chip */}
           {handEraseMode && (
-            <div
-              className={`px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-700 dark:text-amber-200 text-[10px] font-bold flex items-center gap-1 shadow-sm shrink-0 ${
-                paperEdgeToEdge
-                  ? "fixed top-[102px] left-1/2 -translate-x-1/2 z-[41] backdrop-blur-md"
-                  : "mb-2"
-              }`}
-            >
+            <div className="fixed top-[102px] left-1/2 -translate-x-1/2 z-[41] px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-700 dark:text-amber-200 text-[10px] font-bold flex items-center gap-1 shadow-sm backdrop-blur-md pointer-events-none">
               <Hand className="w-3 h-3" />
               <span>
                 {t.editor.canvas.handEraseTitle} · ≤{handEraseThresholdPx}px Draw
@@ -1901,9 +1930,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           {/* Bookmark Label Inline Popover */}
           {bookmarkEditorOpen && activePage?.isBookmarked && (
             <div
-              className={`zorvia-glass rounded-2xl px-3 py-2 flex items-center gap-2 border border-amber-400/45 shadow-lg max-w-md w-full shrink-0 ${
-                paperEdgeToEdge ? "fixed top-[104px] left-1/2 -translate-x-1/2 z-[42]" : "mb-3"
-              }`}
+              data-testid="bookmark-editor-popover"
+              className="zorvia-glass rounded-2xl px-3 py-2 flex items-center gap-2 border border-amber-400/45 shadow-lg max-w-md w-full shrink-0 fixed top-[104px] left-1/2 -translate-x-1/2 z-[42]"
             >
               <Bookmark className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0" />
               <input
@@ -1935,273 +1963,129 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             </div>
           )}
 
-          {/* Continuous Vertical Page Stack (True 100% Edge-to-Edge Fit via ResizeObserver) */}
-          <div
-            data-testid="continuous-pages-stack"
-            className="w-full flex flex-col items-center origin-top transition-transform duration-75"
-            style={{
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom / 100})`,
-            }}
-          >
-            {pages.map((pg, idx) => {
-              const pgDark = isDarkPaperColor(pg.backgroundColor);
-              const pgLandscape =
-                (pg.orientation ?? notebook.orientation ?? "landscape") !==
-                "portrait";
-              const pgDims = getPageDimensions(
-                pgLandscape ? "landscape" : "portrait"
-              );
-              const pgStrokes =
-                optimisticStrokes[pg.id] ?? strokesByPage[pg.id] ?? [];
-              const pgNoteDraft = noteDrafts[pg.id] ?? pg.textContent ?? "";
-              const pgTpl = getTemplateById(pg.templateId);
-              const ratio = pgDims.height / pgDims.width;
-              const sheetWidth = fitPaperWidth;
-              const sheetHeight = paperEdgeToEdge
-                ? Math.max(viewportSize.height, Math.round(sheetWidth * ratio))
-                : Math.round(sheetWidth * ratio);
-              const showTextLayer =
-                activeTool === "text" || pgNoteDraft.length > 0;
-
-              return (
-                <React.Fragment key={pg.id}>
-                  {/* Subtle divider bar between vertically stacked pages */}
-                  {idx > 0 && (
-                    <div
-                      aria-hidden="true"
-                      className={`w-full flex items-center gap-3 ${
-                        paperEdgeToEdge
-                          ? "px-3 py-1 bg-slate-900/10 dark:bg-white/5 border-y border-violet-500/20"
-                          : "my-4"
-                      }`}
-                      style={paperEdgeToEdge ? undefined : { maxWidth: `${sheetWidth}px` }}
-                    >
-                      <div className="flex-1 h-px bg-gradient-to-r from-transparent via-violet-500/45 to-violet-500/20" />
-                      <span className="text-[10px] font-mono font-bold text-[var(--text-muted)] px-2.5 py-0.5 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] whitespace-nowrap">
-                        {t.editor.pageLabel} {pg.pageNumber} / {pages.length} ·{" "}
-                        {locale === "ar" ? pgTpl.nameAr : pgTpl.nameEn}
-                      </span>
-                      <div className="flex-1 h-px bg-gradient-to-l from-transparent via-violet-500/45 to-violet-500/20" />
-                    </div>
-                  )}
-
-                  <div
-                    ref={(el) => {
-                      if (el) pageRefsMap.current.set(pg.id, el);
-                      else pageRefsMap.current.delete(pg.id);
-                    }}
-                    data-testid={`paper-sheet-${pg.pageNumber}`}
-                    data-orientation={pgLandscape ? "landscape" : "portrait"}
-                    data-edge-to-edge={paperEdgeToEdge ? "true" : "false"}
-                    className={`relative overflow-hidden transition-[border-color] ${
-                      paperEdgeToEdge
-                        ? "rounded-none border-0 shadow-none"
-                        : `rounded-2xl shadow-[0_24px_64px_-20px_rgba(0,0,0,0.62)] border ${
-                            pg.id === activePage?.id
-                              ? "border-violet-400/55"
-                              : "border-[var(--border-glass)]"
-                          }`
-                    }`}
-                    style={{
-                      width: `${sheetWidth}px`,
-                      height: `${sheetHeight}px`,
-                    }}
-                  >
-                    <PaperTemplateSurface
-                      templateId={pg.templateId}
-                      backgroundColor={pg.backgroundColor}
-                      spacingMm={pg.paperSpacingMm}
-                      lineOpacity={pg.paperLineOpacity}
-                      className="w-full h-full flex flex-col"
-                    >
-                      {/* Bookmark ribbon */}
-                      {pg.isBookmarked && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActivePageId(pg.id);
-                            setBookmarkDraft(
-                              pg.bookmarkLabel ??
-                                `${t.editor.pageLabel} ${pg.pageNumber}`
-                            );
-                            setBookmarkEditorOpen(true);
-                          }}
-                          title={pg.bookmarkLabel || t.editor.bookmarked}
-                          className="absolute top-0 end-6 z-30 px-2.5 pt-2 pb-3 rounded-b-xl bg-amber-500 text-white shadow-lg flex items-center gap-1 text-[10px] font-bold cursor-pointer"
-                        >
-                          <Bookmark className="w-3 h-3 fill-white" />
-                          {pg.bookmarkLabel && (
-                            <span className="max-w-[120px] truncate">
-                              {pg.bookmarkLabel}
-                            </span>
-                          )}
-                        </button>
-                      )}
-
-                      {/* Stamped Calculator Results & Graphs */}
-                      {(pg.stamps ?? []).map((stamp) => (
-                        <PageStampItem
-                          key={stamp.id}
-                          stamp={stamp}
-                          logicalWidth={pgDims.width}
-                          logicalHeight={pgDims.height}
-                          isDarkPaper={pgDark}
-                          onMove={(id, x, y) => handleMoveStamp(pg.id, id, x, y)}
-                          onDelete={(id) => handleDeleteStamp(pg.id, id)}
-                        />
-                      ))}
-
-                      {/* Clean Blank Page: Only mount text layer when Text tool is active OR user typed text */}
-                      {showTextLayer && (
-                        <div
-                          className={`relative flex-1 flex flex-col p-5 sm:p-8 ${
-                            activeTool === "text" && !spacePressed
-                              ? "z-20 pointer-events-auto"
-                              : "pointer-events-none"
-                          }`}
-                        >
-                          <textarea
-                            value={pgNoteDraft}
-                            onFocus={() => {
-                              if (activePageId !== pg.id) setActivePageId(pg.id);
-                            }}
-                            onChange={(e) =>
-                              handleNoteChange(pg.id, e.target.value)
-                            }
-                            placeholder=""
-                            readOnly={activeTool !== "text"}
-                            className={`flex-1 w-full bg-transparent border-none outline-none resize-none text-sm sm:text-base leading-relaxed font-medium ${
-                              pgDark ? "text-slate-100" : "text-slate-800"
-                            }`}
-                          />
-                        </div>
-                      )}
-
-                      {/* Zero-Lag Vector Stroke & Geometry-Aware Stylus/Palm Canvas */}
-                      <CanvasDrawingLayer
-                        pageId={pg.id}
-                        notebookId={notebook.id}
-                        logicalWidth={pgDims.width}
-                        logicalHeight={pgDims.height}
-                        isDarkPaper={pgDark}
-                        strokes={pgStrokes}
-                        activeTool={activeTool}
-                        activeBrush={activeBrush}
-                        activeColor={activeDrawColor}
-                        brushWidthMm={activeWidthMm}
-                        brushOpacity={activeOpacity}
-                        brushStabilization={activeStabilization}
-                        brushPressureCurve={activePressureCurve}
-                        brushPressureSensitivity={activePressureSensitivity}
-                        brushNibAngleDeg={activeNibAngleDeg}
-                        brushGrainStrength={activeGrainStrength}
-                        brushGlowBlur={activeGlowBlur}
-                        eraserMode={eraserMode}
-                        eraserSizeMm={eraserSizeMm}
-                        handEraseMode={handEraseMode}
-                        handEraseThresholdPx={handEraseThresholdPx}
-                        canvasLocked={canvasLocked}
-                        spacePressed={spacePressed}
-                        palmLabel={t.editor.canvas.palmEraseActive}
-                        handLabel={t.editor.canvas.handEraseActive}
-                        onFocusPage={(id) => {
-                          if (activePageId !== id) setActivePageId(id);
-                        }}
-                        onStrokeComplete={handleStrokeComplete}
-                        onStrokesMutated={handleStrokesMutated}
-                        onDrawingStateChange={(drawing) =>
-                          setSaveState(drawing ? "drawing" : "saved")
-                        }
-                        onPinchTransform={handlePinchTransform}
-                      />
-                    </PaperTemplateSurface>
-                  </div>
-                </React.Fragment>
-              );
-            })}
-
-            {/* Auto-Append Page Footer Sentinel */}
-            {!paperEdgeToEdge && (
-              <button
-                type="button"
-                onClick={handleAddSameTemplatePage}
-                className="mt-6 px-5 h-10 rounded-full border border-dashed border-violet-400/45 bg-[var(--bg-input)]/70 hover:bg-violet-500/12 text-xs font-semibold text-[var(--text-muted)] hover:text-violet-500 flex items-center gap-2 cursor-pointer transition-all"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{t.editor.canvas.scrollForNewPage}</span>
-              </button>
-            )}
-          </div>
-        </main>
-      </div>
-
-      {/* Slim Bottom Floating Page Navigation & Fit-to-Screen Zoom Bar */}
-      <div className="fixed bottom-2.5 left-1/2 -translate-x-1/2 z-30 zorvia-glass rounded-full px-2 py-1 flex items-center gap-1 shadow-2xl">
-        <button
-          type="button"
-          disabled={activeIdx <= 0}
-          onClick={() =>
-            activeIdx > 0 && handleJumpToPage(pages[activeIdx - 1].id)
-          }
-          aria-label={t.editor.canvas.prevPageArrow}
-          className="w-7 h-7 min-h-[30px] rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer"
-        >
-          <PrevIcon className="w-[18px] h-[18px]" />
-        </button>
-
-        <span className="text-[11px] font-bold text-[var(--text-primary)] px-1 whitespace-nowrap">
-          {activeIdx + 1} / {Math.max(1, pages.length)}
-        </span>
-
-        <button
-          type="button"
-          disabled={activeIdx >= pages.length - 1}
-          onClick={() =>
-            activeIdx < pages.length - 1 &&
-            handleJumpToPage(pages[activeIdx + 1].id)
-          }
-          aria-label={t.editor.canvas.nextPageArrow}
-          className="w-7 h-7 min-h-[30px] rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer"
-        >
-          <NextIcon className="w-[18px] h-[18px]" />
-        </button>
-
-        <div className="w-px h-4 bg-[var(--border-subtle)]" />
-
-        <button
-          type="button"
-          disabled={canvasLocked}
-          onClick={() => setZoom((z) => Math.max(50, z - 15))}
-          className="px-1.5 h-7 rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 disabled:opacity-35 cursor-pointer"
-        >
-          −
-        </button>
-        <button
-          type="button"
-          data-testid="fit-screen-button"
-          title={t.editor.canvas.fitScreen}
-          onClick={handleFitScreen}
-          className={`inline-flex items-center gap-1 text-[10.5px] font-semibold px-1 text-center cursor-pointer ${
-            canvasLocked
-              ? "text-rose-500"
-              : "text-[var(--text-muted)] hover:text-violet-500"
-          }`}
-        >
-          {canvasLocked ? (
-            <Lock className="w-3 h-3" />
-          ) : (
-            <Maximize2 className="w-3 h-3" />
+          {/* Active Page Bookmark Ribbon */}
+          {activePage?.isBookmarked && (
+            <button
+              type="button"
+              onClick={() => {
+                setBookmarkDraft(
+                  activePage.bookmarkLabel ??
+                    `${t.editor.pageLabel} ${activePage.pageNumber}`
+                );
+                setBookmarkEditorOpen(true);
+              }}
+              title={activePage.bookmarkLabel || t.editor.bookmarked}
+              className="absolute top-0 end-6 z-30 px-2.5 pt-2 pb-3 rounded-b-xl bg-amber-500 text-white shadow-lg flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+            >
+              <Bookmark className="w-3 h-3 fill-white" />
+              {activePage.bookmarkLabel && (
+                <span className="max-w-[120px] truncate">
+                  {activePage.bookmarkLabel}
+                </span>
+              )}
+            </button>
           )}
-          <span>{zoom}%</span>
-        </button>
-        <button
-          type="button"
-          disabled={canvasLocked}
-          onClick={() => setZoom((z) => Math.min(300, z + 15))}
-          className="px-1.5 h-7 rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 disabled:opacity-35 cursor-pointer"
-        >
-          +
-        </button>
+
+          {/* World-Space Transformed Layer for Stamped Calculator Results/Graphs & Optional Text */}
+          {activePage && (() => {
+            const pgDims = getPageDimensions(
+              (activePage.orientation ?? notebook.orientation ?? "landscape") === "portrait"
+                ? "portrait"
+                : "landscape"
+            );
+            const pgNoteDraft = noteDrafts[activePage.id] ?? activePage.textContent ?? "";
+            const showTextLayer = activeTool === "text" || pgNoteDraft.length > 0;
+
+            return (
+              <div
+                aria-hidden={!showTextLayer && (activePage.stamps ?? []).length === 0}
+                className="absolute top-0 left-0 origin-top-left pointer-events-none z-[18]"
+                style={{
+                  width: `${pgDims.width}px`,
+                  height: `${pgDims.height}px`,
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                }}
+              >
+                {(activePage.stamps ?? []).map((stamp) => (
+                  <div key={stamp.id} className="pointer-events-auto">
+                    <PageStampItem
+                      stamp={stamp}
+                      logicalWidth={pgDims.width}
+                      logicalHeight={pgDims.height}
+                      isDarkPaper={darkPaper}
+                      onMove={(id, x, y) => handleMoveStamp(activePage.id, id, x, y)}
+                      onDelete={(id) => handleDeleteStamp(activePage.id, id)}
+                    />
+                  </div>
+                ))}
+
+                {showTextLayer && (
+                  <div
+                    className={`absolute inset-0 flex flex-col p-6 sm:p-10 ${
+                      activeTool === "text" && !spacePressed
+                        ? "z-20 pointer-events-auto"
+                        : "pointer-events-none"
+                    }`}
+                  >
+                    <textarea
+                      value={pgNoteDraft}
+                      onChange={(e) => handleNoteChange(activePage.id, e.target.value)}
+                      placeholder=""
+                      readOnly={activeTool !== "text"}
+                      className={`flex-1 w-full bg-transparent border-none outline-none resize-none text-sm sm:text-base leading-relaxed font-medium ${
+                        darkPaper ? "text-slate-100" : "text-slate-800"
+                      }`}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* True Vector World-Space Infinite Canvas Drawing Engine */}
+          {activePage && (
+            <CanvasDrawingLayer
+              pageId={activePage.id}
+              notebookId={notebook.id}
+              logicalWidth={viewportSize.width}
+              logicalHeight={viewportSize.height}
+              panX={pan.x}
+              panY={pan.y}
+              zoom={zoom}
+              isDarkPaper={darkPaper}
+              strokes={activePageStrokes}
+              activeTool={activeTool}
+              activeBrush={activeBrush}
+              activeColor={activeDrawColor}
+              brushWidthMm={activeWidthMm}
+              brushOpacity={activeOpacity}
+              brushStabilization={activeStabilization}
+              brushPressureCurve={activePressureCurve}
+              brushPressureSensitivity={activePressureSensitivity}
+              brushNibAngleDeg={activeNibAngleDeg}
+              brushGrainStrength={activeGrainStrength}
+              brushGlowBlur={activeGlowBlur}
+              eraserMode={eraserMode}
+              eraserSizeMm={eraserSizeMm}
+              handEraseMode={handEraseMode}
+              handEraseThresholdPx={handEraseThresholdPx}
+              canvasLocked={canvasLocked}
+              spacePressed={spacePressed}
+              palmLabel={t.editor.canvas.palmEraseActive}
+              handLabel={t.editor.canvas.handEraseActive}
+              onStrokeStart={dismissAllPopovers}
+              onFocusPage={(id) => {
+                if (activePageId !== id) setActivePageId(id);
+              }}
+              onStrokeComplete={handleStrokeComplete}
+              onStrokesMutated={handleStrokesMutated}
+              onDrawingStateChange={(drawing) =>
+                setSaveState(drawing ? "drawing" : "saved")
+              }
+              onPinchTransform={handlePinchTransform}
+            />
+          )}
+        </main>
       </div>
 
       {/* Optional Draggable Edge-Snapping Floating Pen Radial Widget */}
