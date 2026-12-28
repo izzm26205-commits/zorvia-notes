@@ -1,6 +1,6 @@
 import Dexie, { type Table } from "dexie";
 
-export type PlanType = "FREE" | "PRO" | "TEAM";
+export type PlanType = "FREE" | "VIP" | "VIP_UNLIMITED";
 export type AuthMode = "guest" | "google" | "email";
 export type PageOrientation = "portrait" | "landscape";
 
@@ -78,6 +78,9 @@ export interface StrokeRecord {
   nibRatio?: number;
   grainStrength?: number;
   glowBlur?: number;
+  pressureCurve?: "linear" | "soft" | "firm" | "flat";
+  pressureSensitivity?: number;
+  renderStyle?: string;
   createdAt: number;
 }
 

@@ -20,33 +20,41 @@ import {
   GripVertical,
   Hand,
   Highlighter,
-  Lasso,
   LayoutGrid,
   LayoutTemplate,
-  Mic,
+  Lock,
+  Maximize2,
   MousePointer2,
   PanelLeft,
-  PenTool,
+  PanelTop,
   Plus,
   Redo2,
-  Shapes,
   Sparkles,
   Trash2,
   Type,
   Undo2,
+  Unlock,
+  Wand2,
   X,
 } from "lucide-react";
 import { CanvasDrawingLayer } from "@/components/editor/CanvasDrawingLayer";
 import { ColorPickerPopover } from "@/components/editor/ColorPickerPopover";
 import { EraserPopover } from "@/components/editor/EraserPopover";
+import { FloatingPenWidget } from "@/components/editor/FloatingPenWidget";
 import { PageStrokeThumbnail } from "@/components/editor/PageStrokeThumbnail";
 import { PageTemplateModal } from "@/components/editor/PageTemplateModal";
 import { PenPickerPopover } from "@/components/editor/PenPickerPopover";
+import { RealisticPenIcon } from "@/components/editor/RealisticPenIcon";
 import { PaperTemplateSurface } from "@/components/shared/PaperTemplateSurface";
 import { ThemeAndLangControls } from "@/components/shared/ThemeAndLangControls";
 import { useTranslation } from "@/hooks/useTranslation";
 import { QUICK_TOOLBAR_COLORS } from "@/lib/brushes/colorUtils";
-import { getBrushById, type BrushDefinition } from "@/lib/brushes/penCatalog";
+import {
+  canAccessBrush,
+  getBrushById,
+  normalizePlanType,
+  type BrushDefinition,
+} from "@/lib/brushes/penCatalog";
 import {
   applyStrokeDelta,
   clearPageStrokes,
@@ -81,6 +89,7 @@ interface NotebookEditorShellProps {
 }
 
 const MAX_UNDO_STEPS = 50;
+const AUTO_APPEND_COOLDOWN_MS = 1800;
 
 export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const { t, locale, isRTL } = useTranslation();
@@ -91,6 +100,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const setHydrated = useAppStore((s) => s.setHydrated);
   const showToast = useAppStore((s) => s.showToast);
   const statusToast = useAppStore((s) => s.statusToast);
+  const userProfile = useAppStore((s) => s.userProfile);
+  const refreshUserProfile = useAppStore((s) => s.refreshUserProfile);
+  const simulatePlan = useAppStore((s) => s.simulatePlan);
 
   // Persisted canvas tool preferences
   const activeTool = useAppStore((s) => s.activeEditorTool);
@@ -104,16 +116,28 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const setActiveColor = useAppStore((s) => s.setActiveColor);
   const brushOverrides = useAppStore((s) => s.brushOverrides);
   const setBrushOverride = useAppStore((s) => s.setBrushOverride);
+  const resetBrushOverride = useAppStore((s) => s.resetBrushOverride);
   const eraserMode = useAppStore((s) => s.eraserMode);
   const setEraserMode = useAppStore((s) => s.setEraserMode);
   const eraserSizeMm = useAppStore((s) => s.eraserSizeMm);
   const setEraserSizeMm = useAppStore((s) => s.setEraserSizeMm);
   const handEraseMode = useAppStore((s) => s.handEraseMode);
   const toggleHandEraseMode = useAppStore((s) => s.toggleHandEraseMode);
+  const canvasLocked = useAppStore((s) => s.canvasLocked);
+  const toggleCanvasLocked = useAppStore((s) => s.toggleCanvasLocked);
+  const floatingPenEnabled = useAppStore((s) => s.floatingPenEnabled);
+  const toggleFloatingPen = useAppStore((s) => s.toggleFloatingPen);
+  const setFloatingPenEnabled = useAppStore((s) => s.setFloatingPenEnabled);
+  const floatingPenPos = useAppStore((s) => s.floatingPenPos);
+  const setFloatingPenPos = useAppStore((s) => s.setFloatingPenPos);
+  const toolbarDockPosition = useAppStore((s) => s.toolbarDockPosition);
+  const toggleToolbarDockPosition = useAppStore(
+    (s) => s.toggleToolbarDockPosition
+  );
   const recentColors = useAppStore((s) => s.recentColors);
 
   const [activePageId, setActivePageId] = useState<string | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [templateModal, setTemplateModal] = useState<{
@@ -125,12 +149,20 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const [bookmarkEditorOpen, setBookmarkEditorOpen] = useState(false);
   const [bookmarkDraft, setBookmarkDraft] = useState("");
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
-  const [saveState, setSaveState] = useState<"saved" | "saving" | "drawing">("saved");
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "drawing">(
+    "saved"
+  );
   const [zoom, setZoom] = useState(100);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [spacePressed, setSpacePressed] = useState(false);
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
   const [dragOverPageId, setDragOverPageId] = useState<string | null>(null);
+
+  // Dynamic viewport measurement for responsive auto fit-to-screen paper sizing
+  const [viewportSize, setViewportSize] = useState<{
+    width: number;
+    height: number;
+  }>({ width: 1024, height: 768 });
 
   // Floating Popovers
   const [openPopover, setOpenPopover] = useState<
@@ -144,24 +176,50 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   >({});
 
   // Per-page Undo/Redo stacks
-  const [undoStacks, setUndoStacks] = useState<Record<string, StrokeRecord[][]>>({});
-  const [redoStacks, setRedoStacks] = useState<Record<string, StrokeRecord[][]>>({});
+  const [undoStacks, setUndoStacks] = useState<
+    Record<string, StrokeRecord[][]>
+  >({});
+  const [redoStacks, setRedoStacks] = useState<
+    Record<string, StrokeRecord[][]>
+  >({});
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const addMenuRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
+  const pageRefsMap = useRef<Map<string, HTMLDivElement>>(new Map());
+  const autoAppendBusyRef = useRef(false);
+  const lastAutoAppendRef = useRef(0);
+  const didInitialScrollRef = useRef(false);
 
   useEffect(() => {
     setHydrated();
+    refreshUserProfile().catch(() => {});
     touchNotebookOpened(notebookId).catch(() => {});
-  }, [notebookId, setHydrated]);
+  }, [notebookId, setHydrated, refreshUserProfile]);
 
   useEffect(() => {
     if (!statusToast) return;
     const timer = setTimeout(() => showToast(null), 2800);
     return () => clearTimeout(timer);
   }, [statusToast, showToast]);
+
+  // Dynamic ResizeObserver for Responsive Auto Fit-to-Screen Paper Engine
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      setViewportSize({
+        width: el.clientWidth,
+        height: el.clientHeight,
+      });
+    };
+    updateSize();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [sidebarOpen, toolbarDockPosition]);
 
   useEffect(() => {
     if (!addMenuOpen) return;
@@ -243,7 +301,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     return optimisticStrokes[activePage.id] ?? strokesByPage[activePage.id] ?? [];
   }, [activePage, optimisticStrokes, strokesByPage]);
 
-  // Active brush & resolved settings
+  const userPlan = normalizePlanType(userProfile?.plan_type);
+
+  // Active brush & resolved advanced settings
   const currentBrushId =
     activeTool === "highlighter" ? activeHighlighterId : activePenId;
   const activeBrush = useMemo(
@@ -255,6 +315,16 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const activeOpacity = currentOverride?.opacity ?? activeBrush.defaultOpacity;
   const activeStabilization =
     currentOverride?.stabilization ?? activeBrush.defaultStabilization;
+  const activePressureCurve =
+    currentOverride?.pressureCurve ?? activeBrush.pressureCurve;
+  const activePressureSensitivity =
+    currentOverride?.pressureSensitivity ?? activeBrush.pressureSensitivity;
+  const activeNibAngleDeg =
+    currentOverride?.nibAngleDeg ?? activeBrush.nibAngleDeg;
+  const activeGrainStrength =
+    currentOverride?.grainStrength ?? activeBrush.grainStrength;
+  const activeGlowBlur = currentOverride?.glowBlur ?? activeBrush.glowBlur;
+
   const activeDrawColor =
     activeTool === "highlighter" ? activeHighlighterColor : activePenColor;
 
@@ -263,15 +333,89 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     return Array.from(new Set(base.map((c) => c.toUpperCase()))).slice(0, 4);
   }, [activeDrawColor, recentColors]);
 
-  const noteDraft = activePage
-    ? (noteDrafts[activePage.id] ?? activePage.textContent ?? "")
-    : "";
-
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
   }, []);
+
+  // Scroll to requested page once on initial load
+  useEffect(() => {
+    if (didInitialScrollRef.current || !requestedPageId || pages.length === 0)
+      return;
+    const node = pageRefsMap.current.get(requestedPageId);
+    if (node) {
+      didInitialScrollRef.current = true;
+      node.scrollIntoView({ behavior: "auto", block: "start" });
+    }
+  }, [requestedPageId, pages]);
+
+  // Continuous Vertical Page Flow: live active page tracking + auto-append new page at bottom
+  const handleJumpToPage = useCallback((pageId: string) => {
+    setActivePageId(pageId);
+    const el = pageRefsMap.current.get(pageId);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, []);
+
+  const maybeAutoAppendPage = useCallback(async () => {
+    if (!notebook || pages.length === 0) return;
+    if (autoAppendBusyRef.current) return;
+    const now = Date.now();
+    if (now - lastAutoAppendRef.current < AUTO_APPEND_COOLDOWN_MS) return;
+
+    autoAppendBusyRef.current = true;
+    lastAutoAppendRef.current = now;
+    try {
+      const lastPage = pages[pages.length - 1];
+      await createPage({
+        notebookId: notebook.id,
+        templateId: lastPage.templateId,
+        backgroundColor: lastPage.backgroundColor,
+        orientation: lastPage.orientation ?? notebook.orientation ?? "portrait",
+      });
+      showToast(t.editor.canvas.autoPageAdded);
+    } finally {
+      autoAppendBusyRef.current = false;
+    }
+  }, [notebook, pages, showToast, t.editor.canvas.autoPageAdded]);
+
+  const handleViewportScroll = useCallback(() => {
+    const scroller = viewportRef.current;
+    if (!scroller || pages.length === 0) return;
+
+    // 1. Update active page counter based on which page center is closest to viewport top/middle
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetY = scrollerRect.top + scrollerRect.height * 0.32;
+    let closestId = pages[0].id;
+    let closestDist = Infinity;
+
+    for (const pg of pages) {
+      const node = pageRefsMap.current.get(pg.id);
+      if (!node) continue;
+      const r = node.getBoundingClientRect();
+      const dist =
+        targetY >= r.top && targetY <= r.bottom
+          ? 0
+          : Math.min(Math.abs(r.top - targetY), Math.abs(r.bottom - targetY));
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestId = pg.id;
+      }
+    }
+    if (closestId !== activePageId) {
+      setActivePageId(closestId);
+    }
+
+    // 2. Auto-append new page when user intentionally scrolls past bottom of the last page
+    const canScroll = scroller.scrollHeight > scroller.clientHeight + 80;
+    const distanceToBottom =
+      scroller.scrollHeight - (scroller.scrollTop + scroller.clientHeight);
+    if (canScroll && scroller.scrollTop > 120 && distanceToBottom <= 8) {
+      maybeAutoAppendPage();
+    }
+  }, [activePageId, maybeAutoAppendPage, pages]);
 
   // Push snapshot onto Undo stack for a page
   const pushUndoSnapshot = useCallback(
@@ -289,14 +433,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   );
 
   const handleStrokeComplete = useCallback(
-    async (stroke: StrokeRecord) => {
-      if (!activePage) return;
-      const pageId = activePage.id;
+    async (pageId: string, stroke: StrokeRecord) => {
       const prev = optimisticStrokes[pageId] ?? strokesByPage[pageId] ?? [];
       pushUndoSnapshot(pageId, prev);
 
       const next = [...prev, stroke];
       setOptimisticStrokes((map) => ({ ...map, [pageId]: next }));
+      setActivePageId(pageId);
       setSaveState("saving");
       try {
         await saveStroke(stroke);
@@ -305,19 +448,19 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         setSaveState("saved");
       }
     },
-    [activePage, optimisticStrokes, strokesByPage, pushUndoSnapshot]
+    [optimisticStrokes, strokesByPage, pushUndoSnapshot]
   );
 
   const handleStrokesMutated = useCallback(
     async (
+      pageId: string,
       nextStrokes: StrokeRecord[],
       deletedIds: string[],
       upsertedStrokes: StrokeRecord[],
       recordHistory: boolean,
       historySnapshot?: StrokeRecord[]
     ) => {
-      if (!activePage || !notebook) return;
-      const pageId = activePage.id;
+      if (!notebook) return;
       const prev =
         historySnapshot ??
         optimisticStrokes[pageId] ??
@@ -330,13 +473,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       setOptimisticStrokes((map) => ({ ...map, [pageId]: nextStrokes }));
       setSaveState("saving");
       try {
-        await applyStrokeDelta(pageId, notebook.id, deletedIds, upsertedStrokes);
+        await applyStrokeDelta(
+          pageId,
+          notebook.id,
+          deletedIds,
+          upsertedStrokes
+        );
         setSaveState("saved");
       } catch {
         setSaveState("saved");
       }
     },
-    [activePage, notebook, optimisticStrokes, strokesByPage, pushUndoSnapshot]
+    [notebook, optimisticStrokes, strokesByPage, pushUndoSnapshot]
   );
 
   const handleUndo = useCallback(async () => {
@@ -419,7 +567,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     t.editor.canvas.pageCleared,
   ]);
 
-  // Keyboard shortcuts (Undo/Redo, Escape, Space-pan, Tool keys)
+  // Keyboard shortcuts
   useEffect(() => {
     const isTypingTarget = (target: EventTarget | null) => {
       if (!(target instanceof HTMLElement)) return false;
@@ -437,11 +585,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
-        if (e.shiftKey) {
-          handleRedo();
-        } else {
-          handleUndo();
-        }
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
@@ -474,12 +619,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     };
   }, [handleRedo, handleUndo, setActiveTool]);
 
-  // Ctrl/Cmd + Mouse Wheel zoom
+  // Ctrl/Cmd + Mouse Wheel zoom (respects canvasLocked)
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey) {
+      if ((e.ctrlKey || e.metaKey) && !canvasLocked) {
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.08 : 0.92;
         setZoom((z) => Math.max(50, Math.min(300, Math.round(z * factor))));
@@ -487,10 +632,11 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [canvasLocked]);
 
   const handlePinchTransform = useCallback(
     (delta: { scaleFactor?: number; dx?: number; dy?: number }) => {
+      if (canvasLocked) return;
       if (delta.scaleFactor) {
         setZoom((z) =>
           Math.max(50, Math.min(300, Math.round(z * delta.scaleFactor!)))
@@ -503,17 +649,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         }));
       }
     },
-    []
+    [canvasLocked]
   );
 
-  const handleNoteChange = (value: string) => {
-    if (!activePage) return;
-    const targetPageId = activePage.id;
-    setNoteDrafts((prev) => ({ ...prev, [targetPageId]: value }));
+  const handleNoteChange = (pageId: string, value: string) => {
+    setNoteDrafts((prev) => ({ ...prev, [pageId]: value }));
     setSaveState("saving");
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(async () => {
-      await updatePage(targetPageId, { textContent: value });
+      await updatePage(pageId, { textContent: value });
       setSaveState("saved");
     }, 350);
   };
@@ -532,16 +676,19 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     setAddMenuOpen(false);
     const created = await createPage({
       notebookId: notebook.id,
+      templateId: activePage?.templateId,
+      backgroundColor: activePage?.backgroundColor,
+      orientation: activePage?.orientation,
       insertAfterPageNumber: activePage?.pageNumber,
     });
-    setActivePageId(created.id);
+    setTimeout(() => handleJumpToPage(created.id), 60);
     showToast(t.editor.pageAdded);
   };
 
   const handleDuplicatePage = async (pageId: string) => {
     const clone = await duplicatePage(pageId);
     if (clone) {
-      setActivePageId(clone.id);
+      setTimeout(() => handleJumpToPage(clone.id), 60);
       showToast(t.editor.pageDuplicated);
     }
   };
@@ -619,6 +766,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   };
 
   const handleSelectBrushFromCatalog = (brush: BrushDefinition) => {
+    if (!canAccessBrush(brush, userPlan)) {
+      showToast(
+        `${locale === "ar" ? brush.nameAr : brush.nameEn} — ${t.editor.canvas.proLockedToast}`
+      );
+      return;
+    }
     if (brush.toolGroup === "highlighter") {
       setActiveHighlighterId(brush.id);
       setColorTarget("highlighter");
@@ -637,6 +790,42 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         ? t.editor.canvas.handEraseOnToast
         : t.editor.canvas.handEraseOffToast
     );
+  };
+
+  const handleToggleCanvasLock = () => {
+    const nextState = !canvasLocked;
+    toggleCanvasLocked();
+    showToast(
+      nextState
+        ? t.editor.canvas.canvasLockedToast
+        : t.editor.canvas.canvasUnlockedToast
+    );
+  };
+
+  const handleToggleFloatingPen = () => {
+    const nextState = !floatingPenEnabled;
+    toggleFloatingPen();
+    showToast(
+      nextState
+        ? t.editor.canvas.floatingPenOnToast
+        : t.editor.canvas.floatingPenOffToast
+    );
+  };
+
+  const handleToggleToolbarDock = () => {
+    const nextDock = toolbarDockPosition === "top" ? "left" : "top";
+    toggleToolbarDockPosition();
+    setOpenPopover("none");
+    showToast(
+      nextDock === "left"
+        ? t.editor.canvas.dockSwitchedLeft
+        : t.editor.canvas.dockSwitchedTop
+    );
+  };
+
+  const handleFitScreen = () => {
+    setZoom(100);
+    setPan({ x: 0, y: 0 });
   };
 
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
@@ -676,26 +865,28 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   }
 
   const cover = getCoverById(notebook.coverDesignId);
-  const activeIdx = pages.findIndex((p) => p.id === activePage?.id);
+  const activeIdx = Math.max(
+    0,
+    pages.findIndex((p) => p.id === activePage?.id)
+  );
   const darkPaper = isDarkPaperColor(activePage?.backgroundColor);
-  const isLandscape =
-    (activePage?.orientation ?? notebook.orientation) === "landscape";
-  const pageDims = getPageDimensions(isLandscape ? "landscape" : "portrait");
+  const canUndo = activePage
+    ? (undoStacks[activePage.id]?.length ?? 0) > 0
+    : false;
+  const canRedo = activePage
+    ? (redoStacks[activePage.id]?.length ?? 0) > 0
+    : false;
 
-  const canUndo =
-    activePage ? (undoStacks[activePage.id]?.length ?? 0) > 0 : false;
-  const canRedo =
-    activePage ? (redoStacks[activePage.id]?.length ?? 0) > 0 : false;
+  const isLeftDock = toolbarDockPosition === "left";
 
-  const stagedTools = [
-    { id: "lasso", icon: Lasso, label: t.editor.canvasTools.lasso },
-    { id: "shapes", icon: Shapes, label: t.editor.canvasTools.shapes },
-    { id: "audio", icon: Mic, label: t.editor.canvasTools.audio },
-  ];
+  // Dynamic viewport-responsive paper width fitting 100% comfortably across Smartboards, Tablets, Laptops & Phones
+  const sidePadding = viewportSize.width < 640 ? 12 : 28;
+  const fitPaperWidth = Math.max(280, viewportSize.width - sidePadding * 2);
 
   const renderThumbnailCard = (page: PageRecord, inOverview = false) => {
     const isActive = page.id === activePage?.id;
-    const isDragTarget = dragOverPageId === page.id && draggedPageId !== page.id;
+    const isDragTarget =
+      dragOverPageId === page.id && draggedPageId !== page.id;
     const tpl = getTemplateById(page.templateId);
     const tplName = locale === "ar" ? tpl.nameAr : tpl.nameEn;
     const thumbStrokes =
@@ -735,7 +926,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         <button
           type="button"
           onClick={() => {
-            setActivePageId(page.id);
+            handleJumpToPage(page.id);
             if (inOverview) setOverviewOpen(false);
           }}
           className="w-full block cursor-pointer"
@@ -834,10 +1025,448 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     );
   };
 
+  // Shared Dockable Main Toolbar Inner Controls (adapts seamlessly between Top Horizontal & Left Vertical layouts)
+  const renderMainToolbarControls = (vertical: boolean) => (
+    <div
+      data-testid="editor-main-toolbar"
+      data-dock={vertical ? "left" : "top"}
+      className={`zorvia-glass shadow-xl flex items-center gap-1 ${
+        vertical
+          ? "flex-col rounded-3xl px-1.5 py-2.5 max-h-[calc(100vh-5.5rem)] overflow-y-auto overflow-x-hidden w-[58px]"
+          : "flex-row rounded-full px-2 py-1.5 overflow-x-auto max-w-[96vw]"
+      }`}
+    >
+      {/* Toolbar Dock Position Toggle (Top <-> Left) */}
+      <button
+        type="button"
+        data-testid="toolbar-dock-toggle"
+        title={
+          vertical
+            ? t.editor.canvas.dockTopLabel
+            : t.editor.canvas.dockLeftLabel
+        }
+        aria-label={
+          vertical
+            ? t.editor.canvas.dockTopLabel
+            : t.editor.canvas.dockLeftLabel
+        }
+        onClick={handleToggleToolbarDock}
+        className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-violet-500 hover:bg-violet-500/15 cursor-pointer transition-all"
+      >
+        {vertical ? (
+          <PanelTop className="w-4 h-4" />
+        ) : (
+          <PanelLeft className="w-4 h-4" />
+        )}
+      </button>
+
+      {/* Optional Floating Pen Toggle (OFF by default; keeps main toolbar visible) */}
+      <button
+        type="button"
+        data-testid="floating-pen-toggle"
+        aria-pressed={floatingPenEnabled}
+        title={t.editor.canvas.floatingPenTitle}
+        onClick={handleToggleFloatingPen}
+        className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer border ${
+          floatingPenEnabled
+            ? "bg-fuchsia-500/22 border-fuchsia-400 text-fuchsia-500 dark:text-fuchsia-300 shadow-[0_0_16px_rgba(217,70,239,0.4)]"
+            : "border-transparent text-[var(--text-secondary)] hover:text-fuchsia-500 hover:bg-fuchsia-500/12"
+        }`}
+      >
+        <Wand2 className="w-4 h-4" />
+      </button>
+
+      <div
+        className={
+          vertical
+            ? "w-6 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
+            : "w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0"
+        }
+      />
+
+      {/* Select / Pan Tool */}
+      <button
+        type="button"
+        title={t.editor.canvasTools.select}
+        onClick={() => {
+          setActiveTool("select");
+          setOpenPopover("none");
+        }}
+        className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+          activeTool === "select"
+            ? "zorvia-btn-primary"
+            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
+        }`}
+      >
+        <MousePointer2 className="w-4 h-4" />
+      </button>
+
+      {/* Pen Tool with Realistic SVG Icon */}
+      <button
+        type="button"
+        data-testid="tool-pen"
+        title={t.editor.canvasTools.pen}
+        onClick={() => {
+          if (activeTool === "pen") {
+            setOpenPopover((p) => (p === "pen" ? "none" : "pen"));
+          } else {
+            setActiveTool("pen");
+            setColorTarget("pen");
+            setOpenPopover("none");
+          }
+        }}
+        className={`rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
+          vertical ? "w-10 h-10" : "h-9 px-2"
+        } ${
+          activeTool === "pen"
+            ? "zorvia-btn-primary ring-1 ring-white/40"
+            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
+        }`}
+      >
+        <RealisticPenIcon
+          kind={activeBrush.toolGroup === "highlighter" ? "gel" : activeBrush.iconKind}
+          color={activePenColor}
+          size={22}
+        />
+        {!vertical && <ChevronDown className="w-3 h-3 opacity-80" />}
+      </button>
+
+      {/* Highlighter Tool */}
+      <button
+        type="button"
+        data-testid="tool-highlighter"
+        title={t.editor.canvasTools.highlighter}
+        onClick={() => {
+          if (activeTool === "highlighter") {
+            setOpenPopover((p) =>
+              p === "highlighter" ? "none" : "highlighter"
+            );
+          } else {
+            setActiveTool("highlighter");
+            setColorTarget("highlighter");
+            setOpenPopover("none");
+          }
+        }}
+        className={`rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
+          vertical ? "w-9 h-9" : "h-9 px-2"
+        } ${
+          activeTool === "highlighter"
+            ? "zorvia-btn-primary"
+            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
+        }`}
+      >
+        <Highlighter className="w-4 h-4" />
+        {!vertical && <ChevronDown className="w-3 h-3 opacity-80" />}
+      </button>
+
+      {/* Eraser Tool */}
+      <button
+        type="button"
+        data-testid="tool-eraser"
+        title={t.editor.canvasTools.eraser}
+        onClick={() => {
+          if (activeTool === "eraser") {
+            setOpenPopover((p) => (p === "eraser" ? "none" : "eraser"));
+          } else {
+            setActiveTool("eraser");
+            setOpenPopover("none");
+          }
+        }}
+        className={`rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
+          vertical ? "w-9 h-9" : "h-9 px-2"
+        } ${
+          activeTool === "eraser"
+            ? "bg-rose-500 text-white shadow-[0_0_20px_rgba(244,63,94,0.45)]"
+            : "text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/12"
+        }`}
+      >
+        <Eraser className="w-4 h-4" />
+        {!vertical && <ChevronDown className="w-3 h-3 opacity-80" />}
+      </button>
+
+      {/* Text Notes Mode */}
+      <button
+        type="button"
+        data-testid="tool-text"
+        title={t.editor.canvasTools.text}
+        onClick={() => {
+          setActiveTool("text");
+          setOpenPopover("none");
+        }}
+        className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+          activeTool === "text"
+            ? "zorvia-btn-primary"
+            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
+        }`}
+      >
+        <Type className="w-4 h-4" />
+      </button>
+
+      {/* Thickness Quick Pill */}
+      {!vertical && (activeTool === "pen" || activeTool === "highlighter") && (
+        <button
+          type="button"
+          onClick={() =>
+            setOpenPopover((p) => (p === activeTool ? "none" : activeTool))
+          }
+          className="hidden sm:inline-flex items-center gap-1 h-7 px-2 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[10px] font-mono font-bold text-[var(--text-primary)] hover:border-violet-400/60 cursor-pointer shrink-0"
+          title={locale === "ar" ? activeBrush.nameAr : activeBrush.nameEn}
+        >
+          <span
+            className="w-2 h-2 rounded-full"
+            style={{ backgroundColor: activeDrawColor }}
+          />
+          {activeWidthMm.toFixed(1)}mm
+        </button>
+      )}
+
+      <div
+        className={
+          vertical
+            ? "w-6 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
+            : "w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0"
+        }
+      />
+
+      {/* Quick Color Swatches + Spectrum Picker Trigger */}
+      <div
+        className={`flex items-center gap-1 shrink-0 ${
+          vertical ? "flex-col py-0.5" : "flex-row px-0.5"
+        }`}
+      >
+        {quickSwatches.map((hex) => {
+          const selected = hex === activeDrawColor.toUpperCase();
+          return (
+            <button
+              key={hex}
+              type="button"
+              title={hex}
+              onClick={() => {
+                setActiveColor(
+                  hex,
+                  activeTool === "highlighter" ? "highlighter" : "pen"
+                );
+                if (activeTool === "eraser" || activeTool === "text") {
+                  setActiveTool("pen");
+                }
+              }}
+              className={`w-5 h-5 rounded-full border cursor-pointer transition-transform hover:scale-110 shrink-0 ${
+                selected
+                  ? "border-white ring-2 ring-violet-500 scale-110"
+                  : "border-black/20 dark:border-white/25"
+              }`}
+              style={{ backgroundColor: hex }}
+            />
+          );
+        })}
+
+        <button
+          type="button"
+          data-testid="color-picker-trigger"
+          title={t.editor.canvas.colorsTitle}
+          onClick={() => {
+            setColorTarget(
+              activeTool === "highlighter" ? "highlighter" : "pen"
+            );
+            setOpenPopover((p) => (p === "color" ? "none" : "color"));
+          }}
+          className="w-7 h-7 rounded-full p-[2px] cursor-pointer hover:scale-105 transition-transform shrink-0 shadow-sm"
+          style={{
+            background:
+              "conic-gradient(#f43f5e, #f59e0b, #eab308, #22c55e, #06b6d4, #6366f1, #a855f7, #f43f5e)",
+          }}
+        >
+          <span
+            className="block w-full h-full rounded-full border border-white/80"
+            style={{ backgroundColor: activeDrawColor }}
+          />
+        </button>
+      </div>
+
+      <div
+        className={
+          vertical
+            ? "w-6 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
+            : "w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0"
+        }
+      />
+
+      {/* Previous (↑) / Live Page Counter Badge (1 / 12) / Next (↓) inside main toolbar */}
+      <div
+        data-testid="toolbar-page-nav"
+        className={`flex items-center gap-0.5 shrink-0 ${
+          vertical ? "flex-col" : "flex-row px-0.5"
+        }`}
+      >
+        <button
+          type="button"
+          data-testid="toolbar-prev-page"
+          disabled={activeIdx <= 0}
+          title={t.editor.canvas.prevPageArrow}
+          aria-label={t.editor.canvas.prevPageArrow}
+          onClick={() =>
+            activeIdx > 0 && handleJumpToPage(pages[activeIdx - 1].id)
+          }
+          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+        >
+          <ArrowUp className="w-3.5 h-3.5" />
+        </button>
+
+        <span
+          data-testid="toolbar-page-counter"
+          className={`font-mono font-extrabold text-[var(--text-primary)] bg-[var(--bg-input)] border border-[var(--border-subtle)] rounded-full whitespace-nowrap text-center ${
+            vertical ? "text-[9px] px-1.5 py-0.5" : "text-[11px] px-2 py-0.5"
+          }`}
+        >
+          {activeIdx + 1} / {Math.max(1, pages.length)}
+        </span>
+
+        <button
+          type="button"
+          data-testid="toolbar-next-page"
+          disabled={activeIdx >= pages.length - 1}
+          title={t.editor.canvas.nextPageArrow}
+          aria-label={t.editor.canvas.nextPageArrow}
+          onClick={() =>
+            activeIdx < pages.length - 1 &&
+            handleJumpToPage(pages[activeIdx + 1].id)
+          }
+          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+        >
+          <ArrowDown className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <div
+        className={
+          vertical
+            ? "w-6 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
+            : "w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0"
+        }
+      />
+
+      {/* Undo / Redo */}
+      <button
+        type="button"
+        data-testid="undo-button"
+        disabled={!canUndo}
+        title={t.editor.canvasTools.undo}
+        onClick={handleUndo}
+        className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+      >
+        <Undo2 className="w-4 h-4" />
+      </button>
+      <button
+        type="button"
+        data-testid="redo-button"
+        disabled={!canRedo}
+        title={t.editor.canvasTools.redo}
+        onClick={handleRedo}
+        className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+      >
+        <Redo2 className="w-4 h-4" />
+      </button>
+
+      {!vertical && (
+        <>
+          <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0 hidden md:block" />
+          <span className="hidden md:inline-flex items-center gap-1 px-2 text-[10px] font-bold text-violet-600 dark:text-violet-300 whitespace-nowrap shrink-0">
+            <Sparkles className="w-3 h-3" />
+            {saveState === "drawing"
+              ? t.editor.canvas.drawingState
+              : saveState === "saving"
+                ? t.editor.savingLabel
+                : t.editor.savedLabel}
+          </span>
+        </>
+      )}
+    </div>
+  );
+
+  const renderToolbarPopovers = () => (
+    <>
+      <PenPickerPopover
+        key={openPopover === "highlighter" ? "highlighter" : "pen"}
+        open={openPopover === "pen" || openPopover === "highlighter"}
+        dockPosition={toolbarDockPosition}
+        userPlan={userPlan}
+        filterGroup={openPopover === "highlighter" ? "highlighter" : "all"}
+        activeBrushId={
+          openPopover === "highlighter" ? activeHighlighterId : activePenId
+        }
+        activeColor={
+          openPopover === "highlighter"
+            ? activeHighlighterColor
+            : activePenColor
+        }
+        widthMm={activeWidthMm}
+        opacity={activeOpacity}
+        stabilization={activeStabilization}
+        pressureCurve={activePressureCurve}
+        pressureSensitivity={activePressureSensitivity}
+        nibAngleDeg={activeNibAngleDeg}
+        grainStrength={activeGrainStrength}
+        glowBlur={activeGlowBlur}
+        isDarkPaper={darkPaper}
+        onSelectBrush={handleSelectBrushFromCatalog}
+        onUpdateSettings={(patch) =>
+          setBrushOverride(activeBrush.id, patch, {
+            widthMm: activeBrush.defaultWidthMm,
+            opacity: activeBrush.defaultOpacity,
+            stabilization: activeBrush.defaultStabilization,
+            pressureCurve: activeBrush.pressureCurve,
+            pressureSensitivity: activeBrush.pressureSensitivity,
+            nibAngleDeg: activeBrush.nibAngleDeg,
+            grainStrength: activeBrush.grainStrength,
+            glowBlur: activeBrush.glowBlur,
+          })
+        }
+        onResetSettings={() => resetBrushOverride(activeBrush.id)}
+        onLockedBrushClick={(brush) =>
+          showToast(
+            `${locale === "ar" ? brush.nameAr : brush.nameEn} — ${t.editor.canvas.proLockedToast}`
+          )
+        }
+        onQuickSimulatePlan={async (plan) => {
+          await simulatePlan(plan);
+          showToast(`${t.dashboard.settings.simulatorUpdated} ${plan}`);
+        }}
+        onClose={() => setOpenPopover("none")}
+      />
+
+      <ColorPickerPopover
+        open={openPopover === "color"}
+        dockPosition={toolbarDockPosition}
+        target={colorTarget}
+        penColor={activePenColor}
+        highlighterColor={activeHighlighterColor}
+        recentColors={recentColors}
+        onTargetChange={setColorTarget}
+        onSelectColor={(hex, tgt) => setActiveColor(hex, tgt)}
+        onNotify={(msg) => showToast(msg)}
+        onClose={() => setOpenPopover("none")}
+      />
+
+      <EraserPopover
+        open={openPopover === "eraser"}
+        dockPosition={toolbarDockPosition}
+        eraserMode={eraserMode}
+        eraserSizeMm={eraserSizeMm}
+        handEraseMode={handEraseMode}
+        hasStrokes={activePageStrokes.length > 0}
+        onModeChange={setEraserMode}
+        onSizeChange={setEraserSizeMm}
+        onToggleHandErase={handleToggleHandErase}
+        onClearPage={handleClearPageInk}
+        onClose={() => setOpenPopover("none")}
+      />
+    </>
+  );
+
   return (
-    <div className="zorvia-aura-bg min-h-screen flex flex-col relative z-10">
+    <div className="zorvia-aura-bg h-screen flex flex-col relative z-10 overflow-hidden">
       {/* Top Header Shell */}
-      <header className="sticky top-0 z-40 h-14 px-3 sm:px-4 zorvia-glass-sidebar border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+      <header className="shrink-0 z-40 h-14 px-3 sm:px-4 zorvia-glass-sidebar border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
         {/* Start: Back + Sidebar Toggle + Cover + Title */}
         <div className="flex items-center gap-2 min-w-0">
           <Link
@@ -859,7 +1488,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                 : "zorvia-glass text-[var(--text-secondary)]"
             }`}
           >
-            <PanelLeft className="w-4 h-4" />
+            <LayoutGrid className="w-4 h-4" />
           </button>
 
           <span
@@ -892,60 +1521,76 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               {notebook.title}
             </button>
           )}
-
-          {notebook.subjectTag && (
-            <span className="hidden xl:inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/12 text-violet-700 dark:text-violet-300 border border-violet-500/25 shrink-0">
-              {notebook.subjectTag}
-            </span>
-          )}
         </div>
 
-        {/* End: Prominent Hand-Erase Toggle + Actions + Theme/Lang */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Dedicated Hand / Finger Erase Mode Toggle Button */}
+        {/* End: Palm Erase Toggle + Canvas Lock Toggle + Actions + Theme/Lang */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Simultaneous Back-of-Hand / Palm Eraser Toggle */}
           <button
             type="button"
             data-testid="hand-erase-toggle"
             aria-pressed={handEraseMode}
             onClick={handleToggleHandErase}
             title={t.editor.canvas.handEraseTooltip}
-            className={`h-9 px-2.5 sm:px-3 rounded-full border flex items-center gap-1.5 text-xs font-extrabold transition-all cursor-pointer shrink-0 ${
+            className={`h-9 px-2.5 rounded-full border flex items-center gap-1.5 text-xs font-extrabold transition-all cursor-pointer shrink-0 ${
               handEraseMode
-                ? "bg-cyan-500/25 border-cyan-400 text-cyan-700 dark:text-cyan-200 shadow-[0_0_20px_rgba(34,211,238,0.45)] ring-1 ring-cyan-400/50"
-                : "zorvia-glass text-[var(--text-secondary)] hover:text-cyan-500 hover:border-cyan-400/45"
+                ? "bg-amber-500/25 border-amber-400 text-amber-700 dark:text-amber-200 shadow-[0_0_18px_rgba(251,191,36,0.45)] ring-1 ring-amber-400/50"
+                : "zorvia-glass text-[var(--text-secondary)] hover:text-amber-500 hover:border-amber-400/45"
             }`}
           >
             <Hand className="w-4 h-4 shrink-0" />
-            <span className="hidden md:inline whitespace-nowrap">
+            <span className="hidden lg:inline whitespace-nowrap">
               {t.editor.canvas.handEraseTitle}
             </span>
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
                 handEraseMode
-                  ? "bg-cyan-400 animate-pulse"
+                  ? "bg-amber-400 animate-pulse"
                   : "bg-slate-400/45"
               }`}
             />
+          </button>
+
+          {/* Canvas Zoom/Pan Lock Toggle right next to Palm Erase */}
+          <button
+            type="button"
+            data-testid="canvas-lock-toggle"
+            aria-pressed={canvasLocked}
+            onClick={handleToggleCanvasLock}
+            title={
+              canvasLocked
+                ? t.editor.canvas.canvasUnlockTitle
+                : t.editor.canvas.canvasLockTitle
+            }
+            className={`h-9 px-2.5 rounded-full border flex items-center gap-1 text-xs font-extrabold transition-all cursor-pointer shrink-0 ${
+              canvasLocked
+                ? "bg-rose-500/22 border-rose-400 text-rose-600 dark:text-rose-200 shadow-[0_0_16px_rgba(244,63,94,0.35)]"
+                : "zorvia-glass text-[var(--text-secondary)] hover:text-violet-500 hover:border-violet-400/45"
+            }`}
+          >
+            {canvasLocked ? (
+              <Lock className="w-4 h-4 shrink-0" />
+            ) : (
+              <Unlock className="w-4 h-4 shrink-0" />
+            )}
           </button>
 
           <button
             type="button"
             onClick={() => setOverviewOpen(true)}
             title={t.editor.gridOverview}
-            className="h-9 px-2.5 sm:px-3 rounded-full zorvia-glass flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
+            className="hidden sm:flex h-9 w-9 rounded-full zorvia-glass items-center justify-center text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
           >
             <LayoutGrid className="w-3.5 h-3.5 text-violet-500" />
-            <span className="hidden lg:inline">{t.editor.gridOverview}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setTemplateModal({ open: true, mode: "edit" })}
             title={t.editor.changeTemplate}
-            className="h-9 px-2.5 sm:px-3 rounded-full zorvia-glass flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
+            className="hidden md:flex h-9 w-9 rounded-full zorvia-glass items-center justify-center text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
           >
             <LayoutTemplate className="w-3.5 h-3.5 text-sky-500" />
-            <span className="hidden xl:inline">{t.editor.changeTemplate}</span>
           </button>
 
           <button
@@ -1004,7 +1649,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             )}
           </div>
 
-          <div className="hidden 2xl:flex">
+          <div className="hidden xl:flex">
             <ThemeAndLangControls compact />
           </div>
         </div>
@@ -1012,9 +1657,20 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
       {/* Main Split Workspace */}
       <div className="flex-1 flex min-h-0 relative">
+        {/* Left Vertical Docked Toolbar (Physical Left Anchor for Smartboard/Left-Hand Ergonomics) */}
+        {isLeftDock && (
+          <div
+            ref={toolbarRef}
+            className="fixed left-2 sm:left-3 top-[4.25rem] z-[45]"
+          >
+            {renderMainToolbarControls(true)}
+            {renderToolbarPopovers()}
+          </div>
+        )}
+
         {/* Collapsible Page Thumbnail Sidebar */}
         {sidebarOpen && (
-          <aside className="w-44 sm:w-52 shrink-0 zorvia-glass-sidebar border-e border-[var(--border-subtle)] flex flex-col max-h-[calc(100vh-3.5rem)] sticky top-14 z-20">
+          <aside className="w-44 sm:w-52 shrink-0 zorvia-glass-sidebar border-e border-[var(--border-subtle)] flex flex-col max-h-full z-20">
             <div className="p-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-xs font-bold text-[var(--text-primary)]">
@@ -1040,338 +1696,28 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           </aside>
         )}
 
-        {/* Editor Canvas Viewport */}
+        {/* Responsive Auto Fit-to-Screen Continuous Vertical Canvas Viewport */}
         <main
           ref={viewportRef}
-          className="flex-1 min-w-0 flex flex-col items-center p-3 sm:p-5 pb-28 overflow-auto relative"
+          onScroll={handleViewportScroll}
+          className={`flex-1 min-w-0 flex flex-col items-center p-2 sm:p-4 pb-28 overflow-auto relative ${
+            isLeftDock ? "pl-[72px] sm:pl-[78px]" : ""
+          }`}
         >
-          {/* Floating High-FPS Canvas Toolbar + Popover Anchor */}
-          <div
-            ref={toolbarRef}
-            className="sticky top-0 z-30 mb-4 max-w-full relative"
-          >
-            <div className="zorvia-glass rounded-full px-2 py-1.5 flex items-center gap-1 shadow-xl overflow-x-auto max-w-[94vw]">
-              {/* Select / Pan Tool */}
-              <button
-                type="button"
-                title={t.editor.canvasTools.select}
-                onClick={() => {
-                  setActiveTool("select");
-                  setOpenPopover("none");
-                }}
-                className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-                  activeTool === "select"
-                    ? "zorvia-btn-primary"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
-                }`}
-              >
-                <MousePointer2 className="w-4 h-4" />
-              </button>
-
-              {/* Pen Tool (click again or chevron to open 14 Free + 22 Pro Pen Catalog) */}
-              <button
-                type="button"
-                data-testid="tool-pen"
-                title={t.editor.canvasTools.pen}
-                onClick={() => {
-                  if (activeTool === "pen") {
-                    setOpenPopover((p) => (p === "pen" ? "none" : "pen"));
-                  } else {
-                    setActiveTool("pen");
-                    setColorTarget("pen");
-                    setOpenPopover("none");
-                  }
-                }}
-                className={`h-9 px-2.5 rounded-full flex items-center gap-1 shrink-0 transition-all cursor-pointer ${
-                  activeTool === "pen"
-                    ? "zorvia-btn-primary"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
-                }`}
-              >
-                <PenTool className="w-4 h-4" />
-                <ChevronDown className="w-3 h-3 opacity-80" />
-              </button>
-
-              {/* Highlighter Tool */}
-              <button
-                type="button"
-                data-testid="tool-highlighter"
-                title={t.editor.canvasTools.highlighter}
-                onClick={() => {
-                  if (activeTool === "highlighter") {
-                    setOpenPopover((p) =>
-                      p === "highlighter" ? "none" : "highlighter"
-                    );
-                  } else {
-                    setActiveTool("highlighter");
-                    setColorTarget("highlighter");
-                    setOpenPopover("none");
-                  }
-                }}
-                className={`h-9 px-2.5 rounded-full flex items-center gap-1 shrink-0 transition-all cursor-pointer ${
-                  activeTool === "highlighter"
-                    ? "zorvia-btn-primary"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
-                }`}
-              >
-                <Highlighter className="w-4 h-4" />
-                <ChevronDown className="w-3 h-3 opacity-80" />
-              </button>
-
-              {/* Eraser Tool */}
-              <button
-                type="button"
-                data-testid="tool-eraser"
-                title={t.editor.canvasTools.eraser}
-                onClick={() => {
-                  if (activeTool === "eraser") {
-                    setOpenPopover((p) => (p === "eraser" ? "none" : "eraser"));
-                  } else {
-                    setActiveTool("eraser");
-                    setOpenPopover("none");
-                  }
-                }}
-                className={`h-9 px-2.5 rounded-full flex items-center gap-1 shrink-0 transition-all cursor-pointer ${
-                  activeTool === "eraser"
-                    ? "bg-rose-500 text-white shadow-[0_0_20px_rgba(244,63,94,0.45)]"
-                    : "text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/12"
-                }`}
-              >
-                <Eraser className="w-4 h-4" />
-                <ChevronDown className="w-3 h-3 opacity-80" />
-              </button>
-
-              {/* Text Notes Mode */}
-              <button
-                type="button"
-                data-testid="tool-text"
-                title={t.editor.canvasTools.text}
-                onClick={() => {
-                  setActiveTool("text");
-                  setOpenPopover("none");
-                }}
-                className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-                  activeTool === "text"
-                    ? "zorvia-btn-primary"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
-                }`}
-              >
-                <Type className="w-4 h-4" />
-              </button>
-
-              {/* Active Thickness Quick Pill */}
-              {(activeTool === "pen" || activeTool === "highlighter") && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setOpenPopover((p) =>
-                      p === activeTool ? "none" : activeTool
-                    )
-                  }
-                  className="hidden sm:inline-flex items-center gap-1 h-7 px-2 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[10px] font-mono font-bold text-[var(--text-primary)] hover:border-violet-400/60 cursor-pointer shrink-0"
-                  title={locale === "ar" ? activeBrush.nameAr : activeBrush.nameEn}
-                >
-                  <span
-                    className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: activeDrawColor }}
-                  />
-                  {activeWidthMm.toFixed(1)}mm
-                </button>
-              )}
-
-              <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0" />
-
-              {/* Quick Free Color Swatches + Spectrum Picker Trigger */}
-              <div className="flex items-center gap-1 shrink-0 px-0.5">
-                {quickSwatches.map((hex) => {
-                  const selected = hex === activeDrawColor.toUpperCase();
-                  return (
-                    <button
-                      key={hex}
-                      type="button"
-                      title={hex}
-                      onClick={() => {
-                        setActiveColor(
-                          hex,
-                          activeTool === "highlighter" ? "highlighter" : "pen"
-                        );
-                        if (activeTool === "eraser" || activeTool === "text") {
-                          setActiveTool("pen");
-                        }
-                      }}
-                      className={`w-5 h-5 rounded-full border cursor-pointer transition-transform hover:scale-110 shrink-0 ${
-                        selected
-                          ? "border-white ring-2 ring-violet-500 scale-110"
-                          : "border-black/20 dark:border-white/25"
-                      }`}
-                      style={{ backgroundColor: hex }}
-                    />
-                  );
-                })}
-
-                <button
-                  type="button"
-                  data-testid="color-picker-trigger"
-                  title={t.editor.canvas.colorsTitle}
-                  onClick={() => {
-                    setColorTarget(
-                      activeTool === "highlighter" ? "highlighter" : "pen"
-                    );
-                    setOpenPopover((p) => (p === "color" ? "none" : "color"));
-                  }}
-                  className="w-7 h-7 rounded-full p-[2px] cursor-pointer hover:scale-105 transition-transform shrink-0 shadow-sm"
-                  style={{
-                    background:
-                      "conic-gradient(#f43f5e, #f59e0b, #eab308, #22c55e, #06b6d4, #6366f1, #a855f7, #f43f5e)",
-                  }}
-                >
-                  <span
-                    className="block w-full h-full rounded-full border border-white/80"
-                    style={{ backgroundColor: activeDrawColor }}
-                  />
-                </button>
-              </div>
-
-              <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0" />
-
-              {/* Staged future tools */}
-              <div className="hidden lg:flex items-center gap-0.5 shrink-0">
-                {stagedTools.map((tool) => {
-                  const Icon = tool.icon;
-                  return (
-                    <button
-                      key={tool.id}
-                      type="button"
-                      title={`${tool.label} · ${t.editor.canvasShellBadge}`}
-                      onClick={() =>
-                        showToast(`${tool.label} — ${t.editor.canvasShellBadge}`)
-                      }
-                      className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-violet-500/10 cursor-pointer shrink-0 opacity-75"
-                    >
-                      <Icon className="w-3.5 h-3.5" />
-                    </button>
-                  );
-                })}
-                <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0" />
-              </div>
-
-              {/* Undo / Redo */}
-              <button
-                type="button"
-                data-testid="undo-button"
-                disabled={!canUndo}
-                title={t.editor.canvasTools.undo}
-                onClick={handleUndo}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
-              >
-                <Undo2 className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                data-testid="redo-button"
-                disabled={!canRedo}
-                title={t.editor.canvasTools.redo}
-                onClick={handleRedo}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
-              >
-                <Redo2 className="w-4 h-4" />
-              </button>
-
-              <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0" />
-
-              <span className="hidden md:inline-flex items-center gap-1 px-2 text-[10px] font-bold text-violet-600 dark:text-violet-300 whitespace-nowrap shrink-0">
-                <Sparkles className="w-3 h-3" />
-                {saveState === "drawing"
-                  ? t.editor.canvas.drawingState
-                  : saveState === "saving"
-                    ? t.editor.savingLabel
-                    : t.editor.savedLabel}
-              </span>
+          {/* Top Horizontal Docked Toolbar */}
+          {!isLeftDock && (
+            <div
+              ref={toolbarRef}
+              className="sticky top-0 z-30 mb-3 max-w-full relative"
+            >
+              {renderMainToolbarControls(false)}
+              {renderToolbarPopovers()}
             </div>
+          )}
 
-            {/* Popovers positioned outside overflow-x-auto pill */}
-            <PenPickerPopover
-              key={openPopover === "highlighter" ? "highlighter" : "pen"}
-              open={openPopover === "pen" || openPopover === "highlighter"}
-              filterGroup={
-                openPopover === "highlighter" ? "highlighter" : "all"
-              }
-              activeBrushId={
-                openPopover === "highlighter"
-                  ? activeHighlighterId
-                  : activePenId
-              }
-              activeColor={
-                openPopover === "highlighter"
-                  ? activeHighlighterColor
-                  : activePenColor
-              }
-              widthMm={activeWidthMm}
-              opacity={activeOpacity}
-              stabilization={activeStabilization}
-              isDarkPaper={darkPaper}
-              onSelectBrush={handleSelectBrushFromCatalog}
-              onUpdateSettings={(patch) =>
-                setBrushOverride(activeBrush.id, patch, {
-                  widthMm: activeBrush.defaultWidthMm,
-                  opacity: activeBrush.defaultOpacity,
-                  stabilization: activeBrush.defaultStabilization,
-                })
-              }
-              onResetSettings={() =>
-                setBrushOverride(
-                  activeBrush.id,
-                  {
-                    widthMm: activeBrush.defaultWidthMm,
-                    opacity: activeBrush.defaultOpacity,
-                    stabilization: activeBrush.defaultStabilization,
-                  },
-                  {
-                    widthMm: activeBrush.defaultWidthMm,
-                    opacity: activeBrush.defaultOpacity,
-                    stabilization: activeBrush.defaultStabilization,
-                  }
-                )
-              }
-              onLockedBrushClick={(brush) =>
-                showToast(
-                  `${locale === "ar" ? brush.nameAr : brush.nameEn} — ${t.editor.canvas.proLockedToast}`
-                )
-              }
-              onClose={() => setOpenPopover("none")}
-            />
-
-            <ColorPickerPopover
-              open={openPopover === "color"}
-              target={colorTarget}
-              penColor={activePenColor}
-              highlighterColor={activeHighlighterColor}
-              recentColors={recentColors}
-              onTargetChange={setColorTarget}
-              onSelectColor={(hex, tgt) => {
-                setActiveColor(hex, tgt);
-              }}
-              onNotify={(msg) => showToast(msg)}
-              onClose={() => setOpenPopover("none")}
-            />
-
-            <EraserPopover
-              open={openPopover === "eraser"}
-              eraserMode={eraserMode}
-              eraserSizeMm={eraserSizeMm}
-              handEraseMode={handEraseMode}
-              hasStrokes={activePageStrokes.length > 0}
-              onModeChange={setEraserMode}
-              onSizeChange={setEraserSizeMm}
-              onToggleHandErase={handleToggleHandErase}
-              onClearPage={handleClearPageInk}
-              onClose={() => setOpenPopover("none")}
-            />
-          </div>
-
-          {/* Active Hand-Erase Mode Banner Chip */}
+          {/* Active Palm-Erase Mode Banner Chip */}
           {handEraseMode && (
-            <div className="mb-3 px-3 py-1 rounded-full bg-cyan-500/18 border border-cyan-400/50 text-cyan-700 dark:text-cyan-200 text-[11px] font-bold flex items-center gap-1.5 shadow-sm">
+            <div className="mb-2.5 px-3 py-1 rounded-full bg-amber-500/18 border border-amber-400/50 text-amber-700 dark:text-amber-200 text-[11px] font-bold flex items-center gap-1.5 shadow-sm shrink-0">
               <Hand className="w-3.5 h-3.5" />
               <span>{t.editor.canvas.handEraseTooltip}</span>
             </div>
@@ -1379,7 +1725,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
           {/* Bookmark Label Inline Popover */}
           {bookmarkEditorOpen && activePage?.isBookmarked && (
-            <div className="mb-3 zorvia-glass rounded-2xl px-3.5 py-2.5 flex items-center gap-2 border border-amber-400/45 shadow-lg max-w-md w-full">
+            <div className="mb-3 zorvia-glass rounded-2xl px-3.5 py-2.5 flex items-center gap-2 border border-amber-400/45 shadow-lg max-w-md w-full shrink-0">
               <Bookmark className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0" />
               <input
                 type="text"
@@ -1410,143 +1756,207 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             </div>
           )}
 
-          {/* Active Paper Sheet Viewport with Pinch-Zoom & Pan */}
-          {activePage && (
-            <div
-              className="w-full flex justify-center origin-top transition-transform duration-75"
-              style={{
-                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom / 100})`,
-              }}
-            >
-              <div
-                className={`relative rounded-2xl shadow-[0_24px_64px_-20px_rgba(0,0,0,0.65)] border border-[var(--border-glass)] overflow-hidden w-full ${
-                  isLandscape
-                    ? "max-w-[960px] aspect-[1123/794]"
-                    : "max-w-[740px] aspect-[794/1123]"
-                }`}
-              >
-                <PaperTemplateSurface
-                  templateId={activePage.templateId}
-                  backgroundColor={activePage.backgroundColor}
-                  className="w-full h-full flex flex-col"
-                >
-                  {/* Bookmark ribbon on corner */}
-                  {activePage.isBookmarked && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBookmarkDraft(
-                          activePage.bookmarkLabel ??
-                            `${t.editor.pageLabel} ${activePage.pageNumber}`
-                        );
-                        setBookmarkEditorOpen(true);
-                      }}
-                      title={activePage.bookmarkLabel || t.editor.bookmarked}
-                      className="absolute top-0 end-6 z-30 px-2.5 pt-2 pb-3 rounded-b-xl bg-amber-500 text-white shadow-lg flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+          {/* Continuous Vertical Page Stack (100% Dynamic Responsive Auto Fit-to-Screen) */}
+          <div
+            data-testid="continuous-pages-stack"
+            className="w-full flex flex-col items-center origin-top transition-transform duration-75"
+            style={{
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom / 100})`,
+            }}
+          >
+            {pages.map((pg, idx) => {
+              const pgDark = isDarkPaperColor(pg.backgroundColor);
+              const pgLandscape =
+                (pg.orientation ?? notebook.orientation) === "landscape";
+              const pgDims = getPageDimensions(
+                pgLandscape ? "landscape" : "portrait"
+              );
+              const pgStrokes =
+                optimisticStrokes[pg.id] ?? strokesByPage[pg.id] ?? [];
+              const pgNoteDraft = noteDrafts[pg.id] ?? pg.textContent ?? "";
+              const pgTpl = getTemplateById(pg.templateId);
+              const ratio = pgDims.height / pgDims.width;
+              const sheetWidth = fitPaperWidth;
+              const sheetHeight = Math.round(sheetWidth * ratio);
+
+              return (
+                <React.Fragment key={pg.id}>
+                  {/* Crisp thin divider bar between vertically stacked pages */}
+                  {idx > 0 && (
+                    <div
+                      aria-hidden="true"
+                      className="w-full flex items-center gap-3 my-4"
+                      style={{ maxWidth: `${sheetWidth}px` }}
                     >
-                      <Bookmark className="w-3 h-3 fill-white" />
-                      {activePage.bookmarkLabel && (
-                        <span className="max-w-[120px] truncate">
-                          {activePage.bookmarkLabel}
-                        </span>
-                      )}
-                    </button>
+                      <div className="flex-1 h-px bg-gradient-to-r from-transparent via-violet-500/45 to-violet-500/20" />
+                      <span className="text-[10px] font-mono font-bold text-[var(--text-muted)] px-2.5 py-0.5 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] whitespace-nowrap">
+                        {t.editor.pageLabel} {pg.pageNumber} / {pages.length} ·{" "}
+                        {locale === "ar" ? pgTpl.nameAr : pgTpl.nameEn}
+                      </span>
+                      <div className="flex-1 h-px bg-gradient-to-l from-transparent via-violet-500/45 to-violet-500/20" />
+                    </div>
                   )}
 
-                  {/* Quick Searchable Text Notes Layer (coexists cleanly with CanvasDrawingLayer) */}
                   <div
-                    className={`relative flex-1 flex flex-col p-6 sm:p-10 ${
-                      activeTool === "text" && !spacePressed
-                        ? "z-20 pointer-events-auto"
-                        : "pointer-events-none"
+                    ref={(el) => {
+                      if (el) pageRefsMap.current.set(pg.id, el);
+                      else pageRefsMap.current.delete(pg.id);
+                    }}
+                    data-testid={`paper-sheet-${pg.pageNumber}`}
+                    className={`relative rounded-2xl shadow-[0_24px_64px_-20px_rgba(0,0,0,0.62)] border overflow-hidden transition-[border-color] ${
+                      pg.id === activePage?.id
+                        ? "border-violet-400/55"
+                        : "border-[var(--border-glass)]"
                     }`}
+                    style={{
+                      width: `${sheetWidth}px`,
+                      height: `${sheetHeight}px`,
+                    }}
                   >
-                    <div
-                      className={`mb-3 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider ${
-                        darkPaper ? "text-violet-300/65" : "text-slate-500/75"
-                      }`}
+                    <PaperTemplateSurface
+                      templateId={pg.templateId}
+                      backgroundColor={pg.backgroundColor}
+                      className="w-full h-full flex flex-col"
                     >
-                      <span>{t.editor.notesLayerLabel}</span>
-                      <span>
-                        {t.editor.pageLabel} {activePage.pageNumber} ·{" "}
-                        {locale === "ar"
-                          ? getTemplateById(activePage.templateId).nameAr
-                          : getTemplateById(activePage.templateId).nameEn}
-                      </span>
-                    </div>
+                      {/* Bookmark ribbon */}
+                      {pg.isBookmarked && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePageId(pg.id);
+                            setBookmarkDraft(
+                              pg.bookmarkLabel ??
+                                `${t.editor.pageLabel} ${pg.pageNumber}`
+                            );
+                            setBookmarkEditorOpen(true);
+                          }}
+                          title={pg.bookmarkLabel || t.editor.bookmarked}
+                          className="absolute top-0 end-6 z-30 px-2.5 pt-2 pb-3 rounded-b-xl bg-amber-500 text-white shadow-lg flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+                        >
+                          <Bookmark className="w-3 h-3 fill-white" />
+                          {pg.bookmarkLabel && (
+                            <span className="max-w-[120px] truncate">
+                              {pg.bookmarkLabel}
+                            </span>
+                          )}
+                        </button>
+                      )}
 
-                    <textarea
-                      value={noteDraft}
-                      onChange={(e) => handleNoteChange(e.target.value)}
-                      placeholder={t.editor.notesLayerPlaceholder}
-                      readOnly={activeTool !== "text"}
-                      className={`flex-1 w-full bg-transparent border-none outline-none resize-none text-sm sm:text-base leading-relaxed font-medium ${
-                        darkPaper
-                          ? "text-slate-100 placeholder:text-slate-400/50"
-                          : "text-slate-800 placeholder:text-slate-400/70"
-                      }`}
-                    />
+                      {/* Searchable Text Notes Layer */}
+                      <div
+                        className={`relative flex-1 flex flex-col p-5 sm:p-8 ${
+                          activeTool === "text" && !spacePressed
+                            ? "z-20 pointer-events-auto"
+                            : "pointer-events-none"
+                        }`}
+                      >
+                        <div
+                          className={`mb-2 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider ${
+                            pgDark ? "text-violet-300/65" : "text-slate-500/75"
+                          }`}
+                        >
+                          <span>{t.editor.notesLayerLabel}</span>
+                          <span>
+                            {t.editor.pageLabel} {pg.pageNumber} ·{" "}
+                            {locale === "ar" ? pgTpl.nameAr : pgTpl.nameEn}
+                          </span>
+                        </div>
+
+                        <textarea
+                          value={pgNoteDraft}
+                          onFocus={() => setActivePageId(pg.id)}
+                          onChange={(e) =>
+                            handleNoteChange(pg.id, e.target.value)
+                          }
+                          placeholder={t.editor.notesLayerPlaceholder}
+                          readOnly={activeTool !== "text"}
+                          className={`flex-1 w-full bg-transparent border-none outline-none resize-none text-sm sm:text-base leading-relaxed font-medium ${
+                            pgDark
+                              ? "text-slate-100 placeholder:text-slate-400/50"
+                              : "text-slate-800 placeholder:text-slate-400/70"
+                          }`}
+                        />
+                      </div>
+
+                      {/* Zero-Lag Vector Stroke & Simultaneous Palm Eraser Canvas */}
+                      <CanvasDrawingLayer
+                        pageId={pg.id}
+                        notebookId={notebook.id}
+                        logicalWidth={pgDims.width}
+                        logicalHeight={pgDims.height}
+                        isDarkPaper={pgDark}
+                        strokes={pgStrokes}
+                        activeTool={activeTool}
+                        activeBrush={activeBrush}
+                        activeColor={activeDrawColor}
+                        brushWidthMm={activeWidthMm}
+                        brushOpacity={activeOpacity}
+                        brushStabilization={activeStabilization}
+                        brushPressureCurve={activePressureCurve}
+                        brushPressureSensitivity={activePressureSensitivity}
+                        brushNibAngleDeg={activeNibAngleDeg}
+                        brushGrainStrength={activeGrainStrength}
+                        brushGlowBlur={activeGlowBlur}
+                        eraserMode={eraserMode}
+                        eraserSizeMm={eraserSizeMm}
+                        handEraseMode={handEraseMode}
+                        canvasLocked={canvasLocked}
+                        spacePressed={spacePressed}
+                        palmLabel={t.editor.canvas.palmEraseActive}
+                        handLabel={t.editor.canvas.handEraseActive}
+                        onFocusPage={setActivePageId}
+                        onStrokeComplete={handleStrokeComplete}
+                        onStrokesMutated={handleStrokesMutated}
+                        onDrawingStateChange={(drawing) =>
+                          setSaveState(drawing ? "drawing" : "saved")
+                        }
+                        onPinchTransform={handlePinchTransform}
+                      />
+                    </PaperTemplateSurface>
                   </div>
+                </React.Fragment>
+              );
+            })}
 
-                  {/* High-FPS Vector Stroke & Smart Palm/Hand Eraser Canvas Layer */}
-                  <CanvasDrawingLayer
-                    pageId={activePage.id}
-                    notebookId={notebook.id}
-                    logicalWidth={pageDims.width}
-                    logicalHeight={pageDims.height}
-                    isDarkPaper={darkPaper}
-                    strokes={activePageStrokes}
-                    activeTool={activeTool}
-                    activeBrush={activeBrush}
-                    activeColor={activeDrawColor}
-                    brushWidthMm={activeWidthMm}
-                    brushOpacity={activeOpacity}
-                    brushStabilization={activeStabilization}
-                    eraserMode={eraserMode}
-                    eraserSizeMm={eraserSizeMm}
-                    handEraseMode={handEraseMode}
-                    spacePressed={spacePressed}
-                    palmLabel={t.editor.canvas.palmEraseActive}
-                    handLabel={t.editor.canvas.handEraseActive}
-                    onStrokeComplete={handleStrokeComplete}
-                    onStrokesMutated={handleStrokesMutated}
-                    onDrawingStateChange={(drawing) =>
-                      setSaveState(drawing ? "drawing" : "saved")
-                    }
-                    onPinchTransform={handlePinchTransform}
-                  />
-                </PaperTemplateSurface>
-              </div>
-            </div>
-          )}
+            {/* Auto-Append Page Footer Sentinel */}
+            <button
+              type="button"
+              onClick={handleAddSameTemplatePage}
+              className="mt-6 px-5 h-10 rounded-full border border-dashed border-violet-400/45 bg-[var(--bg-input)]/70 hover:bg-violet-500/12 text-xs font-semibold text-[var(--text-muted)] hover:text-violet-500 flex items-center gap-2 cursor-pointer transition-all"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{t.editor.canvas.scrollForNewPage}</span>
+            </button>
+          </div>
         </main>
       </div>
 
-      {/* Bottom Floating Page Navigation & Zoom Bar */}
+      {/* Bottom Floating Page Navigation & Fit-to-Screen Zoom Bar */}
       <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 zorvia-glass rounded-full px-3 py-1.5 flex items-center gap-2 shadow-2xl">
         <button
           type="button"
           disabled={activeIdx <= 0}
-          onClick={() => activeIdx > 0 && setActivePageId(pages[activeIdx - 1].id)}
-          aria-label={locale === "ar" ? "الصفحة السابقة" : "Previous page"}
+          onClick={() =>
+            activeIdx > 0 && handleJumpToPage(pages[activeIdx - 1].id)
+          }
+          aria-label={t.editor.canvas.prevPageArrow}
           className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer"
         >
           <PrevIcon className="w-4 h-4" />
         </button>
 
         <span className="text-xs font-bold text-[var(--text-primary)] px-1 whitespace-nowrap">
-          {t.editor.pageLabel} {activePage?.pageNumber ?? 1} {t.editor.pageOf}{" "}
-          {pages.length}
+          {activeIdx + 1} / {Math.max(1, pages.length)}
         </span>
 
         <button
           type="button"
-          disabled={activeIdx < 0 || activeIdx >= pages.length - 1}
+          disabled={activeIdx >= pages.length - 1}
           onClick={() =>
             activeIdx < pages.length - 1 &&
-            setActivePageId(pages[activeIdx + 1].id)
+            handleJumpToPage(pages[activeIdx + 1].id)
           }
-          aria-label={locale === "ar" ? "الصفحة التالية" : "Next page"}
+          aria-label={t.editor.canvas.nextPageArrow}
           className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer"
         >
           <NextIcon className="w-4 h-4" />
@@ -1556,30 +1966,73 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
         <button
           type="button"
+          disabled={canvasLocked}
           onClick={() => setZoom((z) => Math.max(50, z - 15))}
-          className="px-2 h-7 rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 cursor-pointer"
+          className="px-2 h-7 rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 disabled:opacity-35 cursor-pointer"
         >
           −
         </button>
         <button
           type="button"
-          title={t.editor.canvas.fitZoom}
-          onClick={() => {
-            setZoom(100);
-            setPan({ x: 0, y: 0 });
-          }}
-          className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-violet-500 w-11 text-center cursor-pointer"
+          data-testid="fit-screen-button"
+          title={t.editor.canvas.fitScreen}
+          onClick={handleFitScreen}
+          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-violet-500 px-1.5 text-center cursor-pointer"
         >
-          {zoom}%
+          <Maximize2 className="w-3 h-3" />
+          <span>{zoom}%</span>
         </button>
         <button
           type="button"
+          disabled={canvasLocked}
           onClick={() => setZoom((z) => Math.min(300, z + 15))}
-          className="px-2 h-7 rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 cursor-pointer"
+          className="px-2 h-7 rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 disabled:opacity-35 cursor-pointer"
         >
           +
         </button>
       </div>
+
+      {/* Optional Draggable Floating Pen Radial Widget (OFF by default) */}
+      <FloatingPenWidget
+        enabled={floatingPenEnabled}
+        position={floatingPenPos}
+        activeTool={activeTool}
+        activeBrush={activeBrush}
+        activeColor={activeDrawColor}
+        activeWidthMm={activeWidthMm}
+        handEraseMode={handEraseMode}
+        recentColors={recentColors}
+        userPlan={userPlan}
+        canUndo={canUndo}
+        onMove={setFloatingPenPos}
+        onSelectBrush={handleSelectBrushFromCatalog}
+        onSelectColor={(hex) => {
+          setActiveColor(
+            hex,
+            activeTool === "highlighter" ? "highlighter" : "pen"
+          );
+          if (activeTool === "eraser" || activeTool === "text") {
+            setActiveTool("pen");
+          }
+        }}
+        onSelectWidthMm={(w) =>
+          setBrushOverride(
+            activeBrush.id,
+            { widthMm: w },
+            {
+              widthMm: activeBrush.defaultWidthMm,
+              opacity: activeBrush.defaultOpacity,
+              stabilization: activeBrush.defaultStabilization,
+            }
+          )
+        }
+        onSelectEraser={() => setActiveTool("eraser")}
+        onToggleHandErase={handleToggleHandErase}
+        onUndo={handleUndo}
+        onOpenFullPenPicker={() => setOpenPopover("pen")}
+        onOpenFullColorPicker={() => setOpenPopover("color")}
+        onDisable={() => setFloatingPenEnabled(false)}
+      />
 
       {/* Full Page Grid Overview Modal */}
       {overviewOpen && (
@@ -1656,7 +2109,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               orientation: payload.orientation,
               insertAfterPageNumber: activePage?.pageNumber,
             });
-            setActivePageId(created.id);
+            setTimeout(() => handleJumpToPage(created.id), 60);
             showToast(t.editor.pageAdded);
           } else if (activePage) {
             await updatePage(activePage.id, payload);
@@ -1669,7 +2122,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       {statusToast && (
         <div
           role="status"
-          className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 zorvia-glass px-4 py-2 rounded-full text-xs font-semibold text-[var(--text-primary)] border border-violet-400/50 shadow-xl whitespace-nowrap"
+          className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[70] zorvia-glass px-4 py-2 rounded-full text-xs font-semibold text-[var(--text-primary)] border border-violet-400/50 shadow-xl whitespace-nowrap"
         >
           {statusToast}
         </div>

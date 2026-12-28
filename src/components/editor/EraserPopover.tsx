@@ -3,10 +3,11 @@
 import React, { useState } from "react";
 import { Eraser, Hand, Scissors, Trash2, X } from "lucide-react";
 import { useTranslation } from "@/hooks/useTranslation";
-import type { EraserMode } from "@/store/useAppStore";
+import type { EraserMode, ToolbarDockPosition } from "@/store/useAppStore";
 
 interface EraserPopoverProps {
   open: boolean;
+  dockPosition?: ToolbarDockPosition;
   eraserMode: EraserMode;
   eraserSizeMm: number;
   handEraseMode: boolean;
@@ -20,6 +21,7 @@ interface EraserPopoverProps {
 
 export function EraserPopover({
   open,
+  dockPosition = "top",
   eraserMode,
   eraserSizeMm,
   handEraseMode,
@@ -35,9 +37,14 @@ export function EraserPopover({
 
   if (!open) return null;
 
+  const anchorClass =
+    dockPosition === "left"
+      ? "fixed inset-x-3 top-20 sm:absolute sm:inset-x-auto sm:left-full sm:top-16 sm:ml-2.5 sm:w-[300px]"
+      : "fixed inset-x-3 top-32 sm:absolute sm:inset-x-auto sm:start-1/2 sm:-translate-x-1/2 sm:top-full sm:mt-2 sm:w-[300px]";
+
   return (
     <div
-      className="fixed inset-x-3 top-32 sm:absolute sm:inset-x-auto sm:start-1/2 sm:-translate-x-1/2 sm:top-full sm:mt-2 z-[55] sm:w-[300px] zorvia-dropdown rounded-3xl p-4 space-y-3"
+      className={`${anchorClass} z-[55] zorvia-dropdown rounded-3xl p-4 space-y-3`}
       role="dialog"
       aria-label={t.editor.canvas.eraserTitle}
     >

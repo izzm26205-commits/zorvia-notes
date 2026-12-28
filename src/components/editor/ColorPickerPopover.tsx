@@ -32,9 +32,11 @@ import {
 } from "@/lib/db/canvasService";
 import { getZorviaDb } from "@/lib/db/zorviaDb";
 import { useTranslation } from "@/hooks/useTranslation";
+import type { ToolbarDockPosition } from "@/store/useAppStore";
 
 interface ColorPickerPopoverProps {
   open: boolean;
+  dockPosition?: ToolbarDockPosition;
   target: "pen" | "highlighter";
   penColor: string;
   highlighterColor: string;
@@ -53,6 +55,7 @@ interface EyeDropperResult {
 
 export function ColorPickerPopover({
   open,
+  dockPosition = "top",
   target,
   penColor,
   highlighterColor,
@@ -176,9 +179,14 @@ export function ColorPickerPopover({
     "metallic",
   ];
 
+  const anchorClass =
+    dockPosition === "left"
+      ? "fixed inset-x-3 top-20 sm:absolute sm:inset-x-auto sm:left-full sm:top-24 sm:ml-2.5 sm:w-[348px]"
+      : "fixed inset-x-3 top-32 sm:absolute sm:inset-x-auto sm:end-0 sm:top-full sm:mt-2 sm:w-[348px]";
+
   return (
     <div
-      className="fixed inset-x-3 top-32 sm:absolute sm:inset-x-auto sm:end-0 sm:top-full sm:mt-2 z-[55] sm:w-[348px] max-h-[78vh] zorvia-dropdown rounded-3xl flex flex-col overflow-hidden"
+      className={`${anchorClass} z-[55] max-h-[78vh] zorvia-dropdown rounded-3xl flex flex-col overflow-hidden`}
       role="dialog"
       aria-label={t.editor.canvas.colorsTitle}
     >

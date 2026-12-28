@@ -26,6 +26,8 @@ interface SettingsViewProps {
 export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
   const { t, locale } = useTranslation();
   const userProfile = useAppStore((s) => s.userProfile);
+  const simulatePlan = useAppStore((s) => s.simulatePlan);
+  const showToast = useAppStore((s) => s.showToast);
   const unlinkGoogleDrive = useAppStore((s) => s.unlinkGoogleDrive);
   const replayOnboarding = useAppStore((s) => s.replayOnboarding);
   const signOut = useAppStore((s) => s.signOut);
@@ -159,9 +161,62 @@ export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
               <span>{t.dashboard.settings.aiCredits}</span>
             </div>
             <div className="mt-1 text-lg font-extrabold text-[var(--text-primary)]">
-              {userProfile?.ai_daily_credits ?? 2} /{" "}
-              {userProfile?.ai_credits_max ?? 2}
+              {userProfile?.plan_type === "VIP_UNLIMITED"
+                ? "∞"
+                : `${userProfile?.ai_daily_credits ?? 2} / ${userProfile?.ai_credits_max ?? 2}`}
             </div>
+          </div>
+        </div>
+
+        {/* QA Plan Simulator (FREE / VIP / VIP_UNLIMITED) */}
+        <div className="rounded-2xl p-4 bg-[var(--bg-input)] border border-violet-500/25 space-y-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-extrabold text-[var(--text-primary)]">
+                {t.dashboard.settings.simulatorTitle}
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-violet-500/15 text-violet-600 dark:text-violet-300 border border-violet-500/30">
+                QA
+              </span>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+              {t.dashboard.settings.simulatorDesc}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {(
+              [
+                { id: "FREE", label: t.dashboard.settings.simulatorFree },
+                { id: "VIP", label: t.dashboard.settings.simulatorVip },
+                {
+                  id: "VIP_UNLIMITED",
+                  label: t.dashboard.settings.simulatorVipUnlimited,
+                },
+              ] as const
+            ).map((opt) => {
+              const active =
+                (userProfile?.plan_type ?? "FREE") === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`settings-plan-${opt.id}`}
+                  onClick={async () => {
+                    await simulatePlan(opt.id);
+                    showToast(`${t.dashboard.settings.simulatorUpdated} ${opt.id}`);
+                  }}
+                  className={`h-10 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                    active
+                      ? opt.id === "FREE"
+                        ? "bg-slate-600 text-white border-slate-500 shadow"
+                        : "bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 border-amber-400 shadow"
+                      : "bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-violet-400/50"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </div>
       </section>

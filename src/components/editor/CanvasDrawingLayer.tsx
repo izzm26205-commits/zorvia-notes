@@ -5,6 +5,7 @@ import {
   getBrushById,
   mmToLogicalPx,
   type BrushDefinition,
+  type BrushPressureCurve,
 } from "@/lib/brushes/penCatalog";
 import {
   doesCircleHitStroke,
@@ -32,14 +33,22 @@ export interface CanvasDrawingLayerProps {
   brushWidthMm: number;
   brushOpacity: number;
   brushStabilization: number;
+  brushPressureCurve?: BrushPressureCurve;
+  brushPressureSensitivity?: number;
+  brushNibAngleDeg?: number;
+  brushGrainStrength?: number;
+  brushGlowBlur?: number;
   eraserMode: EraserMode;
   eraserSizeMm: number;
   handEraseMode: boolean;
+  canvasLocked: boolean;
   spacePressed: boolean;
   palmLabel: string;
   handLabel: string;
-  onStrokeComplete: (stroke: StrokeRecord) => void;
+  onFocusPage?: (pageId: string) => void;
+  onStrokeComplete: (pageId: string, stroke: StrokeRecord) => void;
   onStrokesMutated: (
+    pageId: string,
     nextStrokes: StrokeRecord[],
     deletedIds: string[],
     upsertedStrokes: StrokeRecord[],
@@ -54,7 +63,7 @@ export interface CanvasDrawingLayerProps {
   }) => void;
 }
 
-const PALM_CONTACT_THRESHOLD_PX = 24;
+const PALM_CONTACT_THRESHOLD_PX = 22;
 const STYLUS_RECENCY_MS = 15000;
 
 export function CanvasDrawingLayer({
@@ -70,12 +79,19 @@ export function CanvasDrawingLayer({
   brushWidthMm,
   brushOpacity,
   brushStabilization,
+  brushPressureCurve,
+  brushPressureSensitivity,
+  brushNibAngleDeg,
+  brushGrainStrength,
+  brushGlowBlur,
   eraserMode,
   eraserSizeMm,
   handEraseMode,
+  canvasLocked,
   spacePressed,
   palmLabel,
   handLabel,
+  onFocusPage,
   onStrokeComplete,
   onStrokesMutated,
   onDrawingStateChange,
@@ -86,10 +102,11 @@ export function CanvasDrawingLayer({
   const inkCanvasRef = useRef<HTMLCanvasElement>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement>(null);
 
-  // Refs for 120fps zero-re-render stroke tracking
+  // Refs for ultra-low-latency zero-React-render stroke tracking
   const strokesRef = useRef<StrokeRecord[]>(strokes);
   const workingStrokesRef = useRef<StrokeRecord[]>(strokes);
   const activeStrokeRef = useRef<StrokeRecord | null>(null);
+  const predictedPointsRef = useRef<StrokePoint[]>([]);
   const activePointerIdRef = useRef<number | null>(null);
   const activeEraseKindRef = useRef<ActiveEraseKind>("none");
   const eraseSnapshotRef = useRef<StrokeRecord[] | null>(null);
@@ -118,14 +135,12 @@ export function CanvasDrawingLayer({
     visible: boolean;
     xPct: number;
     yPct: number;
-    diameterPctW: number;
     diameterPxFallback: number;
     kind: ActiveEraseKind;
   }>({
     visible: false,
     xPct: 0,
     yPct: 0,
-    diameterPctW: 4,
     diameterPxFallback: 32,
     kind: "none",
   });
@@ -139,8 +154,8 @@ export function CanvasDrawingLayer({
 
   const getDpr = useCallback(() => {
     if (typeof window === "undefined") return 1;
-    // Cap DPR at 2.5 for crisp HiDPI rendering without starving mobile GPUs
-    return Math.min(2.5, Math.max(1, window.devicePixelRatio || 1));
+    // Render crisp native devicePixelRatio (capped safely at 3 for Retina & 4K Smartboards)
+    return Math.min(3, Math.max(1, window.devicePixelRatio || 1));
   }, []);
 
   const syncCanvasBackingSize = useCallback(
@@ -225,10 +240,17 @@ export function CanvasDrawingLayer({
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+
     const stroke = activeStrokeRef.current;
     if (stroke && stroke.points.length > 0) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      renderStroke(ctx, stroke, isDarkPaper);
+      const predicted = predictedPointsRef.current;
+      // Render real points + ephemeral predicted lookahead points on the top active layer
+      const renderRecord: StrokeRecord =
+        predicted.length > 0
+          ? { ...stroke, points: [...stroke.points, ...predicted] }
+          : stroke;
+      renderStroke(ctx, renderRecord, isDarkPaper);
     }
     ctx.restore();
   }, [isDarkPaper, syncCanvasBackingSize]);
@@ -245,7 +267,27 @@ export function CanvasDrawingLayer({
   useEffect(() => {
     redrawCommittedLayers(strokes);
     redrawLiveCanvas();
-  }, [strokes, isDarkPaper, logicalWidth, logicalHeight, pageId, redrawCommittedLayers, redrawLiveCanvas]);
+  }, [
+    strokes,
+    isDarkPaper,
+    logicalWidth,
+    logicalHeight,
+    pageId,
+    redrawCommittedLayers,
+    redrawLiveCanvas,
+  ]);
+
+  // Keep canvas crisp if display DPR or container size changes (e.g. moving across Smartboard / tablet rotation)
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      scheduleCommittedRedraw(workingStrokesRef.current);
+      scheduleLiveRedraw();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [scheduleCommittedRedraw, scheduleLiveRedraw]);
 
   useEffect(() => {
     return () => {
@@ -304,13 +346,11 @@ export function CanvasDrawingLayer({
       const xPct = ((clientX - rect.left) / rect.width) * 100;
       const yPct = ((clientY - rect.top) / rect.height) * 100;
       const diameterLogical = radiusLogical * 2;
-      const diameterPctW = (diameterLogical / logicalWidth) * 100;
       const diameterPxFallback = (diameterLogical / logicalWidth) * rect.width;
       setCursorRing({
         visible: true,
         xPct,
         yPct,
-        diameterPctW,
         diameterPxFallback,
         kind,
       });
@@ -318,35 +358,46 @@ export function CanvasDrawingLayer({
     [logicalWidth]
   );
 
+  const isBroadPalmContact = (e: React.PointerEvent<HTMLDivElement>): boolean => {
+    const w = e.width || 0;
+    const h = e.height || 0;
+    return w >= PALM_CONTACT_THRESHOLD_PX || h >= PALM_CONTACT_THRESHOLD_PX;
+  };
+
   const getEraseKindForEvent = useCallback(
     (e: React.PointerEvent<HTMLDivElement>): {
       kind: ActiveEraseKind;
       radiusLogical: number;
     } => {
       const contactSize = Math.max(e.width || 0, e.height || 0);
-      const isWideContact = contactSize > PALM_CONTACT_THRESHOLD_PX;
+      const isWideContact = isBroadPalmContact(e);
+      const stylusTailEraser = e.pointerType === "pen" && (e.buttons & 32) !== 0;
       const stylusRecentlyUsed =
         stylusDownRef.current ||
         (lastStylusTimeRef.current > 0 &&
           performance.now() - lastStylusTimeRef.current < STYLUS_RECENCY_MS);
 
-      // 1. Smart Palm Eraser (Automatic when stylus is used and a wide palm touches the screen)
+      // 1. Stylus eraser end button
+      if (stylusTailEraser) {
+        return {
+          kind: "standard",
+          radiusLogical: Math.max(8, mmToLogicalPx(eraserSizeMm) * 0.6),
+        };
+      }
+
+      // 2. Simultaneous Back-of-Hand / Palm Eraser (width >= 22 || height >= 22)
+      //    When Hand-Erase Mode is ON: Stylus & fine finger tip WRITE; broad palm immediately ERASES and reverts on lift!
+      //    When Hand-Erase Mode is OFF: Smart palm erase still triggers if stylus was used recently.
       if (
         e.pointerType === "touch" &&
         isWideContact &&
-        (stylusRecentlyUsed || activeTool === "pen" || activeTool === "highlighter")
+        (handEraseMode || stylusRecentlyUsed)
       ) {
         const palmRadius = Math.max(
           28,
-          Math.min(72, Math.max(mmToLogicalPx(eraserSizeMm) * 0.9, contactSize * 1.15))
+          Math.min(76, Math.max(mmToLogicalPx(eraserSizeMm) * 0.92, contactSize * 1.15))
         );
         return { kind: "palm", radiusLogical: palmRadius };
-      }
-
-      // 2. Hand / Finger Erase Mode toggle (Stylus draws, any finger touch erases)
-      if (handEraseMode && e.pointerType === "touch") {
-        const handRadius = Math.max(14, mmToLogicalPx(eraserSizeMm) * 0.72);
-        return { kind: "hand", radiusLogical: handRadius };
       }
 
       // 3. Explicit Eraser Tool
@@ -364,8 +415,7 @@ export function CanvasDrawingLayer({
 
   const applyEraseAt = useCallback(
     (pt: StrokePoint, radiusLogical: number, kind: ActiveEraseKind) => {
-      const mode: EraserMode =
-        kind === "palm" ? "precision" : eraserMode;
+      const mode: EraserMode = kind === "palm" ? "precision" : eraserMode;
       const currentList = workingStrokesRef.current;
       let changed = false;
       const nextList: StrokeRecord[] = [];
@@ -429,9 +479,9 @@ export function CanvasDrawingLayer({
     onDrawingStateChange?.(false);
 
     if (dirty) {
-      onStrokesMutated(next, deletedIds, upserted, true, snapshot);
+      onStrokesMutated(pageId, next, deletedIds, upserted, true, snapshot);
     }
-  }, [onDrawingStateChange, onStrokesMutated]);
+  }, [onDrawingStateChange, onStrokesMutated, pageId]);
 
   const cancelActiveEraseForPinch = useCallback(() => {
     if (activeEraseKindRef.current === "none") return;
@@ -449,9 +499,8 @@ export function CanvasDrawingLayer({
   }, [onDrawingStateChange, scheduleCommittedRedraw]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    onFocusPage?.(pageId);
     if (activeTool === "text" && !spacePressed) return;
-
-    // Only accept primary button for mouse
     if (e.pointerType === "mouse" && e.button !== 0) return;
 
     if (e.pointerType === "pen") {
@@ -459,16 +508,16 @@ export function CanvasDrawingLayer({
       stylusDownRef.current = true;
     }
 
-    // Track multi-touch for pinch-to-zoom & two-finger pan
+    // Multi-touch pinch-to-zoom & two-finger pan (disabled when canvasLocked is ON)
     if (e.pointerType === "touch") {
       touchPointersRef.current.set(e.pointerId, {
         x: e.clientX,
         y: e.clientY,
       });
-      if (touchPointersRef.current.size === 2) {
-        // Cancel any single-touch draw or erase so zooming never leaves stray marks
+      if (!canvasLocked && touchPointersRef.current.size === 2) {
         if (activeStrokeRef.current) {
           activeStrokeRef.current = null;
+          predictedPointsRef.current = [];
           scheduleLiveRedraw();
           onDrawingStateChange?.(false);
         }
@@ -483,22 +532,24 @@ export function CanvasDrawingLayer({
         setCursorRing((prev) => ({ ...prev, visible: false }));
         return;
       }
-      // Basic palm rejection: ignore narrow stray touches while pen tip is down
-      if (
-        stylusDownRef.current &&
-        Math.max(e.width || 0, e.height || 0) <= PALM_CONTACT_THRESHOLD_PX
-      ) {
+
+      // Palm rejection when stylus is actively writing and contact is NOT broad enough for palm erase
+      if (stylusDownRef.current && !isBroadPalmContact(e)) {
         return;
       }
     }
 
-    // Hand/Select pan mode or Space+drag
-    if (activeTool === "select" || spacePressed) {
+    // Pan mode (Select tool or Space+drag, only when canvas is unlocked)
+    if ((activeTool === "select" || spacePressed) && !canvasLocked) {
       e.preventDefault();
       e.currentTarget.setPointerCapture?.(e.pointerId);
       isPanningRef.current = true;
       activePointerIdRef.current = e.pointerId;
       lastPanPointRef.current = { x: e.clientX, y: e.clientY };
+      return;
+    }
+
+    if (activeTool === "select" && canvasLocked) {
       return;
     }
 
@@ -509,6 +560,12 @@ export function CanvasDrawingLayer({
     const pt = toLogicalPoint(e);
 
     if (kind !== "none") {
+      // If a stylus stroke was mid-flight and a broad palm hits, seamlessly switch to palm erasing
+      if (activeStrokeRef.current && kind === "palm") {
+        activeStrokeRef.current = null;
+        predictedPointsRef.current = [];
+        redrawLiveCanvas();
+      }
       activePointerIdRef.current = e.pointerId;
       activeEraseKindRef.current = kind;
       eraseSnapshotRef.current = strokesRef.current;
@@ -522,9 +579,10 @@ export function CanvasDrawingLayer({
       return;
     }
 
-    // Start smooth vector stroke with active pen/highlighter
+    // Start ultra-low-latency stroke on top active canvas layer
     if (activeTool === "pen" || activeTool === "highlighter") {
       activePointerIdRef.current = e.pointerId;
+      predictedPointsRef.current = [];
       const stroke: StrokeRecord = {
         id: genId("str"),
         pageId,
@@ -538,10 +596,14 @@ export function CanvasDrawingLayer({
         layer: activeBrush.layer,
         stabilization: brushStabilization,
         dashPattern: activeBrush.dashPattern,
-        nibAngleDeg: activeBrush.nibAngleDeg,
+        nibAngleDeg: brushNibAngleDeg ?? activeBrush.nibAngleDeg,
         nibRatio: activeBrush.nibRatio,
-        grainStrength: activeBrush.grainStrength,
-        glowBlur: activeBrush.glowBlur,
+        grainStrength: brushGrainStrength ?? activeBrush.grainStrength,
+        glowBlur: brushGlowBlur ?? activeBrush.glowBlur,
+        pressureCurve: brushPressureCurve ?? activeBrush.pressureCurve,
+        pressureSensitivity:
+          brushPressureSensitivity ?? activeBrush.pressureSensitivity,
+        renderStyle: activeBrush.renderStyle,
         createdAt: Date.now(),
       };
       activeStrokeRef.current = stroke;
@@ -553,13 +615,13 @@ export function CanvasDrawingLayer({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activeTool === "text" && !spacePressed) return;
 
-    // Update pinch/two-finger pan
+    // Multi-touch pinch/pan
     if (e.pointerType === "touch" && touchPointersRef.current.has(e.pointerId)) {
       touchPointersRef.current.set(e.pointerId, {
         x: e.clientX,
         y: e.clientY,
       });
-      if (touchPointersRef.current.size === 2 && lastPinchRef.current) {
+      if (!canvasLocked && touchPointersRef.current.size === 2 && lastPinchRef.current) {
         e.preventDefault();
         const pts = Array.from(touchPointersRef.current.values());
         const dist = Math.max(
@@ -577,7 +639,26 @@ export function CanvasDrawingLayer({
       }
     }
 
-    // Hover feedback ring for standard eraser or hand-erase mode
+    // Dynamic mid-stroke transition to palm eraser if contact widens to palm (width >= 22 || height >= 22)
+    if (
+      activePointerIdRef.current === e.pointerId &&
+      activeEraseKindRef.current === "none" &&
+      e.pointerType === "touch" &&
+      isBroadPalmContact(e) &&
+      handEraseMode
+    ) {
+      activeStrokeRef.current = null;
+      predictedPointsRef.current = [];
+      redrawLiveCanvas();
+      activeEraseKindRef.current = "palm";
+      eraseSnapshotRef.current = strokesRef.current;
+      workingStrokesRef.current = strokesRef.current;
+      eraseDirtyRef.current = false;
+      eraseDeletedIdsRef.current.clear();
+      eraseUpsertedMapRef.current.clear();
+    }
+
+    // Hover feedback ring for explicit eraser or wide palm contact when Hand-Erase is ON
     if (activePointerIdRef.current === null) {
       if (activeTool === "eraser") {
         updateRingVisual(
@@ -586,12 +667,13 @@ export function CanvasDrawingLayer({
           Math.max(6, mmToLogicalPx(eraserSizeMm) * 0.55),
           "standard"
         );
-      } else if (handEraseMode && e.pointerType === "touch") {
+      } else if (handEraseMode && e.pointerType === "touch" && isBroadPalmContact(e)) {
+        const contactSize = Math.max(e.width || 0, e.height || 0);
         updateRingVisual(
           e.clientX,
           e.clientY,
-          Math.max(14, mmToLogicalPx(eraserSizeMm) * 0.72),
-          "hand"
+          Math.max(28, Math.min(76, contactSize * 1.15)),
+          "palm"
         );
       } else if (cursorRing.visible) {
         setCursorRing((prev) => ({ ...prev, visible: false }));
@@ -610,7 +692,7 @@ export function CanvasDrawingLayer({
       return;
     }
 
-    // Read high-frequency coalesced stylus/touch events for silky 120Hz curves
+    // High-frequency coalesced events + predictive lookahead for zero-lag ink
     const native = e.nativeEvent;
     const coalesced =
       typeof native.getCoalescedEvents === "function"
@@ -627,13 +709,11 @@ export function CanvasDrawingLayer({
           ? Math.max(
               28,
               Math.min(
-                72,
-                Math.max(mmToLogicalPx(eraserSizeMm) * 0.9, contactSize * 1.15)
+                76,
+                Math.max(mmToLogicalPx(eraserSizeMm) * 0.92, contactSize * 1.15)
               )
             )
-          : kind === "hand"
-            ? Math.max(14, mmToLogicalPx(eraserSizeMm) * 0.72)
-            : Math.max(6, mmToLogicalPx(eraserSizeMm) * 0.55);
+          : Math.max(6, mmToLogicalPx(eraserSizeMm) * 0.55);
 
       updateRingVisual(e.clientX, e.clientY, radiusLogical, kind);
       for (let i = 0; i < events.length; i++) {
@@ -649,10 +729,35 @@ export function CanvasDrawingLayer({
         const rawPt = toLogicalPoint(events[i]);
         const prev = stroke.points[stroke.points.length - 1];
         const dist = Math.hypot(rawPt.x - prev.x, rawPt.y - prev.y);
-        if (dist < 0.75) continue;
+        if (dist < 0.7) continue;
         const smoothed = smoothNextPoint(prev, rawPt, brushStabilization);
         stroke.points.push(smoothed);
       }
+
+      // Compute ephemeral predicted points for zero-latency tip tracking
+      if (typeof native.getPredictedEvents === "function") {
+        const predictedRaw = native.getPredictedEvents();
+        if (predictedRaw && predictedRaw.length > 0) {
+          const lastReal = stroke.points[stroke.points.length - 1];
+          const pOut: StrokePoint[] = [];
+          let anchor = lastReal;
+          for (let i = 0; i < Math.min(3, predictedRaw.length); i++) {
+            const pPt = smoothNextPoint(
+              anchor,
+              toLogicalPoint(predictedRaw[i]),
+              brushStabilization
+            );
+            pOut.push(pPt);
+            anchor = pPt;
+          }
+          predictedPointsRef.current = pOut;
+        } else {
+          predictedPointsRef.current = [];
+        }
+      } else {
+        predictedPointsRef.current = [];
+      }
+
       scheduleLiveRedraw();
     }
   };
@@ -679,6 +784,7 @@ export function CanvasDrawingLayer({
       return;
     }
 
+    // Automatically reverts to writing upon palm lift
     if (activeEraseKindRef.current !== "none") {
       commitActiveErase();
       if (activeTool !== "eraser") {
@@ -689,11 +795,30 @@ export function CanvasDrawingLayer({
 
     const finished = activeStrokeRef.current;
     activeStrokeRef.current = null;
-    redrawLiveCanvas();
+    predictedPointsRef.current = [];
     onDrawingStateChange?.(false);
 
     if (finished && finished.points.length > 0) {
-      onStrokeComplete(finished);
+      // Immediately stamp onto the static committed canvas layer (no blank frame flash!)
+      const nextList = [...workingStrokesRef.current, finished];
+      workingStrokesRef.current = nextList;
+      strokesRef.current = nextList;
+      const targetCanvas =
+        finished.layer === "highlight"
+          ? highlightCanvasRef.current
+          : inkCanvasRef.current;
+      const ctx = targetCanvas?.getContext("2d");
+      if (targetCanvas && ctx) {
+        const dpr = getDpr();
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        renderStroke(ctx, finished, isDarkPaper);
+        ctx.restore();
+      }
+      redrawLiveCanvas();
+      onStrokeComplete(pageId, finished);
+    } else {
+      redrawLiveCanvas();
     }
   };
 
@@ -704,17 +829,20 @@ export function CanvasDrawingLayer({
   };
 
   const interactive = activeTool !== "text" || spacePressed;
-  const cursorClass = spacePressed || activeTool === "select"
-    ? "cursor-grab active:cursor-grabbing"
-    : activeTool === "eraser"
-      ? "cursor-none"
-      : activeTool === "pen" || activeTool === "highlighter"
-        ? "cursor-crosshair"
-        : "cursor-text";
+  const cursorClass =
+    (spacePressed || activeTool === "select") && !canvasLocked
+      ? "cursor-grab active:cursor-grabbing"
+      : activeTool === "eraser"
+        ? "cursor-none"
+        : activeTool === "pen" || activeTool === "highlighter"
+          ? "cursor-crosshair"
+          : canvasLocked && activeTool === "select"
+            ? "cursor-default"
+            : "cursor-text";
 
   const ringColor =
     cursorRing.kind === "palm"
-      ? "border-amber-400 bg-amber-400/20 shadow-[0_0_24px_rgba(251,191,36,0.45)]"
+      ? "border-amber-400 bg-amber-400/20 shadow-[0_0_24px_rgba(251,191,36,0.5)]"
       : cursorRing.kind === "hand"
         ? "border-cyan-400 bg-cyan-400/20 shadow-[0_0_22px_rgba(34,211,238,0.45)]"
         : "border-rose-400 bg-rose-400/15 shadow-[0_0_18px_rgba(244,63,94,0.35)]";
@@ -723,6 +851,7 @@ export function CanvasDrawingLayer({
     <div
       ref={containerRef}
       data-testid="canvas-drawing-layer"
+      data-page-id={pageId}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUpOrCancel}
@@ -735,7 +864,7 @@ export function CanvasDrawingLayer({
         touchAction: interactive ? "none" : "auto",
       }}
     >
-      {/* Layer 1: Highlighters (behind ink, multiply blend keeps text & rulings crisp) */}
+      {/* Layer 1: Committed Highlighters */}
       <canvas
         ref={highlightCanvasRef}
         aria-hidden="true"
@@ -751,14 +880,14 @@ export function CanvasDrawingLayer({
         className="absolute inset-0 w-full h-full pointer-events-none"
       />
 
-      {/* Layer 3: High-FPS Active Stroke Canvas */}
+      {/* Layer 3: Dedicated Top Active Stroke Canvas (rAF + coalesced + predicted) */}
       <canvas
         ref={liveCanvasRef}
         aria-hidden="true"
         className="absolute inset-0 w-full h-full pointer-events-none"
       />
 
-      {/* Layer 4: Visual Eraser / Palm / Hand-Erase Feedback Ring */}
+      {/* Layer 4: Visual Eraser / Palm Feedback Ring */}
       {cursorRing.visible && (
         <div
           aria-hidden="true"

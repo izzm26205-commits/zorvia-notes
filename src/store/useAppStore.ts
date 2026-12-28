@@ -7,8 +7,10 @@ import {
   getActiveUserProfile,
   GOOGLE_DRIVE_FILE_SCOPE,
   upsertActiveUserProfile,
+  type PlanType,
   type UserProfileRecord,
 } from "@/lib/db/zorviaDb";
+import type { BrushPressureCurve } from "@/lib/brushes/penCatalog";
 
 export type AppTheme = "dark" | "light";
 export type AppLocale = "en" | "ar";
@@ -28,11 +30,17 @@ export type SortOrder = "latest" | "oldest" | "title";
 export type LibraryViewMode = "grid" | "list";
 export type EditorTool = "select" | "pen" | "highlighter" | "eraser" | "text";
 export type EraserMode = "stroke" | "precision";
+export type ToolbarDockPosition = "top" | "left";
 
 export interface BrushOverrideSettings {
   widthMm: number;
   opacity: number;
   stabilization: number;
+  pressureCurve?: BrushPressureCurve;
+  pressureSensitivity?: number;
+  nibAngleDeg?: number;
+  grainStrength?: number;
+  glowBlur?: number;
 }
 
 interface BeforeInstallPromptEvent extends Event {
@@ -59,6 +67,10 @@ interface AppState {
   eraserMode: EraserMode;
   eraserSizeMm: number;
   handEraseMode: boolean;
+  canvasLocked: boolean;
+  floatingPenEnabled: boolean;
+  floatingPenPos: { x: number; y: number } | null;
+  toolbarDockPosition: ToolbarDockPosition;
   recentColors: string[];
 
   // Ephemeral UI & Lifecycle State
@@ -93,17 +105,30 @@ interface AppState {
   setIsPwaInstalled: (installed: boolean) => void;
   showToast: (message: string | null) => void;
   refreshUserProfile: () => Promise<void>;
+  simulatePlan: (plan: PlanType) => Promise<void>;
 
   // Canvas Actions
   setActiveEditorTool: (tool: EditorTool) => void;
   setActivePenId: (brushId: string) => void;
   setActiveHighlighterId: (brushId: string) => void;
   setActiveColor: (hex: string, target?: "pen" | "highlighter") => void;
-  setBrushOverride: (brushId: string, patch: Partial<BrushOverrideSettings>, defaults: BrushOverrideSettings) => void;
+  setBrushOverride: (
+    brushId: string,
+    patch: Partial<BrushOverrideSettings>,
+    defaults: BrushOverrideSettings
+  ) => void;
+  resetBrushOverride: (brushId: string) => void;
   setEraserMode: (mode: EraserMode) => void;
   setEraserSizeMm: (sizeMm: number) => void;
   toggleHandEraseMode: () => void;
   setHandEraseMode: (enabled: boolean) => void;
+  toggleCanvasLocked: () => void;
+  setCanvasLocked: (locked: boolean) => void;
+  toggleFloatingPen: () => void;
+  setFloatingPenEnabled: (enabled: boolean) => void;
+  setFloatingPenPos: (pos: { x: number; y: number } | null) => void;
+  setToolbarDockPosition: (pos: ToolbarDockPosition) => void;
+  toggleToolbarDockPosition: () => void;
 
   // Lifecycle & Auth Actions
   initializeSession: () => Promise<void>;
@@ -143,6 +168,33 @@ function syncDomLocale(locale: AppLocale) {
   root.setAttribute("dir", locale === "ar" ? "rtl" : "ltr");
 }
 
+function getPlanEntitlements(plan: PlanType) {
+  switch (plan) {
+    case "VIP_UNLIMITED":
+      return {
+        plan_type: "VIP_UNLIMITED" as PlanType,
+        storage_limit_gb: 1000,
+        ai_daily_credits: 999,
+        ai_credits_max: 999,
+      };
+    case "VIP":
+      return {
+        plan_type: "VIP" as PlanType,
+        storage_limit_gb: 100,
+        ai_daily_credits: 50,
+        ai_credits_max: 50,
+      };
+    case "FREE":
+    default:
+      return {
+        plan_type: "FREE" as PlanType,
+        storage_limit_gb: 10,
+        ai_daily_credits: 2,
+        ai_credits_max: 2,
+      };
+  }
+}
+
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
@@ -162,7 +214,18 @@ export const useAppStore = create<AppState>()(
       eraserMode: "precision",
       eraserSizeMm: 12,
       handEraseMode: false,
-      recentColors: ["#0F172A", "#7C3AED", "#2563EB", "#DC2626", "#16A34A", "#FACC15"],
+      canvasLocked: false,
+      floatingPenEnabled: false,
+      floatingPenPos: null,
+      toolbarDockPosition: "top",
+      recentColors: [
+        "#0F172A",
+        "#7C3AED",
+        "#2563EB",
+        "#DC2626",
+        "#16A34A",
+        "#FACC15",
+      ],
 
       hydrated: false,
       appStage: "splash",
@@ -243,6 +306,18 @@ export const useAppStore = create<AppState>()(
         const profile = await getActiveUserProfile();
         if (profile) set({ userProfile: profile });
       },
+      simulatePlan: async (plan) => {
+        const entitlements = getPlanEntitlements(plan);
+        const existing =
+          (await getActiveUserProfile()) ??
+          get().userProfile ??
+          buildDefaultUserProfile();
+        const updated = await upsertActiveUserProfile({
+          ...existing,
+          ...entitlements,
+        });
+        set({ userProfile: updated });
+      },
 
       setActiveEditorTool: (activeEditorTool) => set({ activeEditorTool }),
       setActivePenId: (activePenId) =>
@@ -252,7 +327,9 @@ export const useAppStore = create<AppState>()(
       setActiveColor: (hex, target) =>
         set((state) => {
           const upper = hex.toUpperCase();
-          const tool = target ?? (state.activeEditorTool === "highlighter" ? "highlighter" : "pen");
+          const tool =
+            target ??
+            (state.activeEditorTool === "highlighter" ? "highlighter" : "pen");
           const nextRecent = [
             upper,
             ...state.recentColors.filter((c) => c.toUpperCase() !== upper),
@@ -268,12 +345,17 @@ export const useAppStore = create<AppState>()(
             brushOverrides: {
               ...state.brushOverrides,
               [brushId]: {
-                widthMm: patch.widthMm ?? current.widthMm,
-                opacity: patch.opacity ?? current.opacity,
-                stabilization: patch.stabilization ?? current.stabilization,
+                ...current,
+                ...patch,
               },
             },
           };
+        }),
+      resetBrushOverride: (brushId) =>
+        set((state) => {
+          const next = { ...state.brushOverrides };
+          delete next[brushId];
+          return { brushOverrides: next };
         }),
       setEraserMode: (eraserMode) => set({ eraserMode }),
       setEraserSizeMm: (eraserSizeMm) =>
@@ -281,6 +363,21 @@ export const useAppStore = create<AppState>()(
       toggleHandEraseMode: () =>
         set((state) => ({ handEraseMode: !state.handEraseMode })),
       setHandEraseMode: (handEraseMode) => set({ handEraseMode }),
+      toggleCanvasLocked: () =>
+        set((state) => ({ canvasLocked: !state.canvasLocked })),
+      setCanvasLocked: (canvasLocked) => set({ canvasLocked }),
+      toggleFloatingPen: () =>
+        set((state) => ({ floatingPenEnabled: !state.floatingPenEnabled })),
+      setFloatingPenEnabled: (floatingPenEnabled) =>
+        set({ floatingPenEnabled }),
+      setFloatingPenPos: (floatingPenPos) => set({ floatingPenPos }),
+      setToolbarDockPosition: (toolbarDockPosition) =>
+        set({ toolbarDockPosition }),
+      toggleToolbarDockPosition: () =>
+        set((state) => ({
+          toolbarDockPosition:
+            state.toolbarDockPosition === "top" ? "left" : "top",
+        })),
 
       initializeSession: async () => {
         const profile = await getActiveUserProfile();
@@ -455,6 +552,10 @@ export const useAppStore = create<AppState>()(
         eraserMode: state.eraserMode,
         eraserSizeMm: state.eraserSizeMm,
         handEraseMode: state.handEraseMode,
+        canvasLocked: state.canvasLocked,
+        floatingPenEnabled: state.floatingPenEnabled,
+        floatingPenPos: state.floatingPenPos,
+        toolbarDockPosition: state.toolbarDockPosition,
         recentColors: state.recentColors,
       }),
     }
