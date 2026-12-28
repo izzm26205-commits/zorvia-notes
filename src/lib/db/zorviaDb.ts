@@ -25,6 +25,8 @@ export interface NotebookRecord {
   coverDesignId?: string;
   templateId: string;
   paperColor?: string;
+  paperSpacingMm?: number;
+  paperLineOpacity?: number;
   orientation?: PageOrientation;
   isFavorite: boolean;
   isTrashed: boolean;
@@ -42,6 +44,8 @@ export interface PageRecord {
   pageNumber: number;
   templateId: string;
   backgroundColor: string;
+  paperSpacingMm?: number;
+  paperLineOpacity?: number;
   orientation?: PageOrientation;
   width: number;
   height: number;

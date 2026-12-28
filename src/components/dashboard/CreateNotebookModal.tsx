@@ -4,9 +4,12 @@ import React, { useState } from "react";
 import {
   BookOpen,
   Check,
+  Crown,
   FileText,
+  Lock,
   RectangleHorizontal,
   RectangleVertical,
+  Search,
   Tag,
   X,
 } from "lucide-react";
@@ -24,7 +27,15 @@ import type {
   NotebookRecord,
   PageOrientation,
 } from "@/lib/db/zorviaDb";
-import { PAPER_COLORS, PAPER_TEMPLATES } from "@/lib/templates/paperTemplates";
+import {
+  canAccessPaperTemplate,
+  PAPER_CATEGORIES,
+  PAPER_COLORS,
+  PAPER_STATS,
+  searchPaperTemplates,
+  type PaperTemplateCategory,
+} from "@/lib/templates/paperCatalog";
+import { useAppStore } from "@/store/useAppStore";
 
 interface CreateNotebookModalProps {
   open: boolean;
@@ -57,6 +68,9 @@ function CreateNotebookModalInner({
   onSubmit,
 }: CreateNotebookModalProps) {
   const { t, locale } = useTranslation();
+  const userProfile = useAppStore((s) => s.userProfile);
+  const showToast = useAppStore((s) => s.showToast);
+  const userPlan = userProfile?.plan_type ?? "FREE";
   const [title, setTitle] = useState(editingNotebook?.title ?? "");
   const [subjectTag, setSubjectTag] = useState(editingNotebook?.subjectTag ?? "");
   const [folderId, setFolderId] = useState<string | null>(
@@ -71,11 +85,15 @@ function CreateNotebookModalInner({
   const [templateId, setTemplateId] = useState(
     editingNotebook?.templateId ?? "lined"
   );
+  const [templateCategory, setTemplateCategory] = useState<
+    "all" | PaperTemplateCategory
+  >("all");
+  const [templateQuery, setTemplateQuery] = useState("");
   const [paperColor, setPaperColor] = useState(
     editingNotebook?.paperColor ?? "#FFFFFF"
   );
   const [orientation, setOrientation] = useState<PageOrientation>(
-    editingNotebook?.orientation ?? "portrait"
+    editingNotebook?.orientation ?? "landscape"
   );
   const [saving, setSaving] = useState(false);
 
@@ -83,6 +101,8 @@ function CreateNotebookModalInner({
     coverCategory === "all"
       ? NOTEBOOK_COVERS
       : NOTEBOOK_COVERS.filter((c) => c.category === coverCategory);
+
+  const filteredTemplates = searchPaperTemplates(templateQuery, templateCategory);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -410,27 +430,95 @@ function CreateNotebookModalInner({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 max-h-48 overflow-y-auto pe-1">
-                  {PAPER_TEMPLATES.map((tpl) => {
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[180px]">
+                    <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={templateQuery}
+                      onChange={(e) => setTemplateQuery(e.target.value)}
+                      placeholder={t.editor.paper.searchPlaceholder}
+                      className="zorvia-input w-full h-8 rounded-lg ps-8 pe-3 text-[11px]"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setTemplateCategory("all")}
+                      className={`px-2 h-6 rounded-full text-[9px] font-bold cursor-pointer ${
+                        templateCategory === "all"
+                          ? "bg-violet-600 text-white"
+                          : "bg-[var(--bg-input)] text-[var(--text-muted)]"
+                      }`}
+                    >
+                      {t.editor.templateCategories.all} ({PAPER_STATS.total})
+                    </button>
+                    {PAPER_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setTemplateCategory(cat.id)}
+                        className={`px-2 h-6 rounded-full text-[9px] font-semibold cursor-pointer ${
+                          templateCategory === cat.id
+                            ? "bg-violet-600 text-white"
+                            : "bg-[var(--bg-input)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {locale === "ar" ? cat.nameAr : cat.nameEn}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 max-h-56 overflow-y-auto pe-1">
+                  {filteredTemplates.map((tpl) => {
                     const selected = templateId === tpl.id;
+                    const unlocked = canAccessPaperTemplate(tpl, userPlan);
                     return (
                       <button
                         key={tpl.id}
                         type="button"
-                        onClick={() => setTemplateId(tpl.id)}
-                        className={`flex flex-col gap-1.5 p-1.5 rounded-xl border text-start transition-all cursor-pointer ${
+                        onClick={() => {
+                          if (!unlocked) {
+                            showToast(
+                              `${locale === "ar" ? tpl.nameAr : tpl.nameEn} — ${t.editor.paper.vipLockedToast}`
+                            );
+                            return;
+                          }
+                          setTemplateId(tpl.id);
+                          if (tpl.defaultBg) setPaperColor(tpl.defaultBg);
+                        }}
+                        className={`relative flex flex-col gap-1.5 p-1.5 rounded-xl border text-start transition-all cursor-pointer ${
                           selected
                             ? "border-violet-500 bg-violet-500/15 ring-1 ring-violet-500/40"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-violet-400/40"
+                            : !unlocked
+                              ? "border-[var(--border-subtle)] bg-[var(--bg-input)]/75 hover:border-amber-400/50"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-violet-400/40"
                         }`}
                       >
-                        <div className="w-full aspect-[4/3] rounded-lg overflow-hidden border border-[var(--border-subtle)]">
+                        <div className="relative w-full aspect-[4/3] rounded-lg overflow-hidden border border-[var(--border-subtle)]">
                           <PaperTemplateSurface
                             templateId={tpl.id}
-                            backgroundColor={paperColor}
+                            backgroundColor={tpl.defaultBg ?? paperColor}
                             mini
                             className="w-full h-full"
                           />
+                          {tpl.isVip && (
+                            <span
+                              className={`absolute top-1 end-1 px-1 py-0.5 rounded-full text-[8px] font-extrabold flex items-center gap-0.5 ${
+                                unlocked
+                                  ? "bg-amber-400 text-slate-950"
+                                  : "bg-slate-900/80 text-amber-300"
+                              }`}
+                            >
+                              {unlocked ? (
+                                <Crown className="w-2 h-2" />
+                              ) : (
+                                <Lock className="w-2 h-2" />
+                              )}
+                              VIP
+                            </span>
+                          )}
                         </div>
                         <span className="text-[10px] font-semibold text-[var(--text-primary)] truncate px-0.5">
                           {locale === "ar" ? tpl.nameAr : tpl.nameEn}

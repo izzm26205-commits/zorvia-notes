@@ -29,6 +29,7 @@ import {
   PanelTop,
   Plus,
   Redo2,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Type,
@@ -43,6 +44,7 @@ import { EraserPopover } from "@/components/editor/EraserPopover";
 import { FloatingPenWidget } from "@/components/editor/FloatingPenWidget";
 import { PageStrokeThumbnail } from "@/components/editor/PageStrokeThumbnail";
 import { PageTemplateModal } from "@/components/editor/PageTemplateModal";
+import { PaperSettingsPopover } from "@/components/editor/PaperSettingsPopover";
 import { PenPickerPopover } from "@/components/editor/PenPickerPopover";
 import { RealisticPenIcon } from "@/components/editor/RealisticPenIcon";
 import { PaperTemplateSurface } from "@/components/shared/PaperTemplateSurface";
@@ -63,6 +65,7 @@ import {
 } from "@/lib/db/canvasService";
 import { getCoverById } from "@/lib/covers/notebookCovers";
 import {
+  applyPaperSettingsToAllPages,
   createPage,
   deletePage,
   duplicatePage,
@@ -144,6 +147,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     open: boolean;
     mode: "add" | "edit";
   }>({ open: false, mode: "add" });
+  const [paperSettingsOpen, setPaperSettingsOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [bookmarkEditorOpen, setBookmarkEditorOpen] = useState(false);
@@ -373,7 +377,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         notebookId: notebook.id,
         templateId: lastPage.templateId,
         backgroundColor: lastPage.backgroundColor,
-        orientation: lastPage.orientation ?? notebook.orientation ?? "portrait",
+        paperSpacingMm: lastPage.paperSpacingMm,
+        paperLineOpacity: lastPage.paperLineOpacity,
+        orientation: lastPage.orientation ?? notebook.orientation ?? "landscape",
       });
       showToast(t.editor.canvas.autoPageAdded);
     } finally {
@@ -579,6 +585,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       if (e.key === "Escape") {
         setOpenPopover("none");
         setAddMenuOpen(false);
+        setPaperSettingsOpen(false);
         return;
       }
       if (isTypingTarget(e.target)) return;
@@ -619,25 +626,27 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     };
   }, [handleRedo, handleUndo, setActiveTool]);
 
-  // Ctrl/Cmd + Mouse Wheel zoom (respects canvasLocked)
+  // Ctrl/Cmd + Mouse Wheel zoom (Zoom Lock blocks zoom scale ONLY — normal scrolling stays 100% free!)
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !canvasLocked) {
+      if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.08 : 0.92;
-        setZoom((z) => Math.max(50, Math.min(300, Math.round(z * factor))));
+        if (!canvasLocked) {
+          const factor = e.deltaY < 0 ? 1.08 : 0.92;
+          setZoom((z) => Math.max(50, Math.min(300, Math.round(z * factor))));
+        }
       }
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
   }, [canvasLocked]);
 
+  // Zoom Lock freezes zoom percentage ONLY — panning (Up/Down/Left/Right) stays 100% unlocked!
   const handlePinchTransform = useCallback(
     (delta: { scaleFactor?: number; dx?: number; dy?: number }) => {
-      if (canvasLocked) return;
-      if (delta.scaleFactor) {
+      if (delta.scaleFactor && !canvasLocked) {
         setZoom((z) =>
           Math.max(50, Math.min(300, Math.round(z * delta.scaleFactor!)))
         );
@@ -678,7 +687,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       notebookId: notebook.id,
       templateId: activePage?.templateId,
       backgroundColor: activePage?.backgroundColor,
-      orientation: activePage?.orientation,
+      paperSpacingMm: activePage?.paperSpacingMm,
+      paperLineOpacity: activePage?.paperLineOpacity,
+      orientation: activePage?.orientation ?? notebook.orientation ?? "landscape",
       insertAfterPageNumber: activePage?.pageNumber,
     });
     setTimeout(() => handleJumpToPage(created.id), 60);
@@ -891,7 +902,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     const tplName = locale === "ar" ? tpl.nameAr : tpl.nameEn;
     const thumbStrokes =
       optimisticStrokes[page.id] ?? strokesByPage[page.id] ?? [];
-    const thumbDims = getPageDimensions(page.orientation ?? "portrait");
+    const thumbDims = getPageDimensions(page.orientation ?? "landscape");
 
     return (
       <div
@@ -934,12 +945,14 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           <div className="relative rounded-xl overflow-hidden border border-[var(--border-subtle)] shadow-sm">
             <div
               className={`w-full ${
-                page.orientation === "landscape" ? "aspect-[4/3]" : "aspect-[3/4]"
+                page.orientation === "portrait" ? "aspect-[3/4]" : "aspect-[4/3]"
               }`}
             >
               <PaperTemplateSurface
                 templateId={page.templateId}
                 backgroundColor={page.backgroundColor}
+                spacingMm={page.paperSpacingMm}
+                lineOpacity={page.paperLineOpacity}
                 mini
                 className="w-full h-full"
               >
@@ -1586,11 +1599,30 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
           <button
             type="button"
-            onClick={() => setTemplateModal({ open: true, mode: "edit" })}
-            title={t.editor.changeTemplate}
-            className="hidden md:flex h-9 w-9 rounded-full zorvia-glass items-center justify-center text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
+            data-testid="paper-settings-toggle"
+            onClick={() => setPaperSettingsOpen((v) => !v)}
+            title={t.editor.paper.settingsTitle}
+            aria-label={t.editor.paper.settingsTitle}
+            className={`h-9 w-9 rounded-full border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+              paperSettingsOpen
+                ? "bg-sky-500/20 border-sky-400/60 text-sky-500"
+                : "zorvia-glass text-[var(--text-primary)] hover:border-sky-400/50"
+            }`}
           >
-            <LayoutTemplate className="w-3.5 h-3.5 text-sky-500" />
+            <SlidersHorizontal className="w-3.5 h-3.5 text-sky-500" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="paper-template-toggle"
+            onClick={() => {
+              setPaperSettingsOpen(false);
+              setTemplateModal({ open: true, mode: "edit" });
+            }}
+            title={t.editor.changeTemplate}
+            className="hidden sm:flex h-9 w-9 rounded-full zorvia-glass items-center justify-center text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5 text-violet-500" />
           </button>
 
           <button
@@ -1767,7 +1799,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             {pages.map((pg, idx) => {
               const pgDark = isDarkPaperColor(pg.backgroundColor);
               const pgLandscape =
-                (pg.orientation ?? notebook.orientation) === "landscape";
+                (pg.orientation ?? notebook.orientation ?? "landscape") !==
+                "portrait";
               const pgDims = getPageDimensions(
                 pgLandscape ? "landscape" : "portrait"
               );
@@ -1778,6 +1811,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               const ratio = pgDims.height / pgDims.width;
               const sheetWidth = fitPaperWidth;
               const sheetHeight = Math.round(sheetWidth * ratio);
+              const showTextLayer =
+                activeTool === "text" || pgNoteDraft.length > 0;
 
               return (
                 <React.Fragment key={pg.id}>
@@ -1803,6 +1838,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                       else pageRefsMap.current.delete(pg.id);
                     }}
                     data-testid={`paper-sheet-${pg.pageNumber}`}
+                    data-orientation={pgLandscape ? "landscape" : "portrait"}
                     className={`relative rounded-2xl shadow-[0_24px_64px_-20px_rgba(0,0,0,0.62)] border overflow-hidden transition-[border-color] ${
                       pg.id === activePage?.id
                         ? "border-violet-400/55"
@@ -1816,6 +1852,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                     <PaperTemplateSurface
                       templateId={pg.templateId}
                       backgroundColor={pg.backgroundColor}
+                      spacingMm={pg.paperSpacingMm}
+                      lineOpacity={pg.paperLineOpacity}
                       className="w-full h-full flex flex-col"
                     >
                       {/* Bookmark ribbon */}
@@ -1842,43 +1880,33 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                         </button>
                       )}
 
-                      {/* Searchable Text Notes Layer */}
-                      <div
-                        className={`relative flex-1 flex flex-col p-5 sm:p-8 ${
-                          activeTool === "text" && !spacePressed
-                            ? "z-20 pointer-events-auto"
-                            : "pointer-events-none"
-                        }`}
-                      >
+                      {/* Clean Blank Page: Only mount text layer when Text tool is active OR user typed text */}
+                      {showTextLayer && (
                         <div
-                          className={`mb-2 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider ${
-                            pgDark ? "text-violet-300/65" : "text-slate-500/75"
+                          className={`relative flex-1 flex flex-col p-5 sm:p-8 ${
+                            activeTool === "text" && !spacePressed
+                              ? "z-20 pointer-events-auto"
+                              : "pointer-events-none"
                           }`}
                         >
-                          <span>{t.editor.notesLayerLabel}</span>
-                          <span>
-                            {t.editor.pageLabel} {pg.pageNumber} ·{" "}
-                            {locale === "ar" ? pgTpl.nameAr : pgTpl.nameEn}
-                          </span>
+                          <textarea
+                            value={pgNoteDraft}
+                            onFocus={() => {
+                              if (activePageId !== pg.id) setActivePageId(pg.id);
+                            }}
+                            onChange={(e) =>
+                              handleNoteChange(pg.id, e.target.value)
+                            }
+                            placeholder=""
+                            readOnly={activeTool !== "text"}
+                            className={`flex-1 w-full bg-transparent border-none outline-none resize-none text-sm sm:text-base leading-relaxed font-medium ${
+                              pgDark ? "text-slate-100" : "text-slate-800"
+                            }`}
+                          />
                         </div>
+                      )}
 
-                        <textarea
-                          value={pgNoteDraft}
-                          onFocus={() => setActivePageId(pg.id)}
-                          onChange={(e) =>
-                            handleNoteChange(pg.id, e.target.value)
-                          }
-                          placeholder={t.editor.notesLayerPlaceholder}
-                          readOnly={activeTool !== "text"}
-                          className={`flex-1 w-full bg-transparent border-none outline-none resize-none text-sm sm:text-base leading-relaxed font-medium ${
-                            pgDark
-                              ? "text-slate-100 placeholder:text-slate-400/50"
-                              : "text-slate-800 placeholder:text-slate-400/70"
-                          }`}
-                        />
-                      </div>
-
-                      {/* Zero-Lag Vector Stroke & Simultaneous Palm Eraser Canvas */}
+                      {/* Zero-Lag Vector Stroke & Instant Hand/Palm Eraser Canvas */}
                       <CanvasDrawingLayer
                         pageId={pg.id}
                         notebookId={notebook.id}
@@ -1904,7 +1932,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                         spacePressed={spacePressed}
                         palmLabel={t.editor.canvas.palmEraseActive}
                         handLabel={t.editor.canvas.handEraseActive}
-                        onFocusPage={setActivePageId}
+                        onFocusPage={(id) => {
+                          if (activePageId !== id) setActivePageId(id);
+                        }}
                         onStrokeComplete={handleStrokeComplete}
                         onStrokesMutated={handleStrokesMutated}
                         onDrawingStateChange={(drawing) =>
@@ -1977,9 +2007,17 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           data-testid="fit-screen-button"
           title={t.editor.canvas.fitScreen}
           onClick={handleFitScreen}
-          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-violet-500 px-1.5 text-center cursor-pointer"
+          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-1.5 text-center cursor-pointer ${
+            canvasLocked
+              ? "text-rose-500"
+              : "text-[var(--text-muted)] hover:text-violet-500"
+          }`}
         >
-          <Maximize2 className="w-3 h-3" />
+          {canvasLocked ? (
+            <Lock className="w-3 h-3" />
+          ) : (
+            <Maximize2 className="w-3 h-3" />
+          )}
           <span>{zoom}%</span>
         </button>
         <button
@@ -2088,7 +2126,43 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         </div>
       )}
 
-      {/* Add / Edit Page Template Modal */}
+      {/* Paper Settings Popover (Color Tint, Spacing 6/8/10mm/Custom, Opacity, Orientation, Current/All Pages) */}
+      <PaperSettingsPopover
+        open={paperSettingsOpen}
+        pageCount={pages.length}
+        templateId={activePage?.templateId ?? notebook.templateId}
+        backgroundColor={
+          activePage?.backgroundColor ?? notebook.paperColor ?? "#FFFFFF"
+        }
+        spacingMm={
+          activePage?.paperSpacingMm ??
+          notebook.paperSpacingMm ??
+          getTemplateById(activePage?.templateId ?? notebook.templateId)
+            .defaultSpacingMm ??
+          8
+        }
+        lineOpacity={
+          activePage?.paperLineOpacity ?? notebook.paperLineOpacity ?? 1
+        }
+        orientation={
+          activePage?.orientation ?? notebook.orientation ?? "landscape"
+        }
+        onOpenTemplateGallery={() =>
+          setTemplateModal({ open: true, mode: "edit" })
+        }
+        onClose={() => setPaperSettingsOpen(false)}
+        onApply={async (patch, scope) => {
+          if (scope === "all") {
+            await applyPaperSettingsToAllPages(notebook.id, patch);
+            showToast(t.editor.paper.appliedAllToast);
+          } else if (activePage) {
+            await updatePage(activePage.id, patch);
+            showToast(t.editor.paper.appliedCurrentToast);
+          }
+        }}
+      />
+
+      {/* Add / Edit Page Template Modal (105 Procedural Templates: 42 Free + 63 VIP) */}
       <PageTemplateModal
         open={templateModal.open}
         mode={templateModal.mode}
@@ -2097,20 +2171,42 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           activePage?.backgroundColor ?? notebook.paperColor ?? "#FFFFFF"
         }
         initialOrientation={
-          activePage?.orientation ?? notebook.orientation ?? "portrait"
+          activePage?.orientation ?? notebook.orientation ?? "landscape"
         }
+        initialSpacingMm={
+          activePage?.paperSpacingMm ?? notebook.paperSpacingMm ?? 8
+        }
+        initialLineOpacity={
+          activePage?.paperLineOpacity ?? notebook.paperLineOpacity ?? 1
+        }
+        userPlan={userPlan}
+        pageCount={pages.length}
+        onQuickSimulatePlan={async (plan) => {
+          await simulatePlan(plan);
+          showToast(`${t.dashboard.settings.simulatorUpdated} ${plan}`);
+        }}
+        onLockedTemplateClick={(tpl) => {
+          showToast(
+            `${locale === "ar" ? tpl.nameAr : tpl.nameEn} — ${t.editor.paper.vipLockedToast}`
+          );
+        }}
         onClose={() => setTemplateModal((s) => ({ ...s, open: false }))}
-        onSubmit={async (payload) => {
+        onSubmit={async (payload, scope) => {
           if (templateModal.mode === "add") {
             const created = await createPage({
               notebookId: notebook.id,
               templateId: payload.templateId,
               backgroundColor: payload.backgroundColor,
+              paperSpacingMm: payload.paperSpacingMm,
+              paperLineOpacity: payload.paperLineOpacity,
               orientation: payload.orientation,
               insertAfterPageNumber: activePage?.pageNumber,
             });
             setTimeout(() => handleJumpToPage(created.id), 60);
             showToast(t.editor.pageAdded);
+          } else if (scope === "all") {
+            await applyPaperSettingsToAllPages(notebook.id, payload);
+            showToast(t.editor.paper.appliedAllToast);
           } else if (activePage) {
             await updatePage(activePage.id, payload);
             showToast(t.editor.templateApplied);

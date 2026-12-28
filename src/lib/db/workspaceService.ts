@@ -175,13 +175,15 @@ export async function createNotebook(input: {
   coverDesignId: string;
   templateId: string;
   paperColor?: string;
+  paperSpacingMm?: number;
+  paperLineOpacity?: number;
   orientation?: PageOrientation;
   initialTextContent?: string;
 }): Promise<{ notebook: NotebookRecord; firstPage: PageRecord }> {
   const db = getZorviaDb();
   const now = Date.now();
   const cover = getCoverById(input.coverDesignId);
-  const orientation = input.orientation ?? "portrait";
+  const orientation = input.orientation ?? "landscape";
   const paperColor = input.paperColor ?? "#FFFFFF";
   const { width, height } = getPageDimensions(orientation);
 
@@ -198,6 +200,8 @@ export async function createNotebook(input: {
     coverDesignId: cover.id,
     templateId: input.templateId,
     paperColor,
+    paperSpacingMm: input.paperSpacingMm,
+    paperLineOpacity: input.paperLineOpacity,
     orientation,
     isFavorite: false,
     isTrashed: false,
@@ -214,6 +218,8 @@ export async function createNotebook(input: {
     pageNumber: 1,
     templateId: input.templateId,
     backgroundColor: paperColor,
+    paperSpacingMm: input.paperSpacingMm,
+    paperLineOpacity: input.paperLineOpacity,
     orientation,
     width,
     height,
@@ -258,7 +264,7 @@ export async function createQuickNote(options: {
     coverDesignId: "cosmic-violet",
     templateId: "lined",
     paperColor: "#FAF6EE",
-    orientation: "portrait",
+    orientation: "landscape",
     initialTextContent: "",
   });
 
@@ -276,6 +282,8 @@ export async function updateNotebook(
       | "coverDesignId"
       | "templateId"
       | "paperColor"
+      | "paperSpacingMm"
+      | "paperLineOpacity"
       | "orientation"
       | "isFavorite"
     >
@@ -387,7 +395,7 @@ export async function duplicateNotebook(
       await db.pages.bulkPut(clonedPages);
     } else {
       const { width, height } = getPageDimensions(
-        clonedNotebook.orientation ?? "portrait"
+        clonedNotebook.orientation ?? "landscape"
       );
       await db.pages.put({
         id: genId("pg"),
@@ -395,7 +403,9 @@ export async function duplicateNotebook(
         pageNumber: 1,
         templateId: clonedNotebook.templateId,
         backgroundColor: clonedNotebook.paperColor ?? "#FFFFFF",
-        orientation: clonedNotebook.orientation ?? "portrait",
+        paperSpacingMm: clonedNotebook.paperSpacingMm,
+        paperLineOpacity: clonedNotebook.paperLineOpacity,
+        orientation: clonedNotebook.orientation ?? "landscape",
         width,
         height,
         isBookmarked: false,
@@ -514,6 +524,8 @@ export async function createPage(input: {
   notebookId: string;
   templateId?: string;
   backgroundColor?: string;
+  paperSpacingMm?: number;
+  paperLineOpacity?: number;
   orientation?: PageOrientation;
   insertAfterPageNumber?: number;
 }): Promise<PageRecord> {
@@ -531,7 +543,7 @@ export async function createPage(input: {
       .equals(input.notebookId)
       .sortBy("pageNumber");
 
-    const orientation = input.orientation ?? nb.orientation ?? "portrait";
+    const orientation = input.orientation ?? nb.orientation ?? "landscape";
     const { width, height } = getPageDimensions(orientation);
     const insertIndex =
       input.insertAfterPageNumber !== undefined
@@ -547,6 +559,8 @@ export async function createPage(input: {
       pageNumber: insertIndex + 1,
       templateId: input.templateId ?? nb.templateId,
       backgroundColor: input.backgroundColor ?? nb.paperColor ?? "#FFFFFF",
+      paperSpacingMm: input.paperSpacingMm ?? nb.paperSpacingMm,
+      paperLineOpacity: input.paperLineOpacity ?? nb.paperLineOpacity,
       orientation,
       width,
       height,
@@ -586,6 +600,8 @@ export async function updatePage(
       PageRecord,
       | "templateId"
       | "backgroundColor"
+      | "paperSpacingMm"
+      | "paperLineOpacity"
       | "orientation"
       | "isBookmarked"
       | "bookmarkLabel"
@@ -608,6 +624,56 @@ export async function updatePage(
   }
   await db.pages.update(pageId, updates);
   await db.notebooks.update(page.notebookId, { updatedAt: now });
+  await syncStorageUsedBytes();
+}
+
+export async function applyPaperSettingsToAllPages(
+  notebookId: string,
+  patch: Partial<
+    Pick<
+      PageRecord,
+      | "templateId"
+      | "backgroundColor"
+      | "paperSpacingMm"
+      | "paperLineOpacity"
+      | "orientation"
+    >
+  >
+): Promise<void> {
+  const db = getZorviaDb();
+  const now = Date.now();
+  await db.transaction("rw", db.notebooks, db.pages, async () => {
+    const pages = await db.pages
+      .where("notebookId")
+      .equals(notebookId)
+      .toArray();
+    const dims = patch.orientation
+      ? getPageDimensions(patch.orientation)
+      : null;
+
+    await Promise.all(
+      pages.map((pg) =>
+        db.pages.update(pg.id, {
+          ...patch,
+          ...(dims ? { width: dims.width, height: dims.height } : {}),
+          updatedAt: now,
+        })
+      )
+    );
+
+    const nbUpdates: Partial<NotebookRecord> = { updatedAt: now };
+    if (patch.templateId !== undefined) nbUpdates.templateId = patch.templateId;
+    if (patch.backgroundColor !== undefined)
+      nbUpdates.paperColor = patch.backgroundColor;
+    if (patch.paperSpacingMm !== undefined)
+      nbUpdates.paperSpacingMm = patch.paperSpacingMm;
+    if (patch.paperLineOpacity !== undefined)
+      nbUpdates.paperLineOpacity = patch.paperLineOpacity;
+    if (patch.orientation !== undefined)
+      nbUpdates.orientation = patch.orientation;
+
+    await db.notebooks.update(notebookId, nbUpdates);
+  });
   await syncStorageUsedBytes();
 }
 
