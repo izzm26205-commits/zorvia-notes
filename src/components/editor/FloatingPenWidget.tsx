@@ -44,8 +44,8 @@ interface FloatingPenWidgetProps {
   onDisable: () => void;
 }
 
-const BUTTON_SIZE = 58;
-const EDGE_MARGIN = 16;
+const BUTTON_SIZE = 46;
+const EDGE_MARGIN = 12;
 
 const QUICK_PEN_IDS = [
   "gel-smooth",
@@ -168,12 +168,22 @@ export function FloatingPenWidget({
     dragStateRef.current = null;
 
     if (drag.moved) {
-      const finalPos = clampPos(
+      const rawPos = clampPos(
         drag.originX + (e.clientX - drag.startX),
         drag.originY + (e.clientY - drag.startY)
       );
+      const midX = typeof window !== "undefined" ? window.innerWidth * 0.5 : 600;
+      const snapX =
+        rawPos.x + BUTTON_SIZE * 0.5 < midX
+          ? EDGE_MARGIN
+          : Math.max(
+              EDGE_MARGIN,
+              (typeof window !== "undefined" ? window.innerWidth : 1200) -
+                BUTTON_SIZE -
+                EDGE_MARGIN
+            );
       setLivePos(null);
-      onMove(finalPos);
+      onMove({ x: Math.round(snapX), y: rawPos.y });
     } else {
       setExpanded((prev) => {
         if (prev) setActiveSubPanel("none");
@@ -192,7 +202,7 @@ export function FloatingPenWidget({
         <RealisticPenIcon
           kind={activeBrush.iconKind}
           color={activeColor}
-          size={22}
+          size={19}
         />
       ),
       active: activeSubPanel === "pens",
@@ -204,7 +214,7 @@ export function FloatingPenWidget({
       angleDeg: openLeft ? 200 : -20,
       icon: (
         <span
-          className="w-5 h-5 rounded-full border-2 border-white shadow-sm"
+          className="w-4 h-4 rounded-full border-2 border-white shadow-sm"
           style={{ backgroundColor: activeColor }}
         />
       ),
@@ -215,7 +225,7 @@ export function FloatingPenWidget({
       id: "size" as const,
       label: t.editor.canvas.radialSize,
       angleDeg: openLeft ? 250 : -70,
-      icon: <span className="text-[10px] font-mono font-extrabold">{activeWidthMm.toFixed(1)}</span>,
+      icon: <span className="text-[9.5px] font-mono font-extrabold">{activeWidthMm.toFixed(1)}</span>,
       active: activeSubPanel === "size",
       onClick: () => setActiveSubPanel((p) => (p === "size" ? "none" : "size")),
     },
@@ -223,7 +233,7 @@ export function FloatingPenWidget({
       id: "eraser" as const,
       label: t.editor.canvasTools.eraser,
       angleDeg: openLeft ? 110 : 75,
-      icon: <Eraser className="w-4 h-4 text-rose-400" />,
+      icon: <Eraser className="w-[18px] h-[18px] text-rose-400" />,
       active: activeTool === "eraser",
       onClick: () => {
         onSelectEraser();
@@ -234,7 +244,7 @@ export function FloatingPenWidget({
       id: "undo" as const,
       label: t.editor.canvasTools.undo,
       angleDeg: openLeft ? 290 : -115,
-      icon: <Undo2 className={`w-4 h-4 ${canUndo ? "text-[var(--text-primary)]" : "opacity-35"}`} />,
+      icon: <Undo2 className={`w-[18px] h-[18px] ${canUndo ? "text-[var(--text-primary)]" : "opacity-35"}`} />,
       active: false,
       onClick: () => {
         if (canUndo) onUndo();
@@ -242,7 +252,7 @@ export function FloatingPenWidget({
     },
   ];
 
-  const radialRadius = 74;
+  const radialRadius = 60;
 
   return (
     <div
@@ -279,14 +289,14 @@ export function FloatingPenWidget({
                 title={act.label}
                 aria-label={act.label}
                 onClick={act.onClick}
-                className={`absolute w-11 h-11 rounded-full flex items-center justify-center transition-all duration-150 cursor-pointer shadow-xl border ${
+                className={`absolute w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center transition-all duration-150 cursor-pointer shadow-xl border ${
                   act.active
                     ? "zorvia-btn-primary border-white/60 scale-105"
                     : "zorvia-dropdown text-[var(--text-primary)] hover:scale-110 hover:border-violet-400/60"
                 }`}
                 style={{
-                  left: `${BUTTON_SIZE / 2 + ox - 22}px`,
-                  top: `${BUTTON_SIZE / 2 + oy - 22}px`,
+                  left: `${BUTTON_SIZE / 2 + ox - 18}px`,
+                  top: `${BUTTON_SIZE / 2 + oy - 18}px`,
                 }}
               >
                 {act.icon}
@@ -298,10 +308,10 @@ export function FloatingPenWidget({
           {activeSubPanel !== "none" && (
             <div
               data-testid={`floating-subpanel-${activeSubPanel}`}
-              className="absolute zorvia-dropdown rounded-2xl p-3 w-64 shadow-2xl border border-violet-400/40 space-y-2.5"
+              className="absolute zorvia-dropdown rounded-2xl p-2.5 w-60 shadow-2xl border border-violet-400/40 space-y-2"
               style={{
-                [openLeft ? "right" : "left"]: `${BUTTON_SIZE + 54}px`,
-                [openUp ? "bottom" : "top"]: "-24px",
+                [openLeft ? "right" : "left"]: `${BUTTON_SIZE + 46}px`,
+                [openUp ? "bottom" : "top"]: "-20px",
               }}
             >
               <div className="flex items-center justify-between gap-2">
@@ -496,14 +506,14 @@ export function FloatingPenWidget({
           background: "var(--bg-surface)",
           backdropFilter: "blur(20px)",
           WebkitBackdropFilter: "blur(20px)",
-          border: `2.5px solid ${activeColor}`,
-          boxShadow: `0 0 24px -2px ${activeColor}99, 0 12px 30px -10px rgba(0,0,0,0.65), inset 0 0 14px ${activeColor}33`,
+          border: `2px solid ${activeColor}`,
+          boxShadow: `0 0 18px -2px ${activeColor}88, 0 8px 22px -8px rgba(0,0,0,0.6), inset 0 0 10px ${activeColor}28`,
         }}
       >
         {/* Animated Ink Glow Halo */}
         <span
           aria-hidden="true"
-          className="absolute inset-[-5px] rounded-full pointer-events-none opacity-65 animate-pulse"
+          className="absolute inset-[-3px] rounded-full pointer-events-none opacity-60 animate-pulse"
           style={{
             border: `1.5px solid ${activeColor}`,
           }}
@@ -511,13 +521,13 @@ export function FloatingPenWidget({
         <RealisticPenIcon
           kind={activeBrush.iconKind}
           color={activeColor}
-          size={30}
+          size={22}
         />
         <span
           aria-hidden="true"
-          className="absolute bottom-0.5 left-1/2 -translate-x-1/2 opacity-50"
+          className="absolute bottom-0.5 left-1/2 -translate-x-1/2 opacity-45"
         >
-          <GripHorizontal className="w-3 h-3 text-[var(--text-primary)]" />
+          <GripHorizontal className="w-2.5 h-2.5 text-[var(--text-primary)]" />
         </span>
       </button>
     </div>

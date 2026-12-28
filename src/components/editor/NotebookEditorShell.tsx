@@ -10,6 +10,7 @@ import {
   ArrowRight,
   ArrowUp,
   Bookmark,
+  Calculator,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -41,7 +42,13 @@ import {
 import { CanvasDrawingLayer } from "@/components/editor/CanvasDrawingLayer";
 import { ColorPickerPopover } from "@/components/editor/ColorPickerPopover";
 import { EraserPopover } from "@/components/editor/EraserPopover";
+import {
+  FloatingCalculatorWidget,
+  type CalcStampInsertPayload,
+} from "@/components/editor/FloatingCalculatorWidget";
 import { FloatingPenWidget } from "@/components/editor/FloatingPenWidget";
+import { HandErasePopover } from "@/components/editor/HandErasePopover";
+import { PageStampItem } from "@/components/editor/PageStampItem";
 import { PageStrokeThumbnail } from "@/components/editor/PageStrokeThumbnail";
 import { PageTemplateModal } from "@/components/editor/PageTemplateModal";
 import { PaperSettingsPopover } from "@/components/editor/PaperSettingsPopover";
@@ -69,6 +76,7 @@ import {
   createPage,
   deletePage,
   duplicatePage,
+  genId,
   reorderPages,
   togglePageBookmark,
   touchNotebookOpened,
@@ -78,6 +86,7 @@ import {
 import {
   getZorviaDb,
   type PageRecord,
+  type PageStampRecord,
   type StrokeRecord,
 } from "@/lib/db/zorviaDb";
 import {
@@ -124,8 +133,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const setEraserMode = useAppStore((s) => s.setEraserMode);
   const eraserSizeMm = useAppStore((s) => s.eraserSizeMm);
   const setEraserSizeMm = useAppStore((s) => s.setEraserSizeMm);
+  const theme = useAppStore((s) => s.theme);
   const handEraseMode = useAppStore((s) => s.handEraseMode);
   const toggleHandEraseMode = useAppStore((s) => s.toggleHandEraseMode);
+  const handEraseThresholdPx = useAppStore((s) => s.handEraseThresholdPx);
+  const setHandEraseThresholdPx = useAppStore((s) => s.setHandEraseThresholdPx);
+  const paperEdgeToEdge = useAppStore((s) => s.paperEdgeToEdge);
+  const togglePaperEdgeToEdge = useAppStore((s) => s.togglePaperEdgeToEdge);
   const canvasLocked = useAppStore((s) => s.canvasLocked);
   const toggleCanvasLocked = useAppStore((s) => s.toggleCanvasLocked);
   const floatingPenEnabled = useAppStore((s) => s.floatingPenEnabled);
@@ -133,6 +147,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const setFloatingPenEnabled = useAppStore((s) => s.setFloatingPenEnabled);
   const floatingPenPos = useAppStore((s) => s.floatingPenPos);
   const setFloatingPenPos = useAppStore((s) => s.setFloatingPenPos);
+  const floatingCalcEnabled = useAppStore((s) => s.floatingCalcEnabled);
+  const toggleFloatingCalc = useAppStore((s) => s.toggleFloatingCalc);
+  const setFloatingCalcEnabled = useAppStore((s) => s.setFloatingCalcEnabled);
+  const floatingCalcPos = useAppStore((s) => s.floatingCalcPos);
+  const setFloatingCalcPos = useAppStore((s) => s.setFloatingCalcPos);
+  const calcAdUnlockUntil = useAppStore((s) => s.calcAdUnlockUntil);
+  const grantCalcAdUnlock = useAppStore((s) => s.grantCalcAdUnlock);
   const toolbarDockPosition = useAppStore((s) => s.toolbarDockPosition);
   const toggleToolbarDockPosition = useAppStore(
     (s) => s.toggleToolbarDockPosition
@@ -148,6 +169,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     mode: "add" | "edit";
   }>({ open: false, mode: "add" });
   const [paperSettingsOpen, setPaperSettingsOpen] = useState(false);
+  const [handErasePopoverOpen, setHandErasePopoverOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [bookmarkEditorOpen, setBookmarkEditorOpen] = useState(false);
@@ -586,6 +608,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         setOpenPopover("none");
         setAddMenuOpen(false);
         setPaperSettingsOpen(false);
+        setHandErasePopoverOpen(false);
         return;
       }
       if (isTypingTarget(e.target)) return;
@@ -823,6 +846,78 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     );
   };
 
+  const handleToggleFloatingCalc = () => {
+    const nextState = !floatingCalcEnabled;
+    toggleFloatingCalc();
+    showToast(
+      nextState
+        ? t.editor.calculator.onToast
+        : t.editor.calculator.offToast
+    );
+  };
+
+  const handleToggleEdgeToEdge = () => {
+    const nextState = !paperEdgeToEdge;
+    togglePaperEdgeToEdge();
+    showToast(
+      nextState
+        ? t.editor.paper.edgeToEdgeOnToast
+        : t.editor.paper.edgeToEdgeOffToast
+    );
+  };
+
+  const handleInsertCalcStamp = useCallback(
+    async (payload: CalcStampInsertPayload) => {
+      if (!activePage) return;
+      const existing = activePage.stamps ?? [];
+      const offset = (existing.length % 6) * 26;
+      const stampWidth = payload.width ?? (payload.kind === "calc-graph" ? 340 : 250);
+      const stampHeight = payload.height ?? (payload.kind === "calc-graph" ? 224 : 96);
+      const dims = getPageDimensions(activePage.orientation ?? "landscape");
+      const newStamp: PageStampRecord = {
+        id: genId("stp"),
+        kind: payload.kind,
+        title: payload.title,
+        expression: payload.expression,
+        resultText: payload.resultText,
+        imageDataUrl: payload.imageDataUrl,
+        x: Math.max(24, Math.min(dims.width - stampWidth - 24, 60 + offset)),
+        y: Math.max(72, Math.min(dims.height - stampHeight - 40, 120 + offset)),
+        width: stampWidth,
+        height: stampHeight,
+        createdAt: Date.now(),
+      };
+      await updatePage(activePage.id, { stamps: [...existing, newStamp] });
+      showToast(
+        payload.kind === "calc-graph"
+          ? t.editor.calculator.insertedGraphToast
+          : t.editor.calculator.insertedResultToast
+      );
+    },
+    [activePage, showToast, t.editor.calculator.insertedGraphToast, t.editor.calculator.insertedResultToast]
+  );
+
+  const handleMoveStamp = useCallback(
+    async (pageId: string, stampId: string, x: number, y: number) => {
+      const target = pages.find((p) => p.id === pageId);
+      if (!target || !target.stamps) return;
+      const next = target.stamps.map((s) => (s.id === stampId ? { ...s, x, y } : s));
+      await updatePage(pageId, { stamps: next });
+    },
+    [pages]
+  );
+
+  const handleDeleteStamp = useCallback(
+    async (pageId: string, stampId: string) => {
+      const target = pages.find((p) => p.id === pageId);
+      if (!target || !target.stamps) return;
+      const next = target.stamps.filter((s) => s.id !== stampId);
+      await updatePage(pageId, { stamps: next });
+      showToast(t.editor.calculator.stampRemovedToast);
+    },
+    [pages, showToast, t.editor.calculator.stampRemovedToast]
+  );
+
   const handleToggleToolbarDock = () => {
     const nextDock = toolbarDockPosition === "top" ? "left" : "top";
     toggleToolbarDockPosition();
@@ -890,8 +985,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
   const isLeftDock = toolbarDockPosition === "left";
 
-  // Dynamic viewport-responsive paper width fitting 100% comfortably across Smartboards, Tablets, Laptops & Phones
-  const sidePadding = viewportSize.width < 640 ? 12 : 28;
+  // Full-Screen Edge-to-Edge Paper Fit powered by ResizeObserver (zero gaps by default!)
+  const sidePadding = paperEdgeToEdge ? 0 : viewportSize.width < 640 ? 12 : 28;
   const fitPaperWidth = Math.max(280, viewportSize.width - sidePadding * 2);
 
   const renderThumbnailCard = (page: PageRecord, inOverview = false) => {
@@ -1038,15 +1133,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     );
   };
 
-  // Shared Dockable Main Toolbar Inner Controls (adapts seamlessly between Top Horizontal & Left Vertical layouts)
+  // Shared Dockable Main Toolbar Inner Controls (Samsung-Notes-grade slim profile, 15-20% sleeker, RTL/LTR clean)
   const renderMainToolbarControls = (vertical: boolean) => (
     <div
       data-testid="editor-main-toolbar"
       data-dock={vertical ? "left" : "top"}
-      className={`zorvia-glass shadow-xl flex items-center gap-1 ${
+      className={`zorvia-glass shadow-xl flex items-center gap-0.5 ${
         vertical
-          ? "flex-col rounded-3xl px-1.5 py-2.5 max-h-[calc(100vh-5.5rem)] overflow-y-auto overflow-x-hidden w-[58px]"
-          : "flex-row rounded-full px-2 py-1.5 overflow-x-auto max-w-[96vw]"
+          ? "flex-col rounded-2xl px-1 py-1.5 max-h-[calc(100vh-4.5rem)] overflow-y-auto overflow-x-hidden w-[48px]"
+          : "flex-row rounded-full px-1.5 py-1 overflow-x-auto max-w-[96vw]"
       }`}
     >
       {/* Toolbar Dock Position Toggle (Top <-> Left) */}
@@ -1064,36 +1159,52 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             : t.editor.canvas.dockLeftLabel
         }
         onClick={handleToggleToolbarDock}
-        className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-violet-500 hover:bg-violet-500/15 cursor-pointer transition-all"
+        className="w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center shrink-0 text-violet-500 hover:bg-violet-500/15 cursor-pointer transition-all"
       >
         {vertical ? (
-          <PanelTop className="w-4 h-4" />
+          <PanelTop className="w-[18px] h-[18px]" />
         ) : (
-          <PanelLeft className="w-4 h-4" />
+          <PanelLeft className="w-[18px] h-[18px]" />
         )}
       </button>
 
-      {/* Optional Floating Pen Toggle (OFF by default; keeps main toolbar visible) */}
+      {/* Optional Floating Pen Toggle */}
       <button
         type="button"
         data-testid="floating-pen-toggle"
         aria-pressed={floatingPenEnabled}
         title={t.editor.canvas.floatingPenTitle}
         onClick={handleToggleFloatingPen}
-        className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer border ${
+        className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer border ${
           floatingPenEnabled
-            ? "bg-fuchsia-500/22 border-fuchsia-400 text-fuchsia-500 dark:text-fuchsia-300 shadow-[0_0_16px_rgba(217,70,239,0.4)]"
+            ? "bg-fuchsia-500/22 border-fuchsia-400 text-fuchsia-500 dark:text-fuchsia-300 shadow-[0_0_12px_rgba(217,70,239,0.38)]"
             : "border-transparent text-[var(--text-secondary)] hover:text-fuchsia-500 hover:bg-fuchsia-500/12"
         }`}
       >
-        <Wand2 className="w-4 h-4" />
+        <Wand2 className="w-[18px] h-[18px]" />
+      </button>
+
+      {/* Floating Multi-Model Calculator Toggle */}
+      <button
+        type="button"
+        data-testid="floating-calc-toggle"
+        aria-pressed={floatingCalcEnabled}
+        title={t.editor.calculator.toggleTooltip}
+        onClick={handleToggleFloatingCalc}
+        className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer border ${
+          floatingCalcEnabled
+            ? "bg-sky-500/22 border-sky-400 text-sky-500 dark:text-sky-300 shadow-[0_0_12px_rgba(14,165,233,0.38)]"
+            : "border-transparent text-[var(--text-secondary)] hover:text-sky-500 hover:bg-sky-500/12"
+        }`}
+      >
+        <Calculator className="w-[18px] h-[18px]" />
       </button>
 
       <div
         className={
           vertical
-            ? "w-6 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
-            : "w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0"
+            ? "w-5 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
+            : "w-px h-4 bg-[var(--border-subtle)] mx-0.5 shrink-0"
         }
       />
 
@@ -1105,13 +1216,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           setActiveTool("select");
           setOpenPopover("none");
         }}
-        className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+        className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
           activeTool === "select"
             ? "zorvia-btn-primary"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
       >
-        <MousePointer2 className="w-4 h-4" />
+        <MousePointer2 className="w-[18px] h-[18px]" />
       </button>
 
       {/* Pen Tool with Realistic SVG Icon */}
@@ -1128,8 +1239,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             setOpenPopover("none");
           }
         }}
-        className={`rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
-          vertical ? "w-10 h-10" : "h-9 px-2"
+        className={`min-h-[36px] rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
+          vertical ? "w-9 h-9" : "h-9 px-1.5"
         } ${
           activeTool === "pen"
             ? "zorvia-btn-primary ring-1 ring-white/40"
@@ -1139,7 +1250,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         <RealisticPenIcon
           kind={activeBrush.toolGroup === "highlighter" ? "gel" : activeBrush.iconKind}
           color={activePenColor}
-          size={22}
+          size={19}
         />
         {!vertical && <ChevronDown className="w-3 h-3 opacity-80" />}
       </button>
@@ -1160,15 +1271,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             setOpenPopover("none");
           }
         }}
-        className={`rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
-          vertical ? "w-9 h-9" : "h-9 px-2"
+        className={`min-h-[36px] rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
+          vertical ? "w-9 h-9" : "h-9 px-1.5"
         } ${
           activeTool === "highlighter"
             ? "zorvia-btn-primary"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
       >
-        <Highlighter className="w-4 h-4" />
+        <Highlighter className="w-[18px] h-[18px]" />
         {!vertical && <ChevronDown className="w-3 h-3 opacity-80" />}
       </button>
 
@@ -1185,15 +1296,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             setOpenPopover("none");
           }
         }}
-        className={`rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
-          vertical ? "w-9 h-9" : "h-9 px-2"
+        className={`min-h-[36px] rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
+          vertical ? "w-9 h-9" : "h-9 px-1.5"
         } ${
           activeTool === "eraser"
-            ? "bg-rose-500 text-white shadow-[0_0_20px_rgba(244,63,94,0.45)]"
+            ? "bg-rose-500 text-white shadow-[0_0_16px_rgba(244,63,94,0.42)]"
             : "text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/12"
         }`}
       >
-        <Eraser className="w-4 h-4" />
+        <Eraser className="w-[18px] h-[18px]" />
         {!vertical && <ChevronDown className="w-3 h-3 opacity-80" />}
       </button>
 
@@ -1206,13 +1317,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           setActiveTool("text");
           setOpenPopover("none");
         }}
-        className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+        className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
           activeTool === "text"
             ? "zorvia-btn-primary"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
       >
-        <Type className="w-4 h-4" />
+        <Type className="w-[18px] h-[18px]" />
       </button>
 
       {/* Thickness Quick Pill */}
@@ -1222,11 +1333,11 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           onClick={() =>
             setOpenPopover((p) => (p === activeTool ? "none" : activeTool))
           }
-          className="hidden sm:inline-flex items-center gap-1 h-7 px-2 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[10px] font-mono font-bold text-[var(--text-primary)] hover:border-violet-400/60 cursor-pointer shrink-0"
+          className="hidden sm:inline-flex items-center gap-1 h-6 px-1.5 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[9.5px] font-mono font-bold text-[var(--text-primary)] hover:border-violet-400/60 cursor-pointer shrink-0"
           title={locale === "ar" ? activeBrush.nameAr : activeBrush.nameEn}
         >
           <span
-            className="w-2 h-2 rounded-full"
+            className="w-1.5 h-1.5 rounded-full"
             style={{ backgroundColor: activeDrawColor }}
           />
           {activeWidthMm.toFixed(1)}mm
@@ -1236,12 +1347,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       <div
         className={
           vertical
-            ? "w-6 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
-            : "w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0"
+            ? "w-5 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
+            : "w-px h-4 bg-[var(--border-subtle)] mx-0.5 shrink-0"
         }
       />
 
-      {/* Quick Color Swatches + Spectrum Picker Trigger */}
+      {/* Slimmer Quick Color Swatches + Spectrum Picker Trigger */}
       <div
         className={`flex items-center gap-1 shrink-0 ${
           vertical ? "flex-col py-0.5" : "flex-row px-0.5"
@@ -1263,7 +1374,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   setActiveTool("pen");
                 }
               }}
-              className={`w-5 h-5 rounded-full border cursor-pointer transition-transform hover:scale-110 shrink-0 ${
+              className={`w-4 h-4 rounded-full border cursor-pointer transition-transform hover:scale-110 shrink-0 ${
                 selected
                   ? "border-white ring-2 ring-violet-500 scale-110"
                   : "border-black/20 dark:border-white/25"
@@ -1283,7 +1394,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             );
             setOpenPopover((p) => (p === "color" ? "none" : "color"));
           }}
-          className="w-7 h-7 rounded-full p-[2px] cursor-pointer hover:scale-105 transition-transform shrink-0 shadow-sm"
+          className="w-6 h-6 rounded-full p-[1.5px] cursor-pointer hover:scale-105 transition-transform shrink-0 shadow-sm"
           style={{
             background:
               "conic-gradient(#f43f5e, #f59e0b, #eab308, #22c55e, #06b6d4, #6366f1, #a855f7, #f43f5e)",
@@ -1299,12 +1410,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       <div
         className={
           vertical
-            ? "w-6 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
-            : "w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0"
+            ? "w-5 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
+            : "w-px h-4 bg-[var(--border-subtle)] mx-0.5 shrink-0"
         }
       />
 
-      {/* Previous (↑) / Live Page Counter Badge (1 / 12) / Next (↓) inside main toolbar */}
+      {/* Previous (↑) / Live Page Counter Badge / Next (↓) */}
       <div
         data-testid="toolbar-page-nav"
         className={`flex items-center gap-0.5 shrink-0 ${
@@ -1328,10 +1439,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         <span
           data-testid="toolbar-page-counter"
           className={`font-mono font-extrabold text-[var(--text-primary)] bg-[var(--bg-input)] border border-[var(--border-subtle)] rounded-full whitespace-nowrap text-center ${
-            vertical ? "text-[9px] px-1.5 py-0.5" : "text-[11px] px-2 py-0.5"
+            vertical ? "text-[8.5px] px-1 py-0.5" : "text-[10px] px-1.5 py-0.5"
           }`}
         >
-          {activeIdx + 1} / {Math.max(1, pages.length)}
+          {activeIdx + 1}/{Math.max(1, pages.length)}
         </span>
 
         <button
@@ -1353,8 +1464,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       <div
         className={
           vertical
-            ? "w-6 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
-            : "w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0"
+            ? "w-5 h-px bg-[var(--border-subtle)] my-0.5 shrink-0"
+            : "w-px h-4 bg-[var(--border-subtle)] mx-0.5 shrink-0"
         }
       />
 
@@ -1365,9 +1476,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         disabled={!canUndo}
         title={t.editor.canvasTools.undo}
         onClick={handleUndo}
-        className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+        className="w-8 h-8 min-h-[36px] rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
       >
-        <Undo2 className="w-4 h-4" />
+        <Undo2 className="w-[18px] h-[18px]" />
       </button>
       <button
         type="button"
@@ -1375,15 +1486,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         disabled={!canRedo}
         title={t.editor.canvasTools.redo}
         onClick={handleRedo}
-        className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+        className="w-8 h-8 min-h-[36px] rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
       >
-        <Redo2 className="w-4 h-4" />
+        <Redo2 className="w-[18px] h-[18px]" />
       </button>
 
       {!vertical && (
         <>
-          <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0 hidden md:block" />
-          <span className="hidden md:inline-flex items-center gap-1 px-2 text-[10px] font-bold text-violet-600 dark:text-violet-300 whitespace-nowrap shrink-0">
+          <div className="w-px h-4 bg-[var(--border-subtle)] mx-0.5 shrink-0 hidden md:block" />
+          <span className="hidden md:inline-flex items-center gap-1 px-1.5 text-[9.5px] font-bold text-violet-600 dark:text-violet-300 whitespace-nowrap shrink-0">
             <Sparkles className="w-3 h-3" />
             {saveState === "drawing"
               ? t.editor.canvas.drawingState
@@ -1466,10 +1577,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         eraserMode={eraserMode}
         eraserSizeMm={eraserSizeMm}
         handEraseMode={handEraseMode}
+        handEraseThresholdPx={handEraseThresholdPx}
         hasStrokes={activePageStrokes.length > 0}
         onModeChange={setEraserMode}
         onSizeChange={setEraserSizeMm}
         onToggleHandErase={handleToggleHandErase}
+        onHandEraseThresholdChange={setHandEraseThresholdPx}
         onClearPage={handleClearPageInk}
         onClose={() => setOpenPopover("none")}
       />
@@ -1478,15 +1591,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
   return (
     <div className="zorvia-aura-bg h-screen flex flex-col relative z-10 overflow-hidden">
-      {/* Top Header Shell */}
-      <header className="shrink-0 z-40 h-14 px-3 sm:px-4 zorvia-glass-sidebar border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+      {/* Slim Samsung-Notes-Grade Top Header Shell (h-11 = 44px, ~21% sleeker) */}
+      <header className="shrink-0 z-40 h-11 px-2 sm:px-3 zorvia-glass-sidebar border-b border-[var(--border-subtle)] flex items-center justify-between gap-1.5">
         {/* Start: Back + Sidebar Toggle + Cover + Title */}
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           <Link
             href="/"
-            className="h-9 px-2.5 sm:px-3 rounded-full zorvia-glass flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-violet-400/60 shrink-0"
+            className="h-9 min-h-[36px] px-2 sm:px-2.5 rounded-full zorvia-glass flex items-center gap-1 text-xs font-semibold text-[var(--text-primary)] hover:border-violet-400/60 shrink-0"
           >
-            <BackIcon className="w-4 h-4" />
+            <BackIcon className="w-[18px] h-[18px]" />
             <span className="hidden sm:inline">{t.editor.backToLibrary}</span>
           </Link>
 
@@ -1495,17 +1608,17 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             onClick={() => setSidebarOpen((v) => !v)}
             aria-label={t.editor.pagesSidebar}
             title={t.editor.pagesSidebar}
-            className={`w-9 h-9 rounded-full flex items-center justify-center border transition-all cursor-pointer shrink-0 ${
+            className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center border transition-all cursor-pointer shrink-0 ${
               sidebarOpen
                 ? "bg-violet-500/20 border-violet-500/45 text-violet-600 dark:text-violet-300"
                 : "zorvia-glass text-[var(--text-secondary)]"
             }`}
           >
-            <LayoutGrid className="w-4 h-4" />
+            <LayoutGrid className="w-[18px] h-[18px]" />
           </button>
 
           <span
-            className="w-3 h-6 rounded-sm shrink-0 shadow-sm hidden sm:inline-block"
+            className="w-2.5 h-5 rounded-sm shrink-0 shadow-sm hidden sm:inline-block"
             style={{ background: cover.backgroundCss }}
           />
 
@@ -1520,7 +1633,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                 if (e.key === "Enter") handleSaveTitle();
                 if (e.key === "Escape") setEditingTitle(false);
               }}
-              className="zorvia-input h-8 rounded-lg px-2.5 text-xs sm:text-sm font-bold w-36 sm:w-52"
+              className="zorvia-input h-8 rounded-lg px-2 text-xs font-bold w-32 sm:w-48"
             />
           ) : (
             <button
@@ -1529,42 +1642,58 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                 setTitleDraft(notebook.title);
                 setEditingTitle(true);
               }}
-              className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] truncate hover:text-violet-500 transition-colors cursor-pointer text-start"
+              className="text-xs sm:text-[13px] font-extrabold text-[var(--text-primary)] truncate hover:text-violet-500 transition-colors cursor-pointer text-start"
             >
               {notebook.title}
             </button>
           )}
         </div>
 
-        {/* End: Palm Erase Toggle + Canvas Lock Toggle + Actions + Theme/Lang */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Simultaneous Back-of-Hand / Palm Eraser Toggle */}
-          <button
-            type="button"
-            data-testid="hand-erase-toggle"
-            aria-pressed={handEraseMode}
-            onClick={handleToggleHandErase}
-            title={t.editor.canvas.handEraseTooltip}
-            className={`h-9 px-2.5 rounded-full border flex items-center gap-1.5 text-xs font-extrabold transition-all cursor-pointer shrink-0 ${
-              handEraseMode
-                ? "bg-amber-500/25 border-amber-400 text-amber-700 dark:text-amber-200 shadow-[0_0_18px_rgba(251,191,36,0.45)] ring-1 ring-amber-400/50"
-                : "zorvia-glass text-[var(--text-secondary)] hover:text-amber-500 hover:border-amber-400/45"
-            }`}
-          >
-            <Hand className="w-4 h-4 shrink-0" />
-            <span className="hidden lg:inline whitespace-nowrap">
-              {t.editor.canvas.handEraseTitle}
-            </span>
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
+        {/* End: Palm Erase Toggle + Popover + Canvas Lock Toggle + Actions + Theme/Lang */}
+        <div className="flex items-center gap-1 shrink-0">
+          {/* Simultaneous Palm/Hand Eraser Toggle + Quick Threshold Popover Trigger */}
+          <div className="inline-flex items-center rounded-full shrink-0 overflow-hidden">
+            <button
+              type="button"
+              data-testid="hand-erase-toggle"
+              aria-pressed={handEraseMode}
+              onClick={handleToggleHandErase}
+              title={t.editor.canvas.handEraseTooltip}
+              className={`h-9 min-h-[36px] ps-2.5 pe-1.5 rounded-s-full border flex items-center gap-1 text-[11px] font-extrabold transition-all cursor-pointer shrink-0 ${
                 handEraseMode
-                  ? "bg-amber-400 animate-pulse"
-                  : "bg-slate-400/45"
+                  ? "bg-amber-500/25 border-amber-400 text-amber-700 dark:text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.4)]"
+                  : "zorvia-glass text-[var(--text-secondary)] hover:text-amber-500 hover:border-amber-400/45"
               }`}
-            />
-          </button>
+            >
+              <Hand className="w-[18px] h-[18px] shrink-0" />
+              <span className="hidden lg:inline whitespace-nowrap">
+                {t.editor.canvas.handEraseTitle}
+              </span>
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  handEraseMode
+                    ? "bg-amber-400 animate-pulse"
+                    : "bg-slate-400/45"
+                }`}
+              />
+            </button>
+            <button
+              type="button"
+              data-testid="hand-erase-popover-trigger"
+              onClick={() => setHandErasePopoverOpen((v) => !v)}
+              title={t.editor.canvas.handErasePopoverTitle}
+              aria-label={t.editor.canvas.handErasePopoverTitle}
+              className={`h-9 min-h-[36px] px-1.5 rounded-e-full border border-s-0 flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                handErasePopoverOpen || handEraseMode
+                  ? "bg-amber-500/20 border-amber-400 text-amber-600 dark:text-amber-200"
+                  : "zorvia-glass text-[var(--text-muted)] hover:text-amber-500"
+              }`}
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
-          {/* Canvas Zoom/Pan Lock Toggle right next to Palm Erase */}
+          {/* Canvas Zoom Lock Toggle */}
           <button
             type="button"
             data-testid="canvas-lock-toggle"
@@ -1575,16 +1704,16 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                 ? t.editor.canvas.canvasUnlockTitle
                 : t.editor.canvas.canvasLockTitle
             }
-            className={`h-9 px-2.5 rounded-full border flex items-center gap-1 text-xs font-extrabold transition-all cursor-pointer shrink-0 ${
+            className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full border flex items-center justify-center text-xs font-extrabold transition-all cursor-pointer shrink-0 ${
               canvasLocked
-                ? "bg-rose-500/22 border-rose-400 text-rose-600 dark:text-rose-200 shadow-[0_0_16px_rgba(244,63,94,0.35)]"
+                ? "bg-rose-500/22 border-rose-400 text-rose-600 dark:text-rose-200 shadow-[0_0_12px_rgba(244,63,94,0.32)]"
                 : "zorvia-glass text-[var(--text-secondary)] hover:text-violet-500 hover:border-violet-400/45"
             }`}
           >
             {canvasLocked ? (
-              <Lock className="w-4 h-4 shrink-0" />
+              <Lock className="w-[18px] h-[18px] shrink-0" />
             ) : (
-              <Unlock className="w-4 h-4 shrink-0" />
+              <Unlock className="w-[18px] h-[18px] shrink-0" />
             )}
           </button>
 
@@ -1592,9 +1721,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             type="button"
             onClick={() => setOverviewOpen(true)}
             title={t.editor.gridOverview}
-            className="hidden sm:flex h-9 w-9 rounded-full zorvia-glass items-center justify-center text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
+            className="hidden sm:flex h-9 w-9 min-h-[36px] min-w-[36px] rounded-full zorvia-glass items-center justify-center text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
           >
-            <LayoutGrid className="w-3.5 h-3.5 text-violet-500" />
+            <LayoutGrid className="w-[18px] h-[18px] text-violet-500" />
           </button>
 
           <button
@@ -1603,13 +1732,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             onClick={() => setPaperSettingsOpen((v) => !v)}
             title={t.editor.paper.settingsTitle}
             aria-label={t.editor.paper.settingsTitle}
-            className={`h-9 w-9 rounded-full border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+            className={`h-9 w-9 min-h-[36px] min-w-[36px] rounded-full border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
               paperSettingsOpen
                 ? "bg-sky-500/20 border-sky-400/60 text-sky-500"
                 : "zorvia-glass text-[var(--text-primary)] hover:border-sky-400/50"
             }`}
           >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-sky-500" />
+            <SlidersHorizontal className="w-[18px] h-[18px] text-sky-500" />
           </button>
 
           <button
@@ -1620,9 +1749,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               setTemplateModal({ open: true, mode: "edit" });
             }}
             title={t.editor.changeTemplate}
-            className="hidden sm:flex h-9 w-9 rounded-full zorvia-glass items-center justify-center text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
+            className="hidden sm:flex h-9 w-9 min-h-[36px] min-w-[36px] rounded-full zorvia-glass items-center justify-center text-[var(--text-primary)] hover:border-violet-400/50 cursor-pointer"
           >
-            <LayoutTemplate className="w-3.5 h-3.5 text-violet-500" />
+            <LayoutTemplate className="w-[18px] h-[18px] text-violet-500" />
           </button>
 
           <button
@@ -1633,14 +1762,14 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                 ? t.editor.bookmarked
                 : t.editor.bookmarkPage
             }
-            className={`w-9 h-9 rounded-full border flex items-center justify-center transition-all cursor-pointer ${
+            className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full border flex items-center justify-center transition-all cursor-pointer ${
               activePage?.isBookmarked
                 ? "bg-amber-500/20 border-amber-400/55 text-amber-500"
                 : "zorvia-glass text-[var(--text-secondary)] hover:text-amber-500"
             }`}
           >
             <Bookmark
-              className={`w-4 h-4 ${
+              className={`w-[18px] h-[18px] ${
                 activePage?.isBookmarked ? "fill-amber-400" : ""
               }`}
             />
@@ -1651,9 +1780,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             <button
               type="button"
               onClick={() => setAddMenuOpen((v) => !v)}
-              className="zorvia-btn-primary h-9 px-3 rounded-full text-xs font-bold flex items-center gap-1 cursor-pointer"
+              className="zorvia-btn-primary h-9 min-h-[36px] px-2.5 rounded-full text-xs font-bold flex items-center gap-1 cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-[18px] h-[18px]" />
               <span className="hidden sm:inline">{t.editor.addPage}</span>
             </button>
             {addMenuOpen && (
@@ -1693,7 +1822,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         {isLeftDock && (
           <div
             ref={toolbarRef}
-            className="fixed left-2 sm:left-3 top-[4.25rem] z-[45]"
+            className="fixed left-2 top-14 z-[45]"
           >
             {renderMainToolbarControls(true)}
             {renderToolbarPopovers()}
@@ -1732,15 +1861,21 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         <main
           ref={viewportRef}
           onScroll={handleViewportScroll}
-          className={`flex-1 min-w-0 flex flex-col items-center p-2 sm:p-4 pb-28 overflow-auto relative ${
-            isLeftDock ? "pl-[72px] sm:pl-[78px]" : ""
+          className={`flex-1 min-w-0 flex flex-col items-center overflow-auto relative ${
+            paperEdgeToEdge
+              ? "p-0"
+              : `p-2 sm:p-4 pb-24 ${isLeftDock ? "pl-[60px] sm:pl-[64px]" : ""}`
           }`}
         >
-          {/* Top Horizontal Docked Toolbar */}
+          {/* Top Horizontal Docked Toolbar (floats sleekly over edge-to-edge paper!) */}
           {!isLeftDock && (
             <div
               ref={toolbarRef}
-              className="sticky top-0 z-30 mb-3 max-w-full relative"
+              className={
+                paperEdgeToEdge
+                  ? "fixed top-[50px] left-1/2 -translate-x-1/2 z-[44] max-w-[96vw]"
+                  : "sticky top-0 z-30 mb-3 max-w-full relative"
+              }
             >
               {renderMainToolbarControls(false)}
               {renderToolbarPopovers()}
@@ -1749,15 +1884,27 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
           {/* Active Palm-Erase Mode Banner Chip */}
           {handEraseMode && (
-            <div className="mb-2.5 px-3 py-1 rounded-full bg-amber-500/18 border border-amber-400/50 text-amber-700 dark:text-amber-200 text-[11px] font-bold flex items-center gap-1.5 shadow-sm shrink-0">
-              <Hand className="w-3.5 h-3.5" />
-              <span>{t.editor.canvas.handEraseTooltip}</span>
+            <div
+              className={`px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-700 dark:text-amber-200 text-[10px] font-bold flex items-center gap-1 shadow-sm shrink-0 ${
+                paperEdgeToEdge
+                  ? "fixed top-[102px] left-1/2 -translate-x-1/2 z-[41] backdrop-blur-md"
+                  : "mb-2"
+              }`}
+            >
+              <Hand className="w-3 h-3" />
+              <span>
+                {t.editor.canvas.handEraseTitle} · ≤{handEraseThresholdPx}px Draw
+              </span>
             </div>
           )}
 
           {/* Bookmark Label Inline Popover */}
           {bookmarkEditorOpen && activePage?.isBookmarked && (
-            <div className="mb-3 zorvia-glass rounded-2xl px-3.5 py-2.5 flex items-center gap-2 border border-amber-400/45 shadow-lg max-w-md w-full shrink-0">
+            <div
+              className={`zorvia-glass rounded-2xl px-3 py-2 flex items-center gap-2 border border-amber-400/45 shadow-lg max-w-md w-full shrink-0 ${
+                paperEdgeToEdge ? "fixed top-[104px] left-1/2 -translate-x-1/2 z-[42]" : "mb-3"
+              }`}
+            >
               <Bookmark className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0" />
               <input
                 type="text"
@@ -1788,7 +1935,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             </div>
           )}
 
-          {/* Continuous Vertical Page Stack (100% Dynamic Responsive Auto Fit-to-Screen) */}
+          {/* Continuous Vertical Page Stack (True 100% Edge-to-Edge Fit via ResizeObserver) */}
           <div
             data-testid="continuous-pages-stack"
             className="w-full flex flex-col items-center origin-top transition-transform duration-75"
@@ -1810,18 +1957,24 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               const pgTpl = getTemplateById(pg.templateId);
               const ratio = pgDims.height / pgDims.width;
               const sheetWidth = fitPaperWidth;
-              const sheetHeight = Math.round(sheetWidth * ratio);
+              const sheetHeight = paperEdgeToEdge
+                ? Math.max(viewportSize.height, Math.round(sheetWidth * ratio))
+                : Math.round(sheetWidth * ratio);
               const showTextLayer =
                 activeTool === "text" || pgNoteDraft.length > 0;
 
               return (
                 <React.Fragment key={pg.id}>
-                  {/* Crisp thin divider bar between vertically stacked pages */}
+                  {/* Subtle divider bar between vertically stacked pages */}
                   {idx > 0 && (
                     <div
                       aria-hidden="true"
-                      className="w-full flex items-center gap-3 my-4"
-                      style={{ maxWidth: `${sheetWidth}px` }}
+                      className={`w-full flex items-center gap-3 ${
+                        paperEdgeToEdge
+                          ? "px-3 py-1 bg-slate-900/10 dark:bg-white/5 border-y border-violet-500/20"
+                          : "my-4"
+                      }`}
+                      style={paperEdgeToEdge ? undefined : { maxWidth: `${sheetWidth}px` }}
                     >
                       <div className="flex-1 h-px bg-gradient-to-r from-transparent via-violet-500/45 to-violet-500/20" />
                       <span className="text-[10px] font-mono font-bold text-[var(--text-muted)] px-2.5 py-0.5 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] whitespace-nowrap">
@@ -1839,10 +1992,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                     }}
                     data-testid={`paper-sheet-${pg.pageNumber}`}
                     data-orientation={pgLandscape ? "landscape" : "portrait"}
-                    className={`relative rounded-2xl shadow-[0_24px_64px_-20px_rgba(0,0,0,0.62)] border overflow-hidden transition-[border-color] ${
-                      pg.id === activePage?.id
-                        ? "border-violet-400/55"
-                        : "border-[var(--border-glass)]"
+                    data-edge-to-edge={paperEdgeToEdge ? "true" : "false"}
+                    className={`relative overflow-hidden transition-[border-color] ${
+                      paperEdgeToEdge
+                        ? "rounded-none border-0 shadow-none"
+                        : `rounded-2xl shadow-[0_24px_64px_-20px_rgba(0,0,0,0.62)] border ${
+                            pg.id === activePage?.id
+                              ? "border-violet-400/55"
+                              : "border-[var(--border-glass)]"
+                          }`
                     }`}
                     style={{
                       width: `${sheetWidth}px`,
@@ -1880,6 +2038,19 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                         </button>
                       )}
 
+                      {/* Stamped Calculator Results & Graphs */}
+                      {(pg.stamps ?? []).map((stamp) => (
+                        <PageStampItem
+                          key={stamp.id}
+                          stamp={stamp}
+                          logicalWidth={pgDims.width}
+                          logicalHeight={pgDims.height}
+                          isDarkPaper={pgDark}
+                          onMove={(id, x, y) => handleMoveStamp(pg.id, id, x, y)}
+                          onDelete={(id) => handleDeleteStamp(pg.id, id)}
+                        />
+                      ))}
+
                       {/* Clean Blank Page: Only mount text layer when Text tool is active OR user typed text */}
                       {showTextLayer && (
                         <div
@@ -1906,7 +2077,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                         </div>
                       )}
 
-                      {/* Zero-Lag Vector Stroke & Instant Hand/Palm Eraser Canvas */}
+                      {/* Zero-Lag Vector Stroke & Geometry-Aware Stylus/Palm Canvas */}
                       <CanvasDrawingLayer
                         pageId={pg.id}
                         notebookId={notebook.id}
@@ -1928,6 +2099,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                         eraserMode={eraserMode}
                         eraserSizeMm={eraserSizeMm}
                         handEraseMode={handEraseMode}
+                        handEraseThresholdPx={handEraseThresholdPx}
                         canvasLocked={canvasLocked}
                         spacePressed={spacePressed}
                         palmLabel={t.editor.canvas.palmEraseActive}
@@ -1949,20 +2121,22 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             })}
 
             {/* Auto-Append Page Footer Sentinel */}
-            <button
-              type="button"
-              onClick={handleAddSameTemplatePage}
-              className="mt-6 px-5 h-10 rounded-full border border-dashed border-violet-400/45 bg-[var(--bg-input)]/70 hover:bg-violet-500/12 text-xs font-semibold text-[var(--text-muted)] hover:text-violet-500 flex items-center gap-2 cursor-pointer transition-all"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{t.editor.canvas.scrollForNewPage}</span>
-            </button>
+            {!paperEdgeToEdge && (
+              <button
+                type="button"
+                onClick={handleAddSameTemplatePage}
+                className="mt-6 px-5 h-10 rounded-full border border-dashed border-violet-400/45 bg-[var(--bg-input)]/70 hover:bg-violet-500/12 text-xs font-semibold text-[var(--text-muted)] hover:text-violet-500 flex items-center gap-2 cursor-pointer transition-all"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t.editor.canvas.scrollForNewPage}</span>
+              </button>
+            )}
           </div>
         </main>
       </div>
 
-      {/* Bottom Floating Page Navigation & Fit-to-Screen Zoom Bar */}
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 zorvia-glass rounded-full px-3 py-1.5 flex items-center gap-2 shadow-2xl">
+      {/* Slim Bottom Floating Page Navigation & Fit-to-Screen Zoom Bar */}
+      <div className="fixed bottom-2.5 left-1/2 -translate-x-1/2 z-30 zorvia-glass rounded-full px-2 py-1 flex items-center gap-1 shadow-2xl">
         <button
           type="button"
           disabled={activeIdx <= 0}
@@ -1970,12 +2144,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             activeIdx > 0 && handleJumpToPage(pages[activeIdx - 1].id)
           }
           aria-label={t.editor.canvas.prevPageArrow}
-          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer"
+          className="w-7 h-7 min-h-[30px] rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer"
         >
-          <PrevIcon className="w-4 h-4" />
+          <PrevIcon className="w-[18px] h-[18px]" />
         </button>
 
-        <span className="text-xs font-bold text-[var(--text-primary)] px-1 whitespace-nowrap">
+        <span className="text-[11px] font-bold text-[var(--text-primary)] px-1 whitespace-nowrap">
           {activeIdx + 1} / {Math.max(1, pages.length)}
         </span>
 
@@ -1987,9 +2161,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             handleJumpToPage(pages[activeIdx + 1].id)
           }
           aria-label={t.editor.canvas.nextPageArrow}
-          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer"
+          className="w-7 h-7 min-h-[30px] rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer"
         >
-          <NextIcon className="w-4 h-4" />
+          <NextIcon className="w-[18px] h-[18px]" />
         </button>
 
         <div className="w-px h-4 bg-[var(--border-subtle)]" />
@@ -1998,7 +2172,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           type="button"
           disabled={canvasLocked}
           onClick={() => setZoom((z) => Math.max(50, z - 15))}
-          className="px-2 h-7 rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 disabled:opacity-35 cursor-pointer"
+          className="px-1.5 h-7 rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 disabled:opacity-35 cursor-pointer"
         >
           −
         </button>
@@ -2007,7 +2181,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           data-testid="fit-screen-button"
           title={t.editor.canvas.fitScreen}
           onClick={handleFitScreen}
-          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-1.5 text-center cursor-pointer ${
+          className={`inline-flex items-center gap-1 text-[10.5px] font-semibold px-1 text-center cursor-pointer ${
             canvasLocked
               ? "text-rose-500"
               : "text-[var(--text-muted)] hover:text-violet-500"
@@ -2024,13 +2198,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           type="button"
           disabled={canvasLocked}
           onClick={() => setZoom((z) => Math.min(300, z + 15))}
-          className="px-2 h-7 rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 disabled:opacity-35 cursor-pointer"
+          className="px-1.5 h-7 rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 disabled:opacity-35 cursor-pointer"
         >
           +
         </button>
       </div>
 
-      {/* Optional Draggable Floating Pen Radial Widget (OFF by default) */}
+      {/* Optional Draggable Edge-Snapping Floating Pen Radial Widget */}
       <FloatingPenWidget
         enabled={floatingPenEnabled}
         position={floatingPenPos}
@@ -2070,6 +2244,36 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         onOpenFullPenPicker={() => setOpenPopover("pen")}
         onOpenFullColorPicker={() => setOpenPopover("color")}
         onDisable={() => setFloatingPenEnabled(false)}
+      />
+
+      {/* Toggleable Draggable Edge-Snapping Floating Multi-Model Calculator Suite */}
+      <FloatingCalculatorWidget
+        enabled={floatingCalcEnabled}
+        position={floatingCalcPos}
+        userPlan={userPlan}
+        isDarkTheme={theme === "dark"}
+        calcAdUnlockUntil={calcAdUnlockUntil}
+        onMoveButton={setFloatingCalcPos}
+        onInsertStamp={handleInsertCalcStamp}
+        onGrantAdUnlock={() => {
+          grantCalcAdUnlock();
+          showToast(t.editor.calculator.adUnlockedToast);
+        }}
+        onSimulateVip={async () => {
+          await simulatePlan("VIP");
+          showToast(`${t.dashboard.settings.simulatorUpdated} VIP`);
+        }}
+        onDisable={() => setFloatingCalcEnabled(false)}
+      />
+
+      {/* Quick Hand-Erase Sensitivity Threshold Popover */}
+      <HandErasePopover
+        open={handErasePopoverOpen}
+        handEraseMode={handEraseMode}
+        handEraseThresholdPx={handEraseThresholdPx}
+        onToggleHandErase={handleToggleHandErase}
+        onThresholdChange={setHandEraseThresholdPx}
+        onClose={() => setHandErasePopoverOpen(false)}
       />
 
       {/* Full Page Grid Overview Modal */}
@@ -2126,7 +2330,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         </div>
       )}
 
-      {/* Paper Settings Popover (Color Tint, Spacing 6/8/10mm/Custom, Opacity, Orientation, Current/All Pages) */}
+      {/* Paper Settings Popover (Edge-to-Edge Toggle, Color Tint, Spacing, Opacity, Orientation, Current/All Pages) */}
       <PaperSettingsPopover
         open={paperSettingsOpen}
         pageCount={pages.length}
@@ -2147,6 +2351,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         orientation={
           activePage?.orientation ?? notebook.orientation ?? "landscape"
         }
+        paperEdgeToEdge={paperEdgeToEdge}
+        onToggleEdgeToEdge={handleToggleEdgeToEdge}
         onOpenTemplateGallery={() =>
           setTemplateModal({ open: true, mode: "edit" })
         }

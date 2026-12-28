@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import {
   Check,
   LayoutTemplate,
+  Maximize2,
   RectangleHorizontal,
   RectangleVertical,
   SlidersHorizontal,
@@ -26,6 +27,8 @@ interface PaperSettingsPopoverProps {
   spacingMm: number;
   lineOpacity: number;
   orientation: PageOrientation;
+  paperEdgeToEdge: boolean;
+  onToggleEdgeToEdge: () => void;
   onApply: (
     patch: {
       backgroundColor: string;
@@ -47,6 +50,8 @@ export function PaperSettingsPopover({
   spacingMm,
   lineOpacity,
   orientation,
+  paperEdgeToEdge,
+  onToggleEdgeToEdge,
   onApply,
   onOpenTemplateGallery,
   onClose,
@@ -62,6 +67,8 @@ export function PaperSettingsPopover({
       spacingMm={spacingMm}
       lineOpacity={lineOpacity}
       orientation={orientation}
+      paperEdgeToEdge={paperEdgeToEdge}
+      onToggleEdgeToEdge={onToggleEdgeToEdge}
       onApply={onApply}
       onOpenTemplateGallery={onOpenTemplateGallery}
       onClose={onClose}
@@ -76,6 +83,8 @@ function PaperSettingsPopoverInner({
   spacingMm,
   lineOpacity,
   orientation,
+  paperEdgeToEdge,
+  onToggleEdgeToEdge,
   onApply,
   onOpenTemplateGallery,
   onClose,
@@ -192,6 +201,42 @@ function PaperSettingsPopoverInner({
           </button>
         </div>
       </div>
+
+      {/* Edge-to-Edge Full-Screen Paper Fit Toggle */}
+      <button
+        type="button"
+        data-testid="paper-edge-to-edge-toggle"
+        aria-pressed={paperEdgeToEdge}
+        onClick={onToggleEdgeToEdge}
+        className={`w-full min-h-[40px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-start cursor-pointer transition-all ${
+          paperEdgeToEdge
+            ? "bg-emerald-500/16 border-emerald-400/55 text-emerald-700 dark:text-emerald-200"
+            : "bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-emerald-400/40"
+        }`}
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <Maximize2 className="w-4 h-4 text-emerald-500 shrink-0" />
+          <span className="min-w-0">
+            <span className="block text-[11px] font-bold truncate">
+              {t.editor.paper.edgeToEdgeTitle}
+            </span>
+            <span className="block text-[9px] opacity-75 truncate">
+              {paperEdgeToEdge
+                ? t.editor.paper.edgeToEdgeDesc
+                : t.editor.paper.marginsModeLabel}
+            </span>
+          </span>
+        </span>
+        <span
+          className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold shrink-0 ${
+            paperEdgeToEdge
+              ? "bg-emerald-500 text-slate-950"
+              : "bg-black/10 dark:bg-white/10 text-[var(--text-muted)]"
+          }`}
+        >
+          {paperEdgeToEdge ? "FULL" : "MARGIN"}
+        </span>
+      </button>
 
       {/* Paper Base Color / Tint */}
       <div className="space-y-1.5">

@@ -11,10 +11,12 @@ interface EraserPopoverProps {
   eraserMode: EraserMode;
   eraserSizeMm: number;
   handEraseMode: boolean;
+  handEraseThresholdPx: number;
   hasStrokes: boolean;
   onModeChange: (mode: EraserMode) => void;
   onSizeChange: (sizeMm: number) => void;
   onToggleHandErase: () => void;
+  onHandEraseThresholdChange: (px: number) => void;
   onClearPage: () => void;
   onClose: () => void;
 }
@@ -25,10 +27,12 @@ export function EraserPopover({
   eraserMode,
   eraserSizeMm,
   handEraseMode,
+  handEraseThresholdPx,
   hasStrokes,
   onModeChange,
   onSizeChange,
   onToggleHandErase,
+  onHandEraseThresholdChange,
   onClearPage,
   onClose,
 }: EraserPopoverProps) {
@@ -141,30 +145,58 @@ export function EraserPopover({
         </div>
       </div>
 
-      {/* Hand/Finger Erase Mode Quick Toggle */}
-      <button
-        type="button"
-        onClick={onToggleHandErase}
-        className={`w-full h-10 px-3 rounded-2xl border flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-all ${
-          handEraseMode
-            ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-700 dark:text-cyan-200"
-            : "bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-cyan-400/40"
-        }`}
-      >
-        <span className="flex items-center gap-2">
-          <Hand className="w-4 h-4 text-cyan-500" />
-          {t.editor.canvas.handEraseTitle}
-        </span>
-        <span
-          className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold ${
+      {/* Hand/Finger Erase Mode Quick Toggle + Threshold Slider */}
+      <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/60 p-2.5">
+        <button
+          type="button"
+          onClick={onToggleHandErase}
+          className={`w-full min-h-[36px] px-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-all ${
             handEraseMode
-              ? "bg-cyan-500 text-slate-950"
-              : "bg-black/10 dark:bg-white/10 text-[var(--text-muted)]"
+              ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-700 dark:text-cyan-200"
+              : "bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-cyan-400/40"
           }`}
         >
-          {handEraseMode ? "ON" : "OFF"}
-        </span>
-      </button>
+          <span className="flex items-center gap-2">
+            <Hand className="w-[18px] h-[18px] text-cyan-500" />
+            {t.editor.canvas.handEraseTitle}
+          </span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold ${
+              handEraseMode
+                ? "bg-cyan-500 text-slate-950"
+                : "bg-black/10 dark:bg-white/10 text-[var(--text-muted)]"
+            }`}
+          >
+            {handEraseMode ? "ON" : "OFF"}
+          </span>
+        </button>
+
+        <div className="space-y-1 px-0.5">
+          <div className="flex items-center justify-between text-[10px]">
+            <span className="font-semibold text-[var(--text-secondary)]">
+              {t.editor.canvas.handEraseThresholdLabel}
+            </span>
+            <span className="font-mono font-bold text-cyan-600 dark:text-cyan-300">
+              {handEraseThresholdPx}px (r≤{(handEraseThresholdPx * 0.5).toFixed(1)})
+            </span>
+          </div>
+          <input
+            type="range"
+            data-testid="hand-erase-threshold-slider"
+            min={8}
+            max={40}
+            step={1}
+            value={handEraseThresholdPx}
+            onChange={(e) =>
+              onHandEraseThresholdChange(parseInt(e.target.value, 10))
+            }
+            className="w-full accent-cyan-500 cursor-pointer"
+          />
+          <p className="text-[9px] text-[var(--text-muted)] leading-tight">
+            {t.editor.canvas.handEraseThresholdHint}
+          </p>
+        </div>
+      </div>
 
       {/* Clear Page */}
       <div className="pt-2 border-t border-[var(--border-subtle)]">

@@ -41,6 +41,7 @@ export interface CanvasDrawingLayerProps {
   eraserMode: EraserMode;
   eraserSizeMm: number;
   handEraseMode: boolean;
+  handEraseThresholdPx?: number;
   canvasLocked: boolean; // Zoom Lock ONLY — panning & scrolling stay unlocked!
   spacePressed: boolean;
   palmLabel: string;
@@ -63,8 +64,28 @@ export interface CanvasDrawingLayerProps {
   }) => void;
 }
 
-const PALM_CONTACT_THRESHOLD_PX = 20;
+const DEFAULT_PALM_THRESHOLD_PX = 18;
 const STYLUS_RECENCY_MS = 15000;
+
+interface PointerWithRadius {
+  pointerType?: string;
+  width?: number;
+  height?: number;
+  buttons?: number;
+  radiusX?: number;
+  radiusY?: number;
+}
+
+function getPointerRadiusX(e: { nativeEvent?: unknown; radiusX?: number }): number {
+  if (typeof e.radiusX === "number" && Number.isFinite(e.radiusX)) {
+    return e.radiusX;
+  }
+  const native = e.nativeEvent as { radiusX?: unknown } | undefined;
+  if (native && typeof native.radiusX === "number" && Number.isFinite(native.radiusX)) {
+    return native.radiusX;
+  }
+  return 0;
+}
 
 export function CanvasDrawingLayer({
   pageId,
@@ -87,6 +108,7 @@ export function CanvasDrawingLayer({
   eraserMode,
   eraserSizeMm,
   handEraseMode,
+  handEraseThresholdPx = DEFAULT_PALM_THRESHOLD_PX,
   canvasLocked,
   spacePressed,
   palmLabel,
@@ -168,6 +190,7 @@ export function CanvasDrawingLayer({
     eraserMode,
     eraserSizeMm,
     handEraseMode,
+    handEraseThresholdPx,
     canvasLocked,
     spacePressed,
     palmLabel,
@@ -195,6 +218,7 @@ export function CanvasDrawingLayer({
       eraserMode,
       eraserSizeMm,
       handEraseMode,
+      handEraseThresholdPx,
       canvasLocked,
       spacePressed,
       palmLabel,
@@ -512,10 +536,16 @@ export function CanvasDrawingLayer({
     if (el) el.style.display = "none";
   }, []);
 
-  const isBroadPalmContact = (e: { width?: number; height?: number }): boolean => {
-    const w = e.width || 0;
-    const h = e.height || 0;
-    return w >= PALM_CONTACT_THRESHOLD_PX || h >= PALM_CONTACT_THRESHOLD_PX;
+  const isBroadPalmContact = (
+    e: PointerWithRadius & { nativeEvent?: unknown },
+    thresholdPx = propsRef.current.handEraseThresholdPx
+  ): boolean => {
+    if (e.pointerType === "pen") return false;
+    const maxDim = Math.max(e.width || 0, e.height || 0);
+    const radiusX = getPointerRadiusX(e);
+    const radiusThreshold = thresholdPx * 0.5;
+    if (radiusX > 0 && radiusX > radiusThreshold) return true;
+    return maxDim > thresholdPx;
   };
 
   const getEraseKindForEvent = useCallback(
@@ -524,8 +554,17 @@ export function CanvasDrawingLayer({
       radiusLogical: number;
     } => {
       const p = propsRef.current;
-      const contactSize = Math.max(e.width || 0, e.height || 0);
-      const isWideContact = isBroadPalmContact(e);
+      const thresholdPx = p.handEraseThresholdPx;
+      const contactSize = Math.max(
+        e.width || 0,
+        e.height || 0,
+        getPointerRadiusX(e) * 2
+      );
+      const isWideContact = isBroadPalmContact(e, thresholdPx);
+      const isMultiTouchPalm =
+        p.handEraseMode &&
+        e.pointerType === "touch" &&
+        touchPointersRef.current.size >= 2;
       const stylusTailEraser = e.pointerType === "pen" && (e.buttons & 32) !== 0;
       const stylusRecentlyUsed =
         stylusDownRef.current ||
@@ -541,15 +580,15 @@ export function CanvasDrawingLayer({
       }
 
       // 2. Hand-Erase Mode ON:
-      //    - Stylus (pen) ALWAYS writes normally (never affected by Hand-Erase Mode!)
-      //    - ANY Touch (finger, palm, back of hand) IMMEDIATELY erases on contact!
+      //    - Active stylus (pointerType === 'pen') ALWAYS writes normally
+      //    - Fine capacitive stylus tips (width/height <= threshold AND radiusX <= threshold/2) DRAW normally
+      //    - Broad palm/hand contacts (> threshold OR radiusX > threshold/2 OR multi-touch palm) ERASE immediately
       if (p.handEraseMode) {
         if (e.pointerType === "pen") {
-          // Never erase with stylus tip just because Hand-Erase Mode is ON
           return { kind: "none", radiusLogical: 0 };
         }
         if (e.pointerType === "touch") {
-          if (isWideContact) {
+          if (isWideContact || isMultiTouchPalm) {
             const palmRadius = Math.max(
               26,
               Math.min(
@@ -559,15 +598,18 @@ export function CanvasDrawingLayer({
             );
             return { kind: "palm", radiusLogical: palmRadius };
           }
-          const handRadius = Math.max(
-            14,
-            Math.min(54, mmToLogicalPx(p.eraserSizeMm) * 0.78)
-          );
-          return { kind: "hand", radiusLogical: handRadius };
+          // Fine capacitive tip -> allow normal drawing / explicit eraser tool below
+          if (p.activeTool === "eraser") {
+            return {
+              kind: "standard",
+              radiusLogical: Math.max(6, mmToLogicalPx(p.eraserSizeMm) * 0.55),
+            };
+          }
+          return { kind: "none", radiusLogical: 0 };
         }
       }
 
-      // 3. Even when Hand-Erase Mode is OFF, wide palm contact (w >= 20 || h >= 20)
+      // 3. Even when Hand-Erase Mode is OFF, broad palm contact (> threshold)
       //    during mixed input or recent stylus erases seamlessly
       if (
         e.pointerType === "touch" &&
@@ -738,6 +780,16 @@ export function CanvasDrawingLayer({
         };
         hideCursorRingDirect();
         return;
+      }
+
+      // When Hand-Erase Mode is ON, multi-touch palm cancels any pending draw stroke and switches to palm erase
+      if (p.handEraseMode && touchPointersRef.current.size >= 2) {
+        if (activeStrokeRef.current) {
+          activeStrokeRef.current = null;
+          activeDrawPointerIdRef.current = null;
+          predictedPointsRef.current = [];
+          clearLiveCanvasSync();
+        }
       }
 
       // Passive palm rejection ONLY when Hand-Erase Mode is OFF and contact is NOT broad palm
@@ -988,15 +1040,21 @@ export function CanvasDrawingLayer({
         );
       } else if (p.handEraseMode && e.pointerType === "touch") {
         const wide = isBroadPalmContact(e);
-        const contactSize = Math.max(e.width || 0, e.height || 0);
-        showCursorRingDirect(
-          e.clientX,
-          e.clientY,
-          wide
-            ? Math.max(26, Math.min(78, contactSize * 1.15))
-            : Math.max(14, Math.min(54, mmToLogicalPx(p.eraserSizeMm) * 0.78)),
-          wide ? "palm" : "hand"
-        );
+        if (wide) {
+          const contactSize = Math.max(
+            e.width || 0,
+            e.height || 0,
+            getPointerRadiusX(e) * 2
+          );
+          showCursorRingDirect(
+            e.clientX,
+            e.clientY,
+            Math.max(26, Math.min(78, contactSize * 1.15)),
+            "palm"
+          );
+        } else {
+          hideCursorRingDirect();
+        }
       } else {
         hideCursorRingDirect();
       }

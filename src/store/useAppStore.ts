@@ -67,9 +67,14 @@ interface AppState {
   eraserMode: EraserMode;
   eraserSizeMm: number;
   handEraseMode: boolean;
+  handEraseThresholdPx: number;
+  paperEdgeToEdge: boolean;
   canvasLocked: boolean;
   floatingPenEnabled: boolean;
   floatingPenPos: { x: number; y: number } | null;
+  floatingCalcEnabled: boolean;
+  floatingCalcPos: { x: number; y: number } | null;
+  calcAdUnlockUntil: number | null;
   toolbarDockPosition: ToolbarDockPosition;
   recentColors: string[];
 
@@ -122,11 +127,18 @@ interface AppState {
   setEraserSizeMm: (sizeMm: number) => void;
   toggleHandEraseMode: () => void;
   setHandEraseMode: (enabled: boolean) => void;
+  setHandEraseThresholdPx: (px: number) => void;
+  setPaperEdgeToEdge: (edgeToEdge: boolean) => void;
+  togglePaperEdgeToEdge: () => void;
   toggleCanvasLocked: () => void;
   setCanvasLocked: (locked: boolean) => void;
   toggleFloatingPen: () => void;
   setFloatingPenEnabled: (enabled: boolean) => void;
   setFloatingPenPos: (pos: { x: number; y: number } | null) => void;
+  toggleFloatingCalc: () => void;
+  setFloatingCalcEnabled: (enabled: boolean) => void;
+  setFloatingCalcPos: (pos: { x: number; y: number } | null) => void;
+  grantCalcAdUnlock: (durationMs?: number) => void;
   setToolbarDockPosition: (pos: ToolbarDockPosition) => void;
   toggleToolbarDockPosition: () => void;
 
@@ -214,9 +226,14 @@ export const useAppStore = create<AppState>()(
       eraserMode: "precision",
       eraserSizeMm: 12,
       handEraseMode: false,
+      handEraseThresholdPx: 18,
+      paperEdgeToEdge: true,
       canvasLocked: false,
       floatingPenEnabled: false,
       floatingPenPos: null,
+      floatingCalcEnabled: false,
+      floatingCalcPos: null,
+      calcAdUnlockUntil: null,
       toolbarDockPosition: "top",
       recentColors: [
         "#0F172A",
@@ -363,6 +380,13 @@ export const useAppStore = create<AppState>()(
       toggleHandEraseMode: () =>
         set((state) => ({ handEraseMode: !state.handEraseMode })),
       setHandEraseMode: (handEraseMode) => set({ handEraseMode }),
+      setHandEraseThresholdPx: (px) =>
+        set({
+          handEraseThresholdPx: Math.min(40, Math.max(8, Math.round(px))),
+        }),
+      setPaperEdgeToEdge: (paperEdgeToEdge) => set({ paperEdgeToEdge }),
+      togglePaperEdgeToEdge: () =>
+        set((state) => ({ paperEdgeToEdge: !state.paperEdgeToEdge })),
       toggleCanvasLocked: () =>
         set((state) => ({ canvasLocked: !state.canvasLocked })),
       setCanvasLocked: (canvasLocked) => set({ canvasLocked }),
@@ -371,6 +395,13 @@ export const useAppStore = create<AppState>()(
       setFloatingPenEnabled: (floatingPenEnabled) =>
         set({ floatingPenEnabled }),
       setFloatingPenPos: (floatingPenPos) => set({ floatingPenPos }),
+      toggleFloatingCalc: () =>
+        set((state) => ({ floatingCalcEnabled: !state.floatingCalcEnabled })),
+      setFloatingCalcEnabled: (floatingCalcEnabled) =>
+        set({ floatingCalcEnabled }),
+      setFloatingCalcPos: (floatingCalcPos) => set({ floatingCalcPos }),
+      grantCalcAdUnlock: (durationMs = 24 * 60 * 60 * 1000) =>
+        set({ calcAdUnlockUntil: Date.now() + durationMs }),
       setToolbarDockPosition: (toolbarDockPosition) =>
         set({ toolbarDockPosition }),
       toggleToolbarDockPosition: () =>
@@ -552,9 +583,14 @@ export const useAppStore = create<AppState>()(
         eraserMode: state.eraserMode,
         eraserSizeMm: state.eraserSizeMm,
         handEraseMode: state.handEraseMode,
+        handEraseThresholdPx: state.handEraseThresholdPx,
+        paperEdgeToEdge: state.paperEdgeToEdge,
         canvasLocked: state.canvasLocked,
         floatingPenEnabled: state.floatingPenEnabled,
         floatingPenPos: state.floatingPenPos,
+        floatingCalcEnabled: state.floatingCalcEnabled,
+        floatingCalcPos: state.floatingCalcPos,
+        calcAdUnlockUntil: state.calcAdUnlockUntil,
         toolbarDockPosition: state.toolbarDockPosition,
         recentColors: state.recentColors,
       }),

@@ -38,6 +38,20 @@ export interface NotebookRecord {
   updatedAt: number;
 }
 
+export interface PageStampRecord {
+  id: string;
+  kind: "calc-result" | "calc-graph" | "calc-table" | "calc-converter";
+  title: string;
+  expression?: string;
+  resultText: string;
+  imageDataUrl?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  createdAt: number;
+}
+
 export interface PageRecord {
   id: string;
   notebookId: string;
@@ -52,6 +66,7 @@ export interface PageRecord {
   isBookmarked?: boolean;
   bookmarkLabel?: string;
   textContent?: string;
+  stamps?: PageStampRecord[];
   createdAt: number;
   updatedAt: number;
 }
