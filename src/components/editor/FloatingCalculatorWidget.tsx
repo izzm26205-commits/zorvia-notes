@@ -209,10 +209,7 @@ export function FloatingCalculatorWidget({
         drag.originY + (e.clientY - drag.startY)
       );
       const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
-      const snapX =
-        raw.x + BUTTON_SIZE * 0.5 < vw * 0.5
-          ? EDGE_MARGIN
-          : Math.max(EDGE_MARGIN, vw - BUTTON_SIZE - EDGE_MARGIN);
+      const snapX = raw.x;
       setLiveBtnPos(null);
       onMoveButton({ x: Math.round(snapX), y: raw.y });
     } else {

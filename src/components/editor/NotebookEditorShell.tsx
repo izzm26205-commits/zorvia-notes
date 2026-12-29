@@ -451,7 +451,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
   const quickSwatches = useMemo(() => {
     const base = [activeDrawColor, ...recentColors, ...QUICK_TOOLBAR_COLORS];
-    return Array.from(new Set(base.map((c) => c.toUpperCase()))).slice(0, 4);
+    return Array.from(new Set(base.map((c) => c.toUpperCase()))).slice(0, 6);
   }, [activeDrawColor, recentColors]);
 
   useEffect(() => {
@@ -712,7 +712,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     setSaveState("saving");
     await replacePageStrokes(pageId, notebook.id, target);
     setSaveState("saved");
-    showToast(t.editor.canvas.undoDone);
+    // silent undo
   }, [activePage, notebook, undoStacks, showToast, t.editor.canvas.undoDone]);
 
   const handleRedo = useCallback(async () => {
@@ -742,7 +742,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     setSaveState("saving");
     await replacePageStrokes(pageId, notebook.id, target);
     setSaveState("saved");
-    showToast(t.editor.canvas.redoDone);
+    // silent redo
   }, [activePage, notebook, redoStacks, showToast, t.editor.canvas.redoDone]);
 
   const handleClearPageInk = useCallback(async () => {
