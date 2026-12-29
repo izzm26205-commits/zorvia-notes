@@ -552,3 +552,10 @@ button, [role="button"], a, input, select {
   -webkit-backdrop-filter: blur(6px) !important;
   backdrop-filter: blur(6px) !important;
 }
+
+
+canvas, [data-testid="eraser-cursor-ring"] {
+  transition: none !important;
+  animation: none !important;
+  will-change: transform;
+}
