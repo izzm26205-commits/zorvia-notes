@@ -353,6 +353,9 @@ function buildRoundCapPoints(
  * Traces and fills a single seamless variable-width ribbon polygon along a quadratic Bezier segment
  * (fromPt -> ctrlPt -> toPt) with smooth radius interpolation from fromRadius to toRadius.
  */
+const RIBBON_LEFT_POOL: Array<{ x: number; y: number }> = [];
+const RIBBON_RIGHT_POOL: Array<{ x: number; y: number }> = [];
+
 function fillTaperedQuadraticRibbon(
   ctx: CanvasRenderingContext2D,
   fromPt: StrokePoint,
@@ -372,9 +375,11 @@ function fillTaperedQuadraticRibbon(
     return;
   }
 
-  const steps = Math.max(4, Math.min(14, Math.ceil(approxLen / 2.2)));
-  const left: Array<{ x: number; y: number }> = [];
-  const right: Array<{ x: number; y: number }> = [];
+  const steps = Math.max(6, Math.min(36, Math.ceil(approxLen / 1.15)));
+  const left = RIBBON_LEFT_POOL;
+  const right = RIBBON_RIGHT_POOL;
+  left.length = 0;
+  right.length = 0;
   let startAngle = 0;
   let endAngle = 0;
 
