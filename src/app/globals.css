@@ -476,3 +476,55 @@ input[type="search"]::-webkit-search-results-decoration {
   transform: translateZ(0);
   backface-visibility: hidden;
 }
+
+/* Pro Color Studio gradient sliders */
+.zorvia-color-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 12px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+  touch-action: none;
+}
+
+[data-theme="light"] .zorvia-color-slider {
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+.zorvia-color-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid rgba(15, 23, 42, 0.55);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  cursor: grab;
+  transition: transform 0.1s ease;
+}
+
+.zorvia-color-slider::-webkit-slider-thumb:active {
+  cursor: grabbing;
+  transform: scale(1.14);
+}
+
+.zorvia-color-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid rgba(15, 23, 42, 0.55);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  cursor: grab;
+  transition: transform 0.1s ease;
+}
+
+.zorvia-color-slider::-moz-range-thumb:active {
+  cursor: grabbing;
+  transform: scale(1.14);
+}
+

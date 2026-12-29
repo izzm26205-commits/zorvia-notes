@@ -172,6 +172,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     mode: "add" | "edit";
   }>({ open: false, mode: "add" });
   const [paperSettingsOpen, setPaperSettingsOpen] = useState(false);
+  const [livePaperColor, setLivePaperColor] = useState<{
+    pageId: string;
+    hex: string;
+  } | null>(null);
   const [handErasePopoverOpen, setHandErasePopoverOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -237,6 +241,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const autoAppendBusyRef = useRef(false);
   const lastAutoAppendRef = useRef(0);
   const didInitialScrollRef = useRef(false);
+  const paperColorSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
 
   useEffect(() => {
     optimisticStrokesRef.current = optimisticStrokes;
@@ -444,8 +451,27 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (paperColorSaveTimerRef.current) {
+        clearTimeout(paperColorSaveTimerRef.current);
+      }
     };
   }, []);
+
+  const handleLivePaperColorChange = useCallback(
+    (hex: string) => {
+      const targetPageId = activePage?.id;
+      if (!targetPageId) return;
+      const upper = hex.toUpperCase();
+      setLivePaperColor({ pageId: targetPageId, hex: upper });
+      if (paperColorSaveTimerRef.current) {
+        clearTimeout(paperColorSaveTimerRef.current);
+      }
+      paperColorSaveTimerRef.current = setTimeout(() => {
+        updatePage(targetPageId, { backgroundColor: upper }).catch(() => {});
+      }, 90);
+    },
+    [activePage?.id]
+  );
 
   // Scroll to requested page once on initial load
   useEffect(() => {
@@ -1212,7 +1238,11 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     0,
     pages.findIndex((p) => p.id === activePage?.id)
   );
-  const darkPaper = isDarkPaperColor(activePage?.backgroundColor);
+  const effectivePaperBg =
+    activePage && livePaperColor?.pageId === activePage.id
+      ? livePaperColor.hex
+      : activePage?.backgroundColor;
+  const darkPaper = isDarkPaperColor(effectivePaperBg);
   const canUndo = activePage
     ? (undoStacks[activePage.id]?.length ?? 0) > 0
     : false;
@@ -2145,7 +2175,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           style={{
             touchAction: "none",
             backgroundColor:
-              activePage?.backgroundColor ??
+              effectivePaperBg ??
               getTemplateById(activePage?.templateId ?? notebook.templateId).defaultBg ??
               "#FFFFFF",
           }}
@@ -2154,7 +2184,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           {activePage && (
             <PaperBackgroundLayer
               templateId={activePage.templateId}
-              backgroundColor={activePage.backgroundColor}
+              backgroundColor={effectivePaperBg}
               spacingMm={activePage.paperSpacingMm}
               lineOpacity={activePage.paperLineOpacity}
               patternTransform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}
@@ -2478,9 +2508,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         open={paperSettingsOpen}
         pageCount={pages.length}
         templateId={activePage?.templateId ?? notebook.templateId}
-        backgroundColor={
-          activePage?.backgroundColor ?? notebook.paperColor ?? "#FFFFFF"
-        }
+        backgroundColor={effectivePaperBg ?? notebook.paperColor ?? "#FFFFFF"}
         spacingMm={
           activePage?.paperSpacingMm ??
           notebook.paperSpacingMm ??
@@ -2496,11 +2524,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         }
         paperEdgeToEdge={paperEdgeToEdge}
         onToggleEdgeToEdge={handleToggleEdgeToEdge}
+        onLiveColorChange={handleLivePaperColorChange}
+        onNotify={showToast}
         onOpenTemplateGallery={() =>
           setTemplateModal({ open: true, mode: "edit" })
         }
         onClose={() => setPaperSettingsOpen(false)}
         onApply={async (patch, scope) => {
+          if (paperColorSaveTimerRef.current) {
+            clearTimeout(paperColorSaveTimerRef.current);
+            paperColorSaveTimerRef.current = null;
+          }
+          setLivePaperColor(null);
           if (scope === "all") {
             await applyPaperSettingsToAllPages(notebook.id, patch);
             showToast(t.editor.paper.appliedAllToast);

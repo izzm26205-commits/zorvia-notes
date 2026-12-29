@@ -14,10 +14,14 @@ import { useTranslation } from "@/hooks/useTranslation";
 import type { PageOrientation } from "@/lib/db/zorviaDb";
 import {
   getTemplateById,
-  PAPER_COLORS,
   PAPER_STATS,
   SPACING_PRESETS,
 } from "@/lib/templates/paperCatalog";
+import { isLightColor } from "@/lib/brushes/colorUtils";
+import { ProColorStudio } from "@/components/editor/ProColorStudio";
+
+const PURE_WHITE = "#FFFFFF";
+const PURE_OLED_BLACK = "#0B0D12";
 
 interface PaperSettingsPopoverProps {
   open: boolean;
@@ -29,6 +33,8 @@ interface PaperSettingsPopoverProps {
   orientation: PageOrientation;
   paperEdgeToEdge: boolean;
   onToggleEdgeToEdge: () => void;
+  onLiveColorChange?: (hex: string) => void;
+  onNotify?: (msg: string) => void;
   onApply: (
     patch: {
       backgroundColor: string;
@@ -52,12 +58,15 @@ export function PaperSettingsPopover({
   orientation,
   paperEdgeToEdge,
   onToggleEdgeToEdge,
+  onLiveColorChange,
+  onNotify,
   onApply,
   onOpenTemplateGallery,
   onClose,
 }: PaperSettingsPopoverProps) {
   if (!open) return null;
-  const resetKey = `${templateId}-${backgroundColor}-${spacingMm}-${lineOpacity}-${orientation}`;
+  // Omit backgroundColor from resetKey so dragging the custom wheel never remounts the picker
+  const resetKey = `${templateId}-${spacingMm}-${lineOpacity}-${orientation}`;
   return (
     <PaperSettingsPopoverInner
       key={resetKey}
@@ -69,6 +78,8 @@ export function PaperSettingsPopover({
       orientation={orientation}
       paperEdgeToEdge={paperEdgeToEdge}
       onToggleEdgeToEdge={onToggleEdgeToEdge}
+      onLiveColorChange={onLiveColorChange}
+      onNotify={onNotify}
       onApply={onApply}
       onOpenTemplateGallery={onOpenTemplateGallery}
       onClose={onClose}
@@ -85,6 +96,8 @@ function PaperSettingsPopoverInner({
   orientation,
   paperEdgeToEdge,
   onToggleEdgeToEdge,
+  onLiveColorChange,
+  onNotify,
   onApply,
   onOpenTemplateGallery,
   onClose,
@@ -92,11 +105,24 @@ function PaperSettingsPopoverInner({
   const { t, locale } = useTranslation();
   const tpl = getTemplateById(templateId);
 
-  const [color, setColor] = useState(backgroundColor || tpl.defaultBg || "#FFFFFF");
+  const [color, setColor] = useState(
+    (backgroundColor || tpl.defaultBg || PURE_WHITE).toUpperCase()
+  );
+  const [customPickerOpen, setCustomPickerOpen] = useState(false);
   const [spacing, setSpacing] = useState(spacingMm);
   const [opacity, setOpacity] = useState(lineOpacity);
   const [orient, setOrient] = useState<PageOrientation>(orientation);
   const [applying, setApplying] = useState(false);
+
+  const isWhite = color === PURE_WHITE;
+  const isOledBlack = color === PURE_OLED_BLACK;
+  const isCustomColor = !isWhite && !isOledBlack;
+
+  const selectPaperColor = (hex: string) => {
+    const upper = hex.toUpperCase();
+    setColor(upper);
+    onLiveColorChange?.(upper);
+  };
 
   const handleApply = async (scope: "current" | "all") => {
     setApplying(true);
@@ -121,7 +147,7 @@ function PaperSettingsPopoverInner({
       data-testid="paper-settings-popover"
       role="dialog"
       aria-label={t.editor.paper.settingsTitle}
-      className="fixed inset-x-3 top-16 sm:inset-x-auto sm:end-4 sm:w-[340px] z-[60] zorvia-dropdown rounded-3xl p-4 space-y-4 shadow-2xl border border-[var(--border-glass)]"
+      className="fixed inset-x-3 top-16 sm:inset-x-auto sm:end-4 sm:w-[348px] max-h-[calc(100vh-5rem)] overflow-y-auto z-[60] zorvia-dropdown rounded-3xl p-4 space-y-4 shadow-2xl border border-[var(--border-glass)]"
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
@@ -142,7 +168,7 @@ function PaperSettingsPopoverInner({
           type="button"
           onClick={onClose}
           aria-label={t.common.close}
-          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-violet-500/15 cursor-pointer"
+          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-violet-500/15 cursor-pointer shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
@@ -238,56 +264,115 @@ function PaperSettingsPopoverInner({
         </span>
       </button>
 
-      {/* Paper Base Color / Tint */}
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="font-bold text-[var(--text-secondary)]">
-            {t.editor.paper.baseColorLabel}
-          </span>
-          <span className="font-mono text-[10px] text-[var(--text-muted)] uppercase">
-            {color}
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {PAPER_COLORS.map((c) => {
-            const active = color.toLowerCase() === c.hex.toLowerCase();
-            return (
-              <button
-                key={c.id}
-                type="button"
-                title={locale === "ar" ? c.nameAr : c.nameEn}
-                onClick={() => setColor(c.hex)}
-                className={`w-6 h-6 rounded-full border flex items-center justify-center transition-transform cursor-pointer ${
-                  active
-                    ? "scale-110 ring-2 ring-violet-500 border-violet-500"
-                    : "border-slate-400/50 hover:scale-105"
-                }`}
-                style={{ backgroundColor: c.hex }}
+      {/* Paper Color Picker — STRICTLY 3 ICONS ONLY: Pure White, Pure OLED Black, Custom Spectrum Wheel */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[11px] font-bold text-[var(--text-secondary)] whitespace-nowrap">
+              {t.editor.paper.baseColorLabel}
+            </span>
+            <span className="font-mono text-[10px] text-[var(--text-muted)] uppercase">
+              {color}
+            </span>
+          </div>
+
+          <div
+            data-testid="paper-color-icons"
+            className="flex items-center gap-2 shrink-0"
+          >
+            {/* 1. Pure White (#FFFFFF) */}
+            <button
+              type="button"
+              data-testid="paper-color-white"
+              title={t.editor.paper.paperWhite}
+              aria-label={t.editor.paper.paperWhite}
+              aria-pressed={isWhite}
+              onClick={() => selectPaperColor(PURE_WHITE)}
+              className={`w-7 h-7 rounded-full border flex items-center justify-center transition-transform cursor-pointer shadow-sm ${
+                isWhite
+                  ? "scale-110 ring-2 ring-violet-500 border-violet-500"
+                  : "border-slate-400/60 hover:scale-105"
+              }`}
+              style={{ backgroundColor: PURE_WHITE }}
+            >
+              {isWhite && <Check className="w-3.5 h-3.5 text-slate-900" />}
+            </button>
+
+            {/* 2. Pure OLED Black (#0B0D12) */}
+            <button
+              type="button"
+              data-testid="paper-color-oled-black"
+              title={t.editor.paper.paperOledBlack}
+              aria-label={t.editor.paper.paperOledBlack}
+              aria-pressed={isOledBlack}
+              onClick={() => selectPaperColor(PURE_OLED_BLACK)}
+              className={`w-7 h-7 rounded-full border flex items-center justify-center transition-transform cursor-pointer shadow-sm ${
+                isOledBlack
+                  ? "scale-110 ring-2 ring-violet-500 border-violet-400"
+                  : "border-white/30 hover:scale-105"
+              }`}
+              style={{ backgroundColor: PURE_OLED_BLACK }}
+            >
+              {isOledBlack && <Check className="w-3.5 h-3.5 text-white" />}
+            </button>
+
+            {/* 3. Rainbow/Spectrum Custom Color Wheel Icon */}
+            <button
+              type="button"
+              data-testid="paper-color-custom-wheel"
+              title={t.editor.paper.customColorLabel}
+              aria-label={t.editor.paper.customColorLabel}
+              aria-expanded={customPickerOpen}
+              onClick={() => setCustomPickerOpen((v) => !v)}
+              className={`w-7 h-7 rounded-full p-[2px] flex items-center justify-center transition-transform cursor-pointer shadow-sm ${
+                customPickerOpen || isCustomColor
+                  ? "scale-110 ring-2 ring-violet-500"
+                  : "hover:scale-105"
+              }`}
+              style={{
+                background:
+                  "conic-gradient(#f43f5e, #f59e0b, #eab308, #22c55e, #06b6d4, #6366f1, #a855f7, #f43f5e)",
+              }}
+            >
+              <span
+                className="w-full h-full rounded-full flex items-center justify-center border border-white/80"
+                style={{
+                  backgroundColor: isCustomColor ? color : "transparent",
+                }}
               >
-                {active && (
+                {isCustomColor && (
                   <Check
-                    className={`w-3 h-3 ${c.isDark ? "text-white" : "text-slate-900"}`}
+                    className={`w-3 h-3 ${
+                      isLightColor(color) ? "text-slate-900" : "text-white"
+                    }`}
                   />
                 )}
-              </button>
-            );
-          })}
-          <label
-            title={t.editor.paper.customColorLabel}
-            className="w-6 h-6 rounded-full border border-dashed border-violet-400/70 overflow-hidden cursor-pointer relative shrink-0"
-            style={{
-              background:
-                "conic-gradient(#f43f5e, #f59e0b, #eab308, #22c55e, #06b6d4, #6366f1, #a855f7, #f43f5e)",
-            }}
-          >
-            <input
-              type="color"
-              value={color.length === 7 ? color : "#FFFFFF"}
-              onChange={(e) => setColor(e.target.value.toUpperCase())}
-              className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
-            />
-          </label>
+              </span>
+            </button>
+          </div>
         </div>
+
+        {/* Expanded Full-Spectrum Custom Color & Shade Studio (Applies Immediately to Infinite Paper) */}
+        {customPickerOpen && (
+          <div className="rounded-2xl border border-violet-400/35 bg-[var(--bg-canvas-secondary)]/85 p-3 space-y-2">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="font-bold text-violet-600 dark:text-violet-300">
+                {t.editor.paper.customColorLabel}
+              </span>
+              <span className="text-[var(--text-muted)]">
+                {t.editor.paper.paperLiveApplied}
+              </span>
+            </div>
+            <ProColorStudio
+              color={color}
+              onChange={selectPaperColor}
+              compact
+              showFavorites
+              onNotify={onNotify}
+              testId="paper-pro-color-studio"
+            />
+          </div>
+        )}
       </div>
 
       {/* Line / Grid Spacing (6mm / 8mm / 10mm / Custom) */}
