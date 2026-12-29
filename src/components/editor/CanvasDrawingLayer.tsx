@@ -678,6 +678,7 @@ export function CanvasDrawingLayer({
     let sy = y;
     if (prevPt) {
       const d = Math.hypot(x - prevPt.x, y - prevPt.y);
+      if (d < 0.08 && Math.abs(performance.now() - prevPt.timestamp) < 1.5) return null as unknown as StrokePoint;
       if (d < 0.85) {
         sx = prevPt.x + (x - prevPt.x) * 0.72;
         sy = prevPt.y + (y - prevPt.y) * 0.72;
