@@ -8,6 +8,7 @@ import {
   type BrushPressureCurve,
 } from "@/lib/brushes/penCatalog";
 import {
+  computeSmoothInkRadius,
   doesCircleHitStroke,
   renderLiveDot,
   renderLiveSegment,
@@ -25,7 +26,7 @@ export type ActiveEraseKind = "none" | "standard" | "palm" | "hand";
 export interface CanvasDrawingLayerProps {
   pageId: string;
   notebookId: string;
-  logicalWidth: number;
+  logicalWidth: number
   logicalHeight: number;
   panX?: number;
   panY?: number;
@@ -74,8 +75,21 @@ export interface CanvasDrawingLayerProps {
 }
 
 const DEFAULT_PALM_THRESHOLD_PX = 12;
+const SIDE_OF_HAND_MIN_DIM_PX = 10;
+const HAND_BLADE_MIN_SEP_PX = 35;
+const HAND_BLADE_MAX_SEP_PX = 180;
+const PINCH_ZOOM_DELTA_THRESHOLD_PX = 18;
 const STYLUS_RECENCY_MS = 15000;
 const TWO_FINGER_MIN_SEP_PX = 24;
+
+interface TouchContactSample { w?: number; h?: number; rx?: number; ry?: number;
+  x: number;
+  y: number;
+  
+  
+  
+  
+}
 
 interface PointerWithRadius {
   pointerType?: string;
@@ -161,7 +175,7 @@ export function CanvasDrawingLayer({
   const cachedRectRef = useRef<{
     left: number;
     top: number;
-    width: number;
+    width: number
     height: number;
   }>({ left: 0, top: 0, width: Math.max(1, logicalWidth), height: Math.max(1, logicalHeight) });
 
@@ -169,10 +183,12 @@ export function CanvasDrawingLayer({
   const strokesRef = useRef<StrokeRecord[]>(strokes);
   const workingStrokesRef = useRef<StrokeRecord[]>(strokes);
   const activeStrokeRef = useRef<StrokeRecord | null>(null);
-  // Tracks the last midpoint endpoint drawn on the unbuffered live canvas for O(1) curve chaining
+  // Tracks the last midpoint endpoint, radius, and EMA velocity on the unbuffered live canvas
   const liveMidRef = useRef<StrokePoint | null>(null);
+  const liveLastRadiusRef = useRef<number>(1.5);
+  const liveSpeedRef = useRef<number>(0);
 
-  // Independent multi-pointer tracking & strict 2-finger gesture lockout
+  // Independent multi-pointer tracking & strict gesture disambiguation
   const activeDrawPointerIdRef = useRef<number | null>(null);
   const activeErasePointerIdRef = useRef<number | null>(null);
   const activePanPointerIdRef = useRef<number | null>(null);
@@ -186,11 +202,17 @@ export function CanvasDrawingLayer({
   const rafCommittedRef = useRef<number | null>(null);
   const rafLiveRef = useRef<number | null>(null);
 
-  // Strict gesture disambiguation: 2 distinct fingers (sep > 24px) ALWAYS pinch/pan & LOCK OUT erasing
-  const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(
+  // Strict gesture disambiguation: 3+ touches or side-of-hand blade wipe vs 2-finger pinch-zoom/pan
+  const touchPointersRef = useRef<Map<number, TouchContactSample>>(
     new Map()
   );
   const twoFingerGestureActiveRef = useRef<boolean>(false);
+  const handBladeStateRef = useRef<{
+    initialSep: number;
+    initialCx: number;
+    initialCy: number;
+    startedAt: number;
+  } | null>(null);
   const lastPinchRef = useRef<{
     dist: number;
     cx: number;

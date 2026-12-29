@@ -308,6 +308,134 @@ function renderUniformPath(
   ctx.restore();
 }
 
+/**
+ * Computes a smooth, organic half-width (radius) with velocity thinning and optional start/end tapers.
+ */
+export function computeSmoothInkRadius(
+  baseWidth: number,
+  stroke: StrokeRecord,
+  brush: BrushDefinition,
+  pt: StrokePoint,
+  smoothedSpeed: number,
+  taperScale = 1
+): number {
+  const curve = stroke.pressureCurve ?? brush.pressureCurve;
+  const sensitivity = stroke.pressureSensitivity ?? brush.pressureSensitivity;
+  const curvedP = applyPressureCurve(pt.pressure, curve);
+  const pressureScale = 1 + (curvedP - 0.5) * 1.12 * sensitivity;
+  const tilt = getTiltMagnitude(pt.tiltX, pt.tiltY);
+  const tiltScale = 1 + tilt * 1.35 * brush.tiltSensitivity;
+  // Natural velocity thinning even for brushes with mild velocityTaper
+  const effectiveTaper = Math.max(0.18, brush.velocityTaper);
+  const speedNorm = Math.min(1, smoothedSpeed / 2.4);
+  const velocityScale = Math.max(0.54, 1 - speedNorm * 0.42 * effectiveTaper);
+  return Math.max(0.35, baseWidth * 0.5 * pressureScale * tiltScale * velocityScale * taperScale);
+}
+
+function buildRoundCapPoints(
+  cx: number,
+  cy: number,
+  startAngle: number,
+  endAngle: number,
+  radius: number,
+  steps = 7
+): Array<{ x: number; y: number }> {
+  const pts: Array<{ x: number; y: number }> = [];
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const a = startAngle + (endAngle - startAngle) * t;
+    pts.push({ x: cx + Math.cos(a) * radius, y: cy + Math.sin(a) * radius });
+  }
+  return pts;
+}
+
+/**
+ * Traces and fills a single seamless variable-width ribbon polygon along a quadratic Bezier segment
+ * (fromPt -> ctrlPt -> toPt) with smooth radius interpolation from fromRadius to toRadius.
+ */
+function fillTaperedQuadraticRibbon(
+  ctx: CanvasRenderingContext2D,
+  fromPt: StrokePoint,
+  ctrlPt: StrokePoint,
+  toPt: StrokePoint,
+  fromRadius: number,
+  toRadius: number
+) {
+  const approxLen =
+    Math.hypot(ctrlPt.x - fromPt.x, ctrlPt.y - fromPt.y) +
+    Math.hypot(toPt.x - ctrlPt.x, toPt.y - ctrlPt.y);
+
+  if (approxLen < 0.25) {
+    ctx.beginPath();
+    ctx.arc(toPt.x, toPt.y, Math.max(0.35, toRadius), 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+
+  const steps = Math.max(4, Math.min(14, Math.ceil(approxLen / 2.2)));
+  const left: Array<{ x: number; y: number }> = [];
+  const right: Array<{ x: number; y: number }> = [];
+  let startAngle = 0;
+  let endAngle = 0;
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const omt = 1 - t;
+    const x = omt * omt * fromPt.x + 2 * omt * t * ctrlPt.x + t * t * toPt.x;
+    const y = omt * omt * fromPt.y + 2 * omt * t * ctrlPt.y + t * t * toPt.y;
+
+    // Analytical tangent of quadratic Bezier
+    let tx = 2 * omt * (ctrlPt.x - fromPt.x) + 2 * t * (toPt.x - ctrlPt.x);
+    let ty = 2 * omt * (ctrlPt.y - fromPt.y) + 2 * t * (toPt.y - ctrlPt.y);
+    const tLen = Math.hypot(tx, ty);
+    if (tLen < 1e-4) {
+      tx = toPt.x - fromPt.x;
+      ty = toPt.y - fromPt.y;
+    }
+    const nLen = Math.hypot(tx, ty) || 1;
+    const nx = -ty / nLen;
+    const ny = tx / nLen;
+
+    // Smoothstep radius interpolation eliminates beading at segment joins
+    const ease = t * t * (3 - 2 * t);
+    const r = Math.max(0.35, fromRadius + (toRadius - fromRadius) * ease);
+
+    left.push({ x: x + nx * r, y: y + ny * r });
+    right.push({ x: x - nx * r, y: y - ny * r });
+
+    if (i === 0) startAngle = Math.atan2(ny, nx);
+    if (i === steps) endAngle = Math.atan2(ny, nx);
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(left[0].x, left[0].y);
+  for (let i = 1; i < left.length; i++) {
+    ctx.lineTo(left[i].x, left[i].y);
+  }
+  // Smooth semicircular end cap (left -> right)
+  const endCap = buildRoundCapPoints(toPt.x, toPt.y, endAngle, endAngle - Math.PI, toRadius, 6);
+  for (let i = 0; i < endCap.length; i++) {
+    ctx.lineTo(endCap[i].x, endCap[i].y);
+  }
+  for (let i = right.length - 1; i >= 0; i--) {
+    ctx.lineTo(right[i].x, right[i].y);
+  }
+  // Smooth semicircular start cap (right -> left)
+  const startCap = buildRoundCapPoints(
+    fromPt.x,
+    fromPt.y,
+    startAngle - Math.PI,
+    startAngle - Math.PI * 2,
+    fromRadius,
+    6
+  );
+  for (let i = 0; i < startCap.length; i++) {
+    ctx.lineTo(startCap[i].x, startCap[i].y);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
 function renderVariableRound(
   ctx: CanvasRenderingContext2D,
   stroke: StrokeRecord,
@@ -323,7 +451,8 @@ function renderVariableRound(
     return;
   }
 
-  const pts = interpolatePoints(rawPts, Math.max(2, Math.min(5, stroke.width * 0.55)));
+  // Smooth Catmull-Rom dense samples eliminate all angular kinks on curves
+  const pts = interpolatePoints(rawPts, Math.max(1.8, Math.min(4.2, stroke.width * 0.42)));
   ctx.save();
   ctx.globalAlpha = stroke.opacity;
   ctx.globalCompositeOperation = getEffectiveComposite(stroke, brush, isDarkPaper);
@@ -339,7 +468,7 @@ function renderVariableRound(
   }
 
   if (pts.length === 1) {
-    const r = resolveSegmentWidth(stroke.width, stroke, brush, pts[0], 0) * 0.5;
+    const r = computeSmoothInkRadius(stroke.width, stroke, brush, pts[0], 0, 1);
     ctx.beginPath();
     ctx.arc(pts[0].x, pts[0].y, r, 0, Math.PI * 2);
     ctx.fill();
@@ -347,18 +476,111 @@ function renderVariableRound(
     return;
   }
 
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    const dist = Math.hypot(b.x - a.x, b.y - a.y);
-    const dt = Math.max(1, b.timestamp - a.timestamp);
-    const speed = dist / dt;
-    ctx.lineWidth = resolveSegmentWidth(stroke.width, stroke, brush, b, speed);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+  // Build smoothed radii along the entire curve with natural start & end velocity tapers
+  const n = pts.length;
+  const radii = new Array<number>(n);
+  const startTaperSpan = Math.min(10, Math.max(3, Math.round(n * 0.12)));
+  const endTaperSpan = Math.min(14, Math.max(4, Math.round(n * 0.16)));
+
+  let emaSpeed = 0;
+  for (let i = 0; i < n; i++) {
+    if (i > 0) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const dt = Math.max(1, b.timestamp - a.timestamp);
+      const instSpeed = dist / dt;
+      emaSpeed = i === 1 ? instSpeed : emaSpeed * 0.72 + instSpeed * 0.28;
+    }
+
+    let taper = 1;
+    if (i < startTaperSpan) {
+      const u = i / startTaperSpan;
+      taper = Math.min(taper, 0.74 + 0.26 * (1 - (1 - u) * (1 - u)));
+    }
+    const distFromEnd = n - 1 - i;
+    if (distFromEnd < endTaperSpan) {
+      const u = distFromEnd / endTaperSpan;
+      // Faster exit flicks produce a sleeker, finer tail
+      const minEnd = emaSpeed > 0.75 ? 0.36 : 0.62;
+      taper = Math.min(taper, minEnd + (1 - minEnd) * Math.sqrt(u));
+    }
+
+    radii[i] = computeSmoothInkRadius(stroke.width, stroke, brush, pts[i], emaSpeed, taper);
   }
+
+  // Construct ONE unified closed polygon outline (left edge forward, round end cap, right edge back, round start cap)
+  const left: Array<{ x: number; y: number }> = [];
+  const right: Array<{ x: number; y: number }> = [];
+  let prevNx = 0;
+  let prevNy = -1;
+  let startAngle = 0;
+  let endAngle = 0;
+
+  for (let i = 0; i < n; i++) {
+    const pPrev = pts[Math.max(0, i - 1)];
+    const pNext = pts[Math.min(n - 1, i + 1)];
+    const tx = pNext.x - pPrev.x;
+    const ty = pNext.y - pPrev.y;
+    const len = Math.hypot(tx, ty);
+    let nx = prevNx;
+    let ny = prevNy;
+    if (len > 1e-4) {
+      nx = -ty / len;
+      ny = tx / len;
+      prevNx = nx;
+      prevNy = ny;
+    }
+    const r = radii[i];
+    left.push({ x: pts[i].x + nx * r, y: pts[i].y + ny * r });
+    right.push({ x: pts[i].x - nx * r, y: pts[i].y - ny * r });
+    if (i === 0) startAngle = Math.atan2(ny, nx);
+    if (i === n - 1) endAngle = Math.atan2(ny, nx);
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(left[0].x, left[0].y);
+  for (let i = 1; i < n - 1; i++) {
+    const mx = (left[i].x + left[i + 1].x) * 0.5;
+    const my = (left[i].y + left[i + 1].y) * 0.5;
+    ctx.quadraticCurveTo(left[i].x, left[i].y, mx, my);
+  }
+  ctx.lineTo(left[n - 1].x, left[n - 1].y);
+
+  const endCap = buildRoundCapPoints(
+    pts[n - 1].x,
+    pts[n - 1].y,
+    endAngle,
+    endAngle - Math.PI,
+    radii[n - 1],
+    7
+  );
+  for (let i = 0; i < endCap.length; i++) {
+    ctx.lineTo(endCap[i].x, endCap[i].y);
+  }
+
+  ctx.lineTo(right[n - 1].x, right[n - 1].y);
+  for (let i = n - 2; i >= 1; i--) {
+    const mx = (right[i].x + right[i - 1].x) * 0.5;
+    const my = (right[i].y + right[i - 1].y) * 0.5;
+    ctx.quadraticCurveTo(right[i].x, right[i].y, mx, my);
+  }
+  ctx.lineTo(right[0].x, right[0].y);
+
+  const startCap = buildRoundCapPoints(
+    pts[0].x,
+    pts[0].y,
+    startAngle - Math.PI,
+    startAngle - Math.PI * 2,
+    radii[0],
+    7
+  );
+  for (let i = 0; i < startCap.length; i++) {
+    ctx.lineTo(startCap[i].x, startCap[i].y);
+  }
+
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
 }
 
@@ -1147,12 +1369,13 @@ export function renderStroke(
 /**
  * Draws the initial contact dot onto the unbuffered active live canvas at alpha = 1
  * (layer opacity & blend mode are applied via GPU-composited CSS on the live canvas).
+ * Returns the initial ink radius so the first incremental segment welds seamlessly.
  */
 export function renderLiveDot(
   ctx: CanvasRenderingContext2D,
   stroke: StrokeRecord,
   pt: StrokePoint
-) {
+): number {
   const brush = getBrushById(stroke.brushId);
   const style = (stroke.renderStyle ?? brush.renderStyle ?? "standard") as BrushRenderStyle;
   const isChisel =
@@ -1169,37 +1392,41 @@ export function renderLiveDot(
   ctx.globalCompositeOperation = "source-over";
   ctx.fillStyle = stroke.color;
 
+  let radius = computeSmoothInkRadius(stroke.width, stroke, brush, pt, 0, 0.78);
   if (isChisel) {
     const angleRad = ((stroke.nibAngleDeg ?? brush.nibAngleDeg ?? 45) * Math.PI) / 180;
     const ratio = stroke.nibRatio ?? brush.nibRatio ?? 0.22;
     const w = resolveSegmentWidth(stroke.width, stroke, brush, pt, 0);
+    radius = w * 0.5;
     const halfLen = w * 0.52;
     const halfThick = Math.max(0.8, w * ratio * 0.5);
     ctx.translate(pt.x, pt.y);
     ctx.rotate(angleRad);
     ctx.fillRect(-halfLen, -halfThick, halfLen * 2, halfThick * 2);
   } else {
-    const r = resolveSegmentWidth(stroke.width, stroke, brush, pt, 0) * 0.5;
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, Math.max(0.5, r), 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, Math.max(0.35, radius), 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
+  return radius;
 }
 
 /**
  * O(1) incremental live segment renderer for pointermove.
- * Draws ONLY the newest curve segment directly onto the desynchronized active canvas
- * (no clearRect, no full-stroke re-interpolation, zero double-alpha joints when paired
- * with CSS opacity on the live canvas element).
+ * Draws ONLY the newest tapered variable-width Bezier ribbon polygon directly onto
+ * the desynchronized active canvas (no clearRect, no full-stroke re-interpolation,
+ * zero double-alpha joints when paired with CSS opacity on the live canvas element).
  */
 export function renderLiveSegment(
   ctx: CanvasRenderingContext2D,
   stroke: StrokeRecord,
   fromPt: StrokePoint,
   ctrlPt: StrokePoint,
-  toPt: StrokePoint
-) {
+  toPt: StrokePoint,
+  fromRadius?: number,
+  toRadius?: number
+): number {
   const brush = getBrushById(stroke.brushId);
   const style = (stroke.renderStyle ?? brush.renderStyle ?? "standard") as BrushRenderStyle;
   const isChisel =
@@ -1214,23 +1441,29 @@ export function renderLiveSegment(
   const dist = Math.hypot(toPt.x - fromPt.x, toPt.y - fromPt.y);
   const dt = Math.max(1, toPt.timestamp - fromPt.timestamp);
   const speed = dist / dt;
-  const segWidth = resolveSegmentWidth(stroke.width, stroke, brush, toPt, speed);
+  const rStart =
+    fromRadius ?? computeSmoothInkRadius(stroke.width, stroke, brush, fromPt, speed, 1);
+  const rEnd =
+    toRadius ?? computeSmoothInkRadius(stroke.width, stroke, brush, toPt, speed, 1);
 
   ctx.save();
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = "source-over";
   ctx.strokeStyle = stroke.color;
   ctx.fillStyle = stroke.color;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
 
   if (isChisel) {
     const angleRad = ((stroke.nibAngleDeg ?? brush.nibAngleDeg ?? 45) * Math.PI) / 180;
     const ratio = stroke.nibRatio ?? brush.nibRatio ?? 0.22;
     const cosA = Math.cos(angleRad);
     const sinA = Math.sin(angleRad);
-    const w1 = resolveSegmentWidth(stroke.width, stroke, brush, fromPt, speed);
+    const w1 = rStart * 2;
+    const w2 = rEnd * 2;
     const halfLen1 = w1 * 0.52;
-    const halfLen2 = segWidth * 0.52;
-    const halfThick = Math.max(0.8, Math.max(w1, segWidth) * ratio * 0.5);
+    const halfLen2 = w2 * 0.52;
+    const halfThick = Math.max(0.8, Math.max(w1, w2) * ratio * 0.5);
     const dx1 = cosA * halfLen1;
     const dy1 = sinA * halfLen1;
     const dx2 = cosA * halfLen2;
@@ -1253,25 +1486,28 @@ export function renderLiveSegment(
     ctx.lineTo(toPt.x + dx2, toPt.y + dy2);
     ctx.stroke();
   } else {
+    const dash = stroke.dashPattern ?? brush.dashPattern;
+    const isDashed = brush.tipGeometry === "dashed" && dash && dash.length >= 2;
     const glowBlur = stroke.glowBlur ?? brush.glowBlur ?? 0;
     if (glowBlur > 0) {
       ctx.shadowColor = stroke.color;
       ctx.shadowBlur = Math.min(18, glowBlur);
     }
-    const dash = stroke.dashPattern ?? brush.dashPattern;
-    if (brush.tipGeometry === "dashed" && dash && dash.length >= 2) {
+
+    if (isDashed) {
       ctx.setLineDash(dash.map((mult) => Math.max(1.5, mult * stroke.width)));
+      ctx.lineWidth = Math.max(0.7, (rStart + rEnd));
+      ctx.beginPath();
+      ctx.moveTo(fromPt.x, fromPt.y);
+      ctx.quadraticCurveTo(ctrlPt.x, ctrlPt.y, toPt.x, toPt.y);
+      ctx.stroke();
+    } else {
+      fillTaperedQuadraticRibbon(ctx, fromPt, ctrlPt, toPt, rStart, rEnd);
     }
-    ctx.lineWidth = segWidth;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    ctx.moveTo(fromPt.x, fromPt.y);
-    ctx.quadraticCurveTo(ctrlPt.x, ctrlPt.y, toPt.x, toPt.y);
-    ctx.stroke();
   }
 
   ctx.restore();
+  return rEnd;
 }
 
 export interface WorldViewport {
