@@ -1,4 +1,5 @@
 "use client";
+import { BarcodeQrScannerModal } from "@/components/editor/BarcodeQrScannerModal";
 import { ProToolsSuite } from "./ProToolsSuite";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
@@ -175,6 +176,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     mode: "add" | "edit";
   }>({ open: false, mode: "add" });
   const [paperSettingsOpen, setPaperSettingsOpen] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
   const [livePaperColor, setLivePaperColor] = useState<{
     pageId: string;
     hex: string;
@@ -2543,7 +2545,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       />
 
       {/* Toggleable Draggable Edge-Snapping Floating Multi-Model Calculator Suite */}
-      <ProToolsSuite locale={locale} isVip={true} onActivateTextTool={() => setActiveTool("text")} />
+      <button type="button" onClick={() => setQrModalOpen(true)} title="قارئ الباركود و QR" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-violet-400">QR</button>
+              <ProToolsSuite locale={locale} isVip={true} onActivateTextTool={() => setActiveTool("text")} />
       <FloatingCalculatorWidget
         enabled={floatingCalcEnabled}
         position={floatingCalcPos}
@@ -2628,7 +2631,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       )}
 
       {/* Paper Settings Popover (Edge-to-Edge Toggle, Color Tint, Spacing, Opacity, Orientation, Current/All Pages) */}
-      <PaperSettingsPopover
+      <BarcodeQrScannerModal open={qrModalOpen} onClose={() => setQrModalOpen(false)} onInsertText={(txt) => { navigator.clipboard?.writeText(txt); showToast("تم نسخ محتوى QR/الباركود وجاهز للصق في الورقة"); }} />
+        <PaperSettingsPopover
         open={paperSettingsOpen}
         pageCount={pages.length}
         templateId={activePage?.templateId ?? notebook.templateId}
