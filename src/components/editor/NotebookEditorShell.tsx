@@ -1,4 +1,5 @@
 "use client";
+import { SmartDocumentScannerModal } from "@/components/editor/SmartDocumentScannerModal";
 import { AudioLectureRecorderModal } from "@/components/editor/AudioLectureRecorderModal";
 import { BarcodeQrScannerModal } from "@/components/editor/BarcodeQrScannerModal";
 import { ProToolsSuite } from "./ProToolsSuite";
@@ -179,6 +180,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const [paperSettingsOpen, setPaperSettingsOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [audioModalOpen, setAudioModalOpen] = useState(false);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
   const [livePaperColor, setLivePaperColor] = useState<{
     pageId: string;
     hex: string;
@@ -2549,6 +2551,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       {/* Toggleable Draggable Edge-Snapping Floating Multi-Model Calculator Suite */}
       <button type="button" onClick={() => setQrModalOpen(true)} title="قارئ الباركود و QR" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-violet-400">QR</button>
               <button type="button" onClick={() => setAudioModalOpen(true)} title="مسجل الصوت" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-rose-400">🎙️</button>
+              <button type="button" onClick={() => setScanModalOpen(true)} title="كاميرا السبورة والكتب" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-sky-400">📷</button>
               <ProToolsSuite locale={locale} isVip={true} onActivateTextTool={() => setActiveTool("text")} />
       <FloatingCalculatorWidget
         enabled={floatingCalcEnabled}
@@ -2634,7 +2637,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       )}
 
       {/* Paper Settings Popover (Edge-to-Edge Toggle, Color Tint, Spacing, Opacity, Orientation, Current/All Pages) */}
-      <AudioLectureRecorderModal open={audioModalOpen} onClose={() => setAudioModalOpen(false)} />
+      <SmartDocumentScannerModal open={scanModalOpen} onClose={() => setScanModalOpen(false)} />
+        <AudioLectureRecorderModal open={audioModalOpen} onClose={() => setAudioModalOpen(false)} />
         <BarcodeQrScannerModal open={qrModalOpen} onClose={() => setQrModalOpen(false)} onInsertText={(txt) => { navigator.clipboard?.writeText(txt); showToast("تم نسخ محتوى QR/الباركود وجاهز للصق في الورقة"); }} />
         <PaperSettingsPopover
         open={paperSettingsOpen}
