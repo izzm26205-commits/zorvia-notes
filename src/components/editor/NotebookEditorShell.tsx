@@ -1,4 +1,5 @@
 "use client";
+import { ProToolsSuite } from "./ProToolsSuite";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -2542,6 +2543,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       />
 
       {/* Toggleable Draggable Edge-Snapping Floating Multi-Model Calculator Suite */}
+      <ProToolsSuite locale={locale} isVip={true} onActivateTextTool={() => setActiveTool("text")} />
       <FloatingCalculatorWidget
         enabled={floatingCalcEnabled}
         position={floatingCalcPos}
