@@ -586,11 +586,7 @@ export function CanvasDrawingLayer({
   }, [applyLiveLayerStyle, clearPredictedCanvasSync, getOrInitContexts]);
 
   const scheduleLiveRedraw = useCallback(() => {
-    if (rafLiveRef.current !== null) return;
-    rafLiveRef.current = requestAnimationFrame(() => {
-      rafLiveRef.current = null;
-      drawLiveStrokeSync();
-    });
+    drawLiveStrokeSync();
   }, [drawLiveStrokeSync]);
 
   const clearLiveCanvasSync = useCallback(() => {
