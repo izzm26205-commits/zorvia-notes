@@ -538,3 +538,17 @@ input[type="search"]::-webkit-search-results-decoration {
 }
 
 
+
+
+/* === ZORVIA TURBO 10000% ZERO-DELAY INSTANT UI === */
+*, *::before, *::after {
+  touch-action: manipulation;
+}
+button, [role="button"], a, input, select {
+  transition-duration: 35ms !important;
+  animation-duration: 10ms !important;
+}
+[class*="backdrop-blur"] {
+  -webkit-backdrop-filter: blur(6px) !important;
+  backdrop-filter: blur(6px) !important;
+}
