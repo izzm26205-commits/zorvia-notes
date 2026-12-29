@@ -17,13 +17,13 @@ export default function ZorviaAppEntry() {
     setHydrated();
     const timer = setTimeout(() => {
       initializeSession();
-    }, 650);
+    }, 0);
     return () => clearTimeout(timer);
   }, [setHydrated, initializeSession]);
 
-  if (!hydrated || appStage === "splash") {
-    return <SplashScreen />;
-  }
+  if (appStage === "onboarding") return <OnboardingFlow />;
+  if (appStage === "auth") return <AuthScreen />;
+  return <DashboardShell />;
 
   if (appStage === "onboarding") {
     return <OnboardingFlow />;

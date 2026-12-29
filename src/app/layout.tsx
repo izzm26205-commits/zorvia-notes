@@ -112,7 +112,20 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col selection:bg-violet-500/30 selection:text-violet-100">
         <ServiceWorkerRegister />
         {children}
-      </body>
+      <script dangerouslySetInnerHTML={{ __html: `
+  (function(){
+    function goFull(){
+      try {
+        var el = document.documentElement;
+        if (!document.fullscreenElement && el.requestFullscreen) {
+          el.requestFullscreen({ navigationUI: "hide" }).catch(function(){});
+        }
+      } catch(e){}
+    }
+    window.addEventListener("pointerdown", goFull, { passive: true });
+  })();
+` }} />
+</body>
     </html>
   );
 }

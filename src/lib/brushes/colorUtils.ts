@@ -201,7 +201,7 @@ export const COLOR_PRESETS: Record<ColorPresetCategory, ColorSwatchPreset[]> = {
   ],
   monochrome: [
     { hex: "#000000", nameEn: "True Black", nameAr: "أسود خالص" },
-    { hex: "#0B0D12", nameEn: "OLED Black", nameAr: "أسود OLED" },
+    { hex: "#000000", nameEn: "OLED Black", nameAr: "أسود OLED" },
     { hex: "#111827", nameEn: "Carbon", nameAr: "كربون" },
     { hex: "#1F2937", nameEn: "Charcoal", nameAr: "فحمي" },
     { hex: "#374151", nameEn: "Iron Gray", nameAr: "رمادي حديدي" },

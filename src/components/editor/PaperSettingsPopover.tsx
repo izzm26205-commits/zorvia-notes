@@ -21,7 +21,7 @@ import { isLightColor } from "@/lib/brushes/colorUtils";
 import { ProColorStudio } from "@/components/editor/ProColorStudio";
 
 const PURE_WHITE = "#FFFFFF";
-const PURE_OLED_BLACK = "#0B0D12";
+const PURE_OLED_BLACK = "#000000";
 
 interface PaperSettingsPopoverProps {
   open: boolean;
@@ -298,7 +298,7 @@ function PaperSettingsPopoverInner({
               {isWhite && <Check className="w-3.5 h-3.5 text-slate-900" />}
             </button>
 
-            {/* 2. Pure OLED Black (#0B0D12) */}
+            {/* 2. Pure OLED Black (#000000) */}
             <button
               type="button"
               data-testid="paper-color-oled-black"

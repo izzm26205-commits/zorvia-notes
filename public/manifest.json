@@ -4,10 +4,10 @@
   "description": "Next-generation local-first digital handwriting, smart paper templates, and AI study companion.",
   "start_url": "/",
   "scope": "/",
-  "display": "standalone",
+  "display": "fullscreen",
   "orientation": "any",
   "background_color": "#05030D",
-  "theme_color": "#7C3AED",
+  "theme_color": "#05030D",
   "categories": ["productivity", "education", "utilities"],
   "icons": [
     {
