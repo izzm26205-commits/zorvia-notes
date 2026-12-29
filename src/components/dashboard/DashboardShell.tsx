@@ -282,7 +282,7 @@ export function DashboardShell() {
     });
     await refreshUserProfile();
     showToast(t.workspace.toasts.quickNoteCreated);
-    router.push(`/notebook/${nb.id}`);
+    router.prefetch(`/notebook/${nb.id}`); router.push(`/notebook/${nb.id}`);
   };
 
   const handleAiBarSubmit = (e: React.FormEvent) => {
@@ -1245,7 +1245,7 @@ export function DashboardShell() {
             const { notebook } = await createNotebook(payload);
             await refreshUserProfile();
             showToast(t.workspace.toasts.notebookCreated);
-            router.push(`/notebook/${notebook.id}`);
+            router.prefetch(`/notebook/${notebook.id}`); router.push(`/notebook/${notebook.id}`);
           }
         }}
       />

@@ -745,7 +745,22 @@ export function CanvasDrawingLayer({
         lastMid = mid;
         prevPt = predPt;
       }
-      // Pure coalesced Bezier flow
+      if (predicted.length === 0 && stroke.points.length >= 3) {
+      const p0 = stroke.points[stroke.points.length - 3];
+      const p1 = stroke.points[stroke.points.length - 2];
+      const p2 = stroke.points[stroke.points.length - 1];
+      const v1x = p1.x - p0.x, v1y = p1.y - p0.y;
+      const v2x = p2.x - p1.x, v2y = p2.y - p1.y;
+      const dx = v2x + (v2x - v1x) * 0.35;
+      const dy = v2y + (v2y - v1y) * 0.35;
+      if (dx * dx + dy * dy > 0.2) {
+        const extPt = { ...p2, x: p2.x + dx * 0.65, y: p2.y + dy * 0.65 };
+        const midExt = { ...extPt, x: (prevPt.x + extPt.x) * 0.5, y: (prevPt.y + extPt.y) * 0.5 };
+        renderLiveSegment(predCtx, stroke, lastMid, prevPt, midExt);
+        lastMid = midExt;
+        prevPt = extPt;
+      }
+    }
     // Cap off to final predicted tip
       renderLiveSegment(predCtx, stroke, lastMid, prevPt, prevPt);
     },
@@ -983,7 +998,7 @@ export function CanvasDrawingLayer({
         cCtx.fill();
         cCtx.restore();
       }
-      scheduleCommittedRedraw(nextList);
+      redrawCommittedLayers(nextList);
     }
     },
     [scheduleCommittedRedraw]
