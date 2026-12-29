@@ -2052,7 +2052,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             >
               <BackOfHandEraseIcon className="w-[18px] h-[18px] shrink-0" />
               <span className="hidden lg:inline whitespace-nowrap">
-                {t.editor.canvas.handEraseTitle}
+                
               </span>
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${
