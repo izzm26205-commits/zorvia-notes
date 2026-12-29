@@ -329,7 +329,16 @@ export function computeSmoothInkRadius(
   const effectiveTaper = Math.max(0.18, brush.velocityTaper);
   const speedNorm = Math.min(1, smoothedSpeed / 2.4);
   const velocityScale = Math.max(0.54, 1 - speedNorm * 0.42 * effectiveTaper);
-  return Math.max(0.35, baseWidth * 0.5 * pressureScale * tiltScale * velocityScale * taperScale);
+  const kind = brush.iconKind;
+  let profileScale = 1.0;
+  if (kind === "fountain") {
+    profileScale = 0.88 + 0.26 * Math.min(1, Math.max(0, (pressureScale - 0.7) / 0.6));
+  } else if (kind === "pencil") {
+    profileScale = 0.82 + 0.30 * Math.min(1, Math.max(0, (pressureScale - 0.65) / 0.7));
+  } else if (kind === "brush") {
+    profileScale = 0.80 + 0.38 * Math.min(1, Math.max(0, (pressureScale - 0.65) / 0.7));
+  }
+  return Math.max(0.35, baseWidth * 0.5 * pressureScale * tiltScale * velocityScale * taperScale * profileScale);
 }
 
 function buildRoundCapPoints(
@@ -457,7 +466,7 @@ function renderVariableRound(
   }
 
   // Smooth Catmull-Rom dense samples eliminate all angular kinks on curves
-  const pts = interpolatePoints(rawPts, Math.max(1.8, Math.min(4.2, stroke.width * 0.42)));
+  const pts = interpolatePoints(rawPts, Math.max(0.95, Math.min(2.2, stroke.width * 0.28)));
   ctx.save();
   ctx.globalAlpha = stroke.opacity;
   ctx.globalCompositeOperation = getEffectiveComposite(stroke, brush, isDarkPaper);
