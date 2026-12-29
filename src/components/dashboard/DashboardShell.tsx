@@ -99,6 +99,21 @@ export function DashboardShell() {
   const showToast = useAppStore((s) => s.showToast);
 
   const [notifOpen, setNotifOpen] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkMoveFolderId, setBulkMoveFolderId] = useState<string>("__none__");
+  
+  
+
+  const toggleSelectId = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const [googleModalOpen, setGoogleModalOpen] = useState(false);
   const [aiInput, setAiInput] = useState("");
 
@@ -974,9 +989,25 @@ export function DashboardShell() {
                     <HeadingIcon className="w-4 h-4 text-violet-600 dark:text-violet-400" />
                     <span>{sectionHeading.label}</span>
                     <span className="min-w-6 h-5 px-2 rounded-full text-[11px] font-semibold bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[var(--text-muted)] flex items-center justify-center">
-                      {visibleNotebooks.length}
-                    </span>
-                  </h2>
+                                          {visibleNotebooks.length}
+                  </span>
+                  {visibleNotebooks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectMode((v) => !v);
+                        setSelectedIds(new Set());
+                      }}
+                      className={`ms-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold border transition ${
+                        selectMode
+                          ? "bg-violet-600 text-white border-violet-500 shadow-[0_0_16px_rgba(124,58,237,0.45)]"
+                          : "bg-[var(--bg-input)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-violet-400"
+                      }`}
+                    >
+                      <span>{selectMode ? "✕ إلغاء التحديد" : "☑ تحديد"}</span>
+                    </button>
+                  )}
+                </h2>
 
                   <div className="flex items-center gap-2">
                     {/* Grid / List View Switcher */}
@@ -1036,7 +1067,116 @@ export function DashboardShell() {
                   </div>
                 </div>
 
-                {/* Notebooks Grid / List or Empty State */}
+                {selectMode && visibleNotebooks.length > 0 && (
+              <div className="zorvia-glass rounded-2xl p-3 border border-violet-500/40 bg-violet-950/20 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedIds.size === visibleNotebooks.length) {
+                        setSelectedIds(new Set());
+                      } else {
+                        setSelectedIds(new Set(visibleNotebooks.map((n) => n.id)));
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-violet-600/20 text-violet-300 border border-violet-500/40 hover:bg-violet-600/35"
+                  >
+                    {selectedIds.size === visibleNotebooks.length ? "إلغاء تحديد الكل" : "✅ تحديد الكل"}
+                  </button>
+                  <span className="text-xs font-bold text-[var(--text-primary)]">
+                    تم تحديد ({selectedIds.size})
+                  </span>
+                </div>
+                {selectedIds.size > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeSection === "trash" ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            for (const id of Array.from(selectedIds)) {
+                              await restoreNotebook(id);
+                            }
+                            setSelectedIds(new Set());
+                            setSelectMode(false);
+                          }}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-500"
+                        >
+                          استعادة ({selectedIds.size})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            for (const id of Array.from(selectedIds)) {
+                              await deleteNotebookPermanently(id);
+                            }
+                            setSelectedIds(new Set());
+                            setSelectMode(false);
+                          }}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 text-white hover:bg-rose-500"
+                        >
+                          حذف نهائي ({selectedIds.size})
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <select
+                          value={bulkMoveFolderId}
+                          onChange={async (e) => {
+                            const val = e.target.value;
+                            setBulkMoveFolderId(val);
+                            if (val === "__skip__") return;
+                            const targetF = val === "__none__" ? null : val;
+                            for (const id of Array.from(selectedIds)) {
+                              await moveNotebookToFolder(id, targetF);
+                            }
+                            setSelectedIds(new Set());
+                            setSelectMode(false);
+                            setBulkMoveFolderId("__skip__");
+                          }}
+                          className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                        >
+                          <option value="__skip__">📁 نقل إلى...</option>
+                          <option value="__none__">بدون مجلد (الرئيسية)</option>
+                          {folders.map((fld) => (
+                            <option key={fld.id} value={fld.id}>{fld.name}</option>
+                          ))}
+                        </select>
+                        {selectedIds.size === 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const onlyId = Array.from(selectedIds)[0];
+                              const found = visibleNotebooks.find((n) => n.id === onlyId);
+                              if (found) {
+                                setNotebookModal({ open: true, editing: found, defaultFolderId: found.folderId });
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 text-white hover:bg-sky-500"
+                          >
+                            ✏️ تعديل
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            for (const id of Array.from(selectedIds)) {
+                              await trashNotebook(id);
+                            }
+                            setSelectedIds(new Set());
+                            setSelectMode(false);
+                          }}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 text-white hover:bg-rose-500"
+                        >
+                          🗑️ حذف ({selectedIds.size})
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            {/* Notebooks Grid / List or Empty State */}
                 {visibleNotebooks.length === 0 ? (
                   <div className="zorvia-glass rounded-[28px] p-7 sm:p-10 text-center flex flex-col items-center justify-center space-y-3">
                     <div className="w-12 h-12 rounded-2xl bg-violet-500/15 border border-violet-400/30 flex items-center justify-center shadow-[0_0_24px_rgba(124,58,237,0.22)]">
@@ -1113,8 +1253,36 @@ export function DashboardShell() {
                         : "flex flex-col gap-2.5"
                     }
                   >
-                    {visibleNotebooks.map((nb) => (
-                      <NotebookCard
+                    {visibleNotebooks.map((nb) => {
+                  const isChecked = selectedIds.has(nb.id);
+                  return (
+                  <div
+                    key={nb.id}
+                    onClickCapture={(e) => {
+                      if (!selectMode) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      toggleSelectId(nb.id);
+                    }}
+                    className={`relative rounded-2xl transition ${selectMode ? "cursor-pointer" : ""} ${isChecked ? "ring-2 ring-violet-500 bg-violet-500/10" : ""}`}
+                  >
+                    {selectMode && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSelectId(nb.id);
+                        }}
+                        className={`absolute top-2.5 start-2.5 z-30 w-7 h-7 rounded-lg border-2 flex items-center justify-center text-sm font-black shadow-md ${
+                          isChecked
+                            ? "bg-emerald-500 border-emerald-400 text-white"
+                            : "bg-black/70 border-white/60 text-transparent"
+                        }`}
+                      >
+                        ✅
+                      </button>
+                    )}
+                  <NotebookCard
                         key={nb.id}
                         notebook={nb}
                         folderName={
@@ -1157,14 +1325,16 @@ export function DashboardShell() {
                           await restoreNotebook(item.id);
                           showToast(t.workspace.toasts.notebookRestored);
                         }}
-                        onDeleteForever={(item) =>
-                          setConfirmState({
-                            type: "delete-notebook",
-                            notebook: item,
-                          })
-                        }
-                      />
-                    ))}
+                                            onDeleteForever={(item) =>
+                      setConfirmState({
+                        type: "delete-notebook",
+                        notebook: item,
+                      })
+                    }
+                  />
+                  </div>
+                  );
+                })}
                   </div>
                 )}
               </section>
