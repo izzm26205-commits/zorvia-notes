@@ -343,7 +343,7 @@ export function CanvasDrawingLayer({
 
   const computeDpr = useCallback(() => {
     if (typeof window === "undefined") return 1;
-    return Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    return Math.min(2, Math.max(1, window.devicePixelRatio || 1));
   }, []);
 
   const refreshCachedRect = useCallback(() => {
@@ -673,14 +673,24 @@ export function CanvasDrawingLayer({
       const x = (screenX - p.panX) / p.zoom;
       const y = (screenY - p.panY) / p.zoom;
       const isPen = e.pointerType === "pen";
-      const rawPressure =
-        isPen && typeof e.pressure === "number" && e.pressure > 0
-          ? e.pressure
-          : 0.52;
-      return {
-        x,
-        y,
-        pressure: Math.max(0.05, Math.min(1, rawPressure)),
+      const now = performance.now();
+    const prev = activeStrokeRef.current?.points[activeStrokeRef.current.points.length - 1];
+    let sx = x;
+    let sy = y;
+    if (prev && now - prev.timestamp < 80) {
+      const dist = Math.hypot(x - prev.x, y - prev.y);
+      const alpha = Math.min(1, Math.max(0.42, 0.42 + dist * 0.045));
+      sx = prev.x + alpha * (x - prev.x);
+      sy = prev.y + alpha * (y - prev.y);
+    }
+    const rawPressure =
+      isPen && typeof e.pressure === "number" && e.pressure > 0
+        ? Math.pow(e.pressure, 0.82)
+        : 0.52;
+    return {
+      x: sx,
+      y: sy,
+      pressure: Math.max(0.06, Math.min(1, rawPressure)),
         tiltX: isPen ? (e.tiltX ?? 0) : 0,
         tiltY: isPen ? (e.tiltY ?? 0) : 0,
         timestamp: performance.now(),
