@@ -4,12 +4,14 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Eraser,
   GripHorizontal,
-  Hand,
   Palette,
+  Scissors,
   SlidersHorizontal,
+  Trash2,
   Undo2,
   X,
 } from "lucide-react";
+import { BackOfHandEraseIcon } from "@/components/editor/BackOfHandEraseIcon";
 import { RealisticPenIcon } from "@/components/editor/RealisticPenIcon";
 import {
   canAccessBrush,
@@ -19,7 +21,7 @@ import {
 } from "@/lib/brushes/penCatalog";
 import { QUICK_TOOLBAR_COLORS } from "@/lib/brushes/colorUtils";
 import { useTranslation } from "@/hooks/useTranslation";
-import type { EditorTool } from "@/store/useAppStore";
+import type { EditorTool, EraserMode } from "@/store/useAppStore";
 
 interface FloatingPenWidgetProps {
   enabled: boolean;
@@ -29,6 +31,10 @@ interface FloatingPenWidgetProps {
   activeColor: string;
   activeWidthMm: number;
   handEraseMode: boolean;
+  handEraseThresholdPx: number;
+  eraserMode: EraserMode;
+  eraserSizeMm: number;
+  hasStrokes: boolean;
   recentColors: string[];
   userPlan?: string | null;
   canUndo: boolean;
@@ -37,7 +43,11 @@ interface FloatingPenWidgetProps {
   onSelectColor: (hex: string) => void;
   onSelectWidthMm: (widthMm: number) => void;
   onSelectEraser: () => void;
+  onEraserModeChange: (mode: EraserMode) => void;
+  onEraserSizeChange: (sizeMm: number) => void;
   onToggleHandErase: () => void;
+  onHandEraseThresholdChange: (px: number) => void;
+  onClearPage: () => void;
   onUndo: () => void;
   onOpenFullPenPicker: () => void;
   onOpenFullColorPicker: () => void;
@@ -59,6 +69,7 @@ const QUICK_PEN_IDS = [
 ];
 
 const THICKNESS_PRESETS = [0.8, 1.8, 4.0, 9.0];
+const ERASER_SIZE_PRESETS = [8, 16, 28, 42];
 
 export function FloatingPenWidget({
   enabled,
@@ -68,6 +79,10 @@ export function FloatingPenWidget({
   activeColor,
   activeWidthMm,
   handEraseMode,
+  handEraseThresholdPx,
+  eraserMode,
+  eraserSizeMm,
+  hasStrokes,
   recentColors,
   userPlan,
   canUndo,
@@ -76,7 +91,11 @@ export function FloatingPenWidget({
   onSelectColor,
   onSelectWidthMm,
   onSelectEraser,
+  onEraserModeChange,
+  onEraserSizeChange,
   onToggleHandErase,
+  onHandEraseThresholdChange,
+  onClearPage,
   onUndo,
   onOpenFullPenPicker,
   onOpenFullColorPicker,
@@ -84,7 +103,10 @@ export function FloatingPenWidget({
 }: FloatingPenWidgetProps) {
   const { t, locale } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const [activeSubPanel, setActiveSubPanel] = useState<"none" | "pens" | "colors" | "size">("none");
+  const [activeSubPanel, setActiveSubPanel] = useState<
+    "none" | "pens" | "colors" | "size" | "eraser"
+  >("none");
+  const [confirmClear, setConfirmClear] = useState(false);
 
   const widgetRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<{
@@ -105,12 +127,14 @@ export function FloatingPenWidget({
       if (widgetRef.current && !widgetRef.current.contains(e.target as Node)) {
         setExpanded(false);
         setActiveSubPanel("none");
+        setConfirmClear(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setExpanded(false);
         setActiveSubPanel("none");
+        setConfirmClear(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDownOutside, {
@@ -163,7 +187,7 @@ export function FloatingPenWidget({
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
   const openLeft = currentPos.x > vw * 0.55;
-  const openUp = currentPos.y > vh * 0.62;
+  const openUp = currentPos.y > vh * 0.55;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -215,7 +239,10 @@ export function FloatingPenWidget({
       onMove({ x: Math.round(snapX), y: rawPos.y });
     } else {
       setExpanded((prev) => {
-        if (prev) setActiveSubPanel("none");
+        if (prev) {
+          setActiveSubPanel("none");
+          setConfirmClear(false);
+        }
         return !prev;
       });
     }
@@ -235,7 +262,10 @@ export function FloatingPenWidget({
         />
       ),
       active: activeSubPanel === "pens",
-      onClick: () => setActiveSubPanel((p) => (p === "pens" ? "none" : "pens")),
+      onClick: () => {
+        setConfirmClear(false);
+        setActiveSubPanel((p) => (p === "pens" ? "none" : "pens"));
+      },
     },
     {
       id: "colors" as const,
@@ -248,7 +278,10 @@ export function FloatingPenWidget({
         />
       ),
       active: activeSubPanel === "colors",
-      onClick: () => setActiveSubPanel((p) => (p === "colors" ? "none" : "colors")),
+      onClick: () => {
+        setConfirmClear(false);
+        setActiveSubPanel((p) => (p === "colors" ? "none" : "colors"));
+      },
     },
     {
       id: "size" as const,
@@ -256,17 +289,21 @@ export function FloatingPenWidget({
       angleDeg: openLeft ? 250 : -70,
       icon: <span className="text-[9.5px] font-mono font-extrabold">{activeWidthMm.toFixed(1)}</span>,
       active: activeSubPanel === "size",
-      onClick: () => setActiveSubPanel((p) => (p === "size" ? "none" : "size")),
+      onClick: () => {
+        setConfirmClear(false);
+        setActiveSubPanel((p) => (p === "size" ? "none" : "size"));
+      },
     },
     {
       id: "eraser" as const,
-      label: t.editor.canvasTools.eraser,
+      label: t.editor.canvas.eraserTitle,
       angleDeg: openLeft ? 110 : 75,
       icon: <Eraser className="w-[18px] h-[18px] text-rose-400" />,
-      active: activeTool === "eraser",
+      active: activeTool === "eraser" || activeSubPanel === "eraser",
       onClick: () => {
         onSelectEraser();
-        setActiveSubPanel("none");
+        setConfirmClear(false);
+        setActiveSubPanel((p) => (p === "eraser" ? "none" : "eraser"));
       },
     },
     {
@@ -329,23 +366,32 @@ export function FloatingPenWidget({
           {activeSubPanel !== "none" && (
             <div
               data-testid={`floating-subpanel-${activeSubPanel}`}
-              className="absolute zorvia-dropdown rounded-2xl p-2.5 w-60 shadow-2xl border border-violet-400/40 space-y-2"
+              className="absolute zorvia-dropdown rounded-2xl p-3 w-64 shadow-2xl border border-violet-400/40 space-y-2.5 max-h-[70vh] overflow-y-auto"
               style={{
                 [openLeft ? "right" : "left"]: `${BUTTON_SIZE + 46}px`,
                 [openUp ? "bottom" : "top"]: "-20px",
               }}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-extrabold text-[var(--text-primary)]">
+                <span className="text-[11px] font-extrabold text-[var(--text-primary)] flex items-center gap-1.5">
+                  {activeSubPanel === "eraser" && (
+                    <Eraser className="w-3.5 h-3.5 text-rose-500" />
+                  )}
                   {activeSubPanel === "pens"
                     ? t.editor.canvas.radialPenType
                     : activeSubPanel === "colors"
                       ? t.editor.canvas.radialColors
-                      : t.editor.canvas.radialSize}
+                      : activeSubPanel === "eraser"
+                        ? t.editor.canvas.eraserTitle
+                        : t.editor.canvas.radialSize}
                 </span>
                 <button
                   type="button"
-                  onClick={() => setActiveSubPanel("none")}
+                  onClick={() => {
+                    setConfirmClear(false);
+                    setActiveSubPanel("none");
+                  }}
+                  aria-label={t.common.close}
                   className="w-5 h-5 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -400,11 +446,11 @@ export function FloatingPenWidget({
                       title={t.editor.canvas.handEraseTitle}
                       className={`h-8 px-2.5 rounded-xl border flex items-center justify-center cursor-pointer ${
                         handEraseMode
-                          ? "bg-cyan-500/25 border-cyan-400 text-cyan-400"
+                          ? "bg-amber-500/25 border-amber-400 text-amber-500"
                           : "border-[var(--border-subtle)] text-[var(--text-muted)]"
                       }`}
                     >
-                      <Hand className="w-3.5 h-3.5" />
+                      <BackOfHandEraseIcon className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -491,6 +537,175 @@ export function FloatingPenWidget({
                   </label>
                 </div>
               )}
+
+              {/* FULL ERASER OPTIONS INSIDE FLOATING PEN MENU */}
+              {activeSubPanel === "eraser" && (
+                <div className="space-y-2.5">
+                  {/* Stroke vs Precision/Partial Mode */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="floating-eraser-precision"
+                      onClick={() => onEraserModeChange("precision")}
+                      className={`p-2 rounded-xl border flex flex-col items-center gap-1 text-center cursor-pointer transition-all ${
+                        eraserMode === "precision"
+                          ? "border-rose-400 bg-rose-500/15 ring-1 ring-rose-400/35 text-rose-600 dark:text-rose-200"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-rose-400/40"
+                      }`}
+                    >
+                      <Scissors className="w-3.5 h-3.5 text-rose-500" />
+                      <span className="text-[9.5px] font-bold leading-tight">
+                        {t.editor.canvas.eraserPrecision}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="floating-eraser-stroke"
+                      onClick={() => onEraserModeChange("stroke")}
+                      className={`p-2 rounded-xl border flex flex-col items-center gap-1 text-center cursor-pointer transition-all ${
+                        eraserMode === "stroke"
+                          ? "border-rose-400 bg-rose-500/15 ring-1 ring-rose-400/35 text-rose-600 dark:text-rose-200"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-rose-400/40"
+                      }`}
+                    >
+                      <Eraser className="w-3.5 h-3.5 text-rose-500" />
+                      <span className="text-[9.5px] font-bold leading-tight">
+                        {t.editor.canvas.eraserStroke}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Size Presets + Slider */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-semibold text-[var(--text-secondary)]">
+                        {t.editor.canvas.eraserSizeLabel}
+                      </span>
+                      <span className="font-mono font-bold text-[var(--text-primary)]">
+                        {eraserSizeMm}mm
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {ERASER_SIZE_PRESETS.map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => onEraserSizeChange(sz)}
+                          className={`h-7 rounded-lg border text-[9px] font-mono font-bold cursor-pointer ${
+                            eraserSizeMm === sz
+                              ? "border-rose-400 bg-rose-500/20 text-rose-600 dark:text-rose-200"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {sz}mm
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        data-testid="floating-eraser-size-slider"
+                        min={4}
+                        max={50}
+                        step={1}
+                        value={eraserSizeMm}
+                        onChange={(e) =>
+                          onEraserSizeChange(parseInt(e.target.value, 10))
+                        }
+                        className="flex-1 accent-rose-500 cursor-pointer"
+                      />
+                      <span
+                        className="rounded-full border-2 border-rose-400 bg-rose-400/20 shrink-0"
+                        style={{
+                          width: `${Math.max(12, Math.min(28, eraserSizeMm * 0.62))}px`,
+                          height: `${Math.max(12, Math.min(28, eraserSizeMm * 0.62))}px`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Back-of-Hand Erase Quick Toggle + Threshold */}
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/70 p-2 space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={onToggleHandErase}
+                      className={`w-full h-8 px-2 rounded-lg border flex items-center justify-between gap-1.5 text-[10px] font-bold cursor-pointer ${
+                        handEraseMode
+                          ? "bg-amber-500/20 border-amber-400/60 text-amber-700 dark:text-amber-200"
+                          : "bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 truncate">
+                        <BackOfHandEraseIcon className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        <span className="truncate">{t.editor.canvas.handEraseTitle}</span>
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[8.5px] font-extrabold shrink-0 ${
+                          handEraseMode
+                            ? "bg-amber-400 text-slate-950"
+                            : "bg-black/10 dark:bg-white/10 text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {handEraseMode ? "ON" : "OFF"}
+                      </span>
+                    </button>
+                    <input
+                      type="range"
+                      min={8}
+                      max={40}
+                      step={1}
+                      value={handEraseThresholdPx}
+                      onChange={(e) =>
+                        onHandEraseThresholdChange(parseInt(e.target.value, 10))
+                      }
+                      aria-label={t.editor.canvas.handEraseThresholdLabel}
+                      className="w-full accent-amber-500 cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Clear Canvas / Page Ink */}
+                  <div className="pt-1.5 border-t border-[var(--border-subtle)]">
+                    {!confirmClear ? (
+                      <button
+                        type="button"
+                        data-testid="floating-eraser-clear-btn"
+                        disabled={!hasStrokes}
+                        onClick={() => setConfirmClear(true)}
+                        className="w-full h-8 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-[10.5px] font-bold flex items-center justify-center gap-1.5 disabled:opacity-35 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {t.editor.canvas.clearPage}
+                      </button>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <p className="text-[9.5px] text-[var(--text-secondary)] text-center">
+                          {t.editor.canvas.clearPageConfirm}
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClear(false)}
+                            className="flex-1 h-7 rounded-lg bg-[var(--bg-input)] text-[var(--text-secondary)] text-[10px] font-bold cursor-pointer"
+                          >
+                            {t.common.cancel}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="floating-eraser-clear-confirm"
+                            onClick={() => {
+                              setConfirmClear(false);
+                              onClearPage();
+                            }}
+                            className="flex-1 h-7 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            {t.common.confirm}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -501,6 +716,7 @@ export function FloatingPenWidget({
             onClick={() => {
               setExpanded(false);
               setActiveSubPanel("none");
+              setConfirmClear(false);
               onDisable();
             }}
             className="absolute -bottom-7 left-1/2 -translate-x-1/2 px-2 h-5 rounded-full zorvia-dropdown text-[9px] font-bold text-[var(--text-muted)] hover:text-rose-500 flex items-center gap-1 whitespace-nowrap cursor-pointer shadow"

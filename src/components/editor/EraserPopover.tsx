@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { Eraser, Hand, Scissors, Trash2, X } from "lucide-react";
+import { Eraser, Scissors, Trash2, X } from "lucide-react";
+import { BackOfHandEraseIcon } from "@/components/editor/BackOfHandEraseIcon";
 import { useTranslation } from "@/hooks/useTranslation";
 import type { EraserMode, ToolbarDockPosition } from "@/store/useAppStore";
 
@@ -157,7 +158,7 @@ export function EraserPopover({
           }`}
         >
           <span className="flex items-center gap-2">
-            <Hand className="w-[18px] h-[18px] text-cyan-500" />
+            <BackOfHandEraseIcon className="w-[18px] h-[18px] text-cyan-500 shrink-0" />
             {t.editor.canvas.handEraseTitle}
           </span>
           <span

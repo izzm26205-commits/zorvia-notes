@@ -18,7 +18,6 @@ import {
   Eraser,
   FilePlus2,
   GripVertical,
-  Hand,
   Highlighter,
   LayoutGrid,
   LayoutTemplate,
@@ -38,7 +37,9 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { BackOfHandEraseIcon } from "@/components/editor/BackOfHandEraseIcon";
 import { CanvasDrawingLayer } from "@/components/editor/CanvasDrawingLayer";
+import { CanvasTextBoxItem } from "@/components/editor/CanvasTextBoxItem";
 import { ColorPickerPopover } from "@/components/editor/ColorPickerPopover";
 import { EraserPopover } from "@/components/editor/EraserPopover";
 import {
@@ -86,6 +87,7 @@ import {
   getZorviaDb,
   type PageRecord,
   type PageStampRecord,
+  type PageTextBoxRecord,
   type StrokeRecord,
 } from "@/lib/db/zorviaDb";
 import {
@@ -172,11 +174,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     mode: "add" | "edit";
   }>({ open: false, mode: "add" });
   const [paperSettingsOpen, setPaperSettingsOpen] = useState(false);
+  const [livePaperColor, setLivePaperColor] = useState<{
+    pageId: string;
+    hex: string;
+  } | null>(null);
   const [handErasePopoverOpen, setHandErasePopoverOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [bookmarkEditorOpen, setBookmarkEditorOpen] = useState(false);
   const [bookmarkDraft, setBookmarkDraft] = useState("");
+  const [selectedTextBoxId, setSelectedTextBoxId] = useState<string | null>(
+    null
+  );
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [saveState, setSaveState] = useState<"saved" | "saving" | "drawing">(
     "saved"
@@ -237,6 +246,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const autoAppendBusyRef = useRef(false);
   const lastAutoAppendRef = useRef(0);
   const didInitialScrollRef = useRef(false);
+  const paperColorSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
 
   useEffect(() => {
     optimisticStrokesRef.current = optimisticStrokes;
@@ -444,8 +456,27 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (paperColorSaveTimerRef.current) {
+        clearTimeout(paperColorSaveTimerRef.current);
+      }
     };
   }, []);
+
+  const handleLivePaperColorChange = useCallback(
+    (hex: string) => {
+      const targetPageId = activePage?.id;
+      if (!targetPageId) return;
+      const upper = hex.toUpperCase();
+      setLivePaperColor({ pageId: targetPageId, hex: upper });
+      if (paperColorSaveTimerRef.current) {
+        clearTimeout(paperColorSaveTimerRef.current);
+      }
+      paperColorSaveTimerRef.current = setTimeout(() => {
+        updatePage(targetPageId, { backgroundColor: upper }).catch(() => {});
+      }, 90);
+    },
+    [activePage?.id]
+  );
 
   // Scroll to requested page once on initial load
   useEffect(() => {
@@ -1156,6 +1187,75 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     [pages, showToast, t.editor.calculator.stampRemovedToast]
   );
 
+  const handlePlaceTextBox = useCallback(
+    async (clientX: number, clientY: number) => {
+      if (!activePage || !viewportRef.current) return;
+      const rect = viewportRef.current.getBoundingClientRect();
+      const safeZoom = Math.max(0.15, zoom);
+      const worldX = Math.round((clientX - rect.left - pan.x) / safeZoom);
+      const worldY = Math.round((clientY - rect.top - pan.y) / safeZoom);
+      const isDark = isDarkPaperColor(
+        livePaperColor?.pageId === activePage.id
+          ? livePaperColor.hex
+          : activePage.backgroundColor
+      );
+      const defaultColor = isDark
+        ? activePenColor.toUpperCase() === "#0F172A" ||
+          activePenColor.toUpperCase() === "#000000"
+          ? "#FFFFFF"
+          : activePenColor
+        : activePenColor;
+      const newBox: PageTextBoxRecord = {
+        id: genId("txt"),
+        text: "",
+        x: worldX,
+        y: worldY,
+        width: 240,
+        fontSize: 20,
+        color: defaultColor,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      const existing = activePage.textBoxes ?? [];
+      await updatePage(activePage.id, { textBoxes: [...existing, newBox] });
+      setSelectedTextBoxId(newBox.id);
+    },
+    [activePage, activePenColor, livePaperColor, pan.x, pan.y, zoom]
+  );
+
+  const handleUpdateTextBox = useCallback(
+    async (
+      pageId: string,
+      boxId: string,
+      patch: Partial<
+        Pick<
+          PageTextBoxRecord,
+          "text" | "x" | "y" | "width" | "fontSize" | "color"
+        >
+      >
+    ) => {
+      const target = pages.find((p) => p.id === pageId);
+      if (!target || !target.textBoxes) return;
+      const next = target.textBoxes.map((b) =>
+        b.id === boxId ? { ...b, ...patch, updatedAt: Date.now() } : b
+      );
+      await updatePage(pageId, { textBoxes: next });
+    },
+    [pages]
+  );
+
+  const handleDeleteTextBox = useCallback(
+    async (pageId: string, boxId: string) => {
+      const target = pages.find((p) => p.id === pageId);
+      if (!target || !target.textBoxes) return;
+      const next = target.textBoxes.filter((b) => b.id !== boxId);
+      await updatePage(pageId, { textBoxes: next });
+      setSelectedTextBoxId((cur) => (cur === boxId ? null : cur));
+      showToast(t.editor.canvas.textBoxDeletedToast);
+    },
+    [pages, showToast, t.editor.canvas.textBoxDeletedToast]
+  );
+
   const handleToggleToolbarDock = () => {
     const nextDock = toolbarDockPosition === "top" ? "left" : "top";
     toggleToolbarDockPosition();
@@ -1212,7 +1312,11 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     0,
     pages.findIndex((p) => p.id === activePage?.id)
   );
-  const darkPaper = isDarkPaperColor(activePage?.backgroundColor);
+  const effectivePaperBg =
+    activePage && livePaperColor?.pageId === activePage.id
+      ? livePaperColor.hex
+      : activePage?.backgroundColor;
+  const darkPaper = isDarkPaperColor(effectivePaperBg);
   const canUndo = activePage
     ? (undoStacks[activePage.id]?.length ?? 0) > 0
     : false;
@@ -1945,7 +2049,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   : "zorvia-glass text-[var(--text-secondary)] hover:text-amber-500 hover:border-amber-400/45"
               }`}
             >
-              <Hand className="w-[18px] h-[18px] shrink-0" />
+              <BackOfHandEraseIcon className="w-[18px] h-[18px] shrink-0" />
               <span className="hidden lg:inline whitespace-nowrap">
                 {t.editor.canvas.handEraseTitle}
               </span>
@@ -2141,11 +2245,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         <main
           ref={viewportRef}
           data-testid="infinite-canvas-viewport"
-          className="flex-1 min-w-0 relative overflow-hidden p-0 select-none"
+          onContextMenu={(e) => e.preventDefault()}
+          className="flex-1 min-w-0 relative overflow-hidden p-0 zorvia-ink-viewport"
           style={{
             touchAction: "none",
+            userSelect: "none",
+            WebkitUserSelect: "none",
+            WebkitTouchCallout: "none",
             backgroundColor:
-              activePage?.backgroundColor ??
+              effectivePaperBg ??
               getTemplateById(activePage?.templateId ?? notebook.templateId).defaultBg ??
               "#FFFFFF",
           }}
@@ -2154,7 +2262,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           {activePage && (
             <PaperBackgroundLayer
               templateId={activePage.templateId}
-              backgroundColor={activePage.backgroundColor}
+              backgroundColor={effectivePaperBg}
               spacingMm={activePage.paperSpacingMm}
               lineOpacity={activePage.paperLineOpacity}
               patternTransform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}
@@ -2172,13 +2280,24 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             </div>
           )}
 
-          {/* Active Palm-Erase Mode Banner Chip */}
-          {handEraseMode && (
+          {/* Active Back-of-Hand Erase Mode Banner Chip */}
+          {handEraseMode && activeTool !== "text" && (
             <div className="fixed top-[102px] left-1/2 -translate-x-1/2 z-[41] px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-700 dark:text-amber-200 text-[10px] font-bold flex items-center gap-1 shadow-sm backdrop-blur-md pointer-events-none">
-              <Hand className="w-3 h-3" />
+              <BackOfHandEraseIcon className="w-3.5 h-3.5" />
               <span>
-                {t.editor.canvas.handEraseTitle} · ≤{handEraseThresholdPx}px Draw
+                {t.editor.canvas.handEraseTitle} · 3+ / &gt;{handEraseThresholdPx}px
               </span>
+            </div>
+          )}
+
+          {/* Active Text Tool Hint Chip */}
+          {activeTool === "text" && (
+            <div
+              data-testid="text-tool-hint"
+              className="fixed top-[102px] left-1/2 -translate-x-1/2 z-[41] px-3 py-1 rounded-full bg-violet-500/20 border border-violet-400/50 text-violet-700 dark:text-violet-200 text-[10.5px] font-bold flex items-center gap-1.5 shadow-sm backdrop-blur-md pointer-events-none"
+            >
+              <Type className="w-3.5 h-3.5" />
+              <span>{t.editor.canvas.textToolHint}</span>
             </div>
           )}
 
@@ -2241,7 +2360,20 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             </button>
           )}
 
-          {/* World-Space Transformed Layer for Stamped Calculator Results/Graphs & Optional Text */}
+          {/* Full-Viewport Tap-to-Place Text Overlay when Text Tool (T) is active */}
+          {activePage && activeTool === "text" && !spacePressed && (
+            <div
+              data-testid="text-placement-overlay"
+              onClick={(e) => {
+                const target = e.target as HTMLElement | null;
+                if (target?.closest('[data-canvas-textbox="true"]')) return;
+                handlePlaceTextBox(e.clientX, e.clientY);
+              }}
+              className="absolute inset-0 z-[19] cursor-text pointer-events-auto"
+            />
+          )}
+
+          {/* World-Space Transformed Layer for Stamped Calculator Results/Graphs, Text Boxes & Optional Legacy Text */}
           {activePage && (() => {
             const pgDims = getPageDimensions(
               (activePage.orientation ?? notebook.orientation ?? "landscape") === "portrait"
@@ -2249,12 +2381,17 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                 : "landscape"
             );
             const pgNoteDraft = noteDrafts[activePage.id] ?? activePage.textContent ?? "";
-            const showTextLayer = activeTool === "text" || pgNoteDraft.length > 0;
+            const textBoxes = activePage.textBoxes ?? [];
+            const showLegacyNote = pgNoteDraft.length > 0;
 
             return (
               <div
-                aria-hidden={!showTextLayer && (activePage.stamps ?? []).length === 0}
-                className="absolute top-0 left-0 origin-top-left pointer-events-none z-[18]"
+                aria-hidden={
+                  !showLegacyNote &&
+                  textBoxes.length === 0 &&
+                  (activePage.stamps ?? []).length === 0
+                }
+                className="absolute top-0 left-0 origin-top-left pointer-events-none z-[20]"
                 style={{
                   width: `${pgDims.width}px`,
                   height: `${pgDims.height}px`,
@@ -2274,11 +2411,27 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   </div>
                 ))}
 
-                {showTextLayer && (
+                {/* Interactive Editable Draggable World-Space Text Boxes */}
+                {textBoxes.map((box) => (
+                  <CanvasTextBoxItem
+                    key={box.id}
+                    box={box}
+                    isSelected={selectedTextBoxId === box.id}
+                    isDarkPaper={darkPaper}
+                    zoom={zoom}
+                    onSelect={(id) => setSelectedTextBoxId(id)}
+                    onChange={(id, patch) =>
+                      handleUpdateTextBox(activePage.id, id, patch)
+                    }
+                    onDelete={(id) => handleDeleteTextBox(activePage.id, id)}
+                  />
+                ))}
+
+                {showLegacyNote && (
                   <div
                     className={`absolute inset-0 flex flex-col p-6 sm:p-10 ${
                       activeTool === "text" && !spacePressed
-                        ? "z-20 pointer-events-auto"
+                        ? "pointer-events-auto"
                         : "pointer-events-none"
                     }`}
                   >
@@ -2352,6 +2505,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         activeColor={activeDrawColor}
         activeWidthMm={activeWidthMm}
         handEraseMode={handEraseMode}
+        handEraseThresholdPx={handEraseThresholdPx}
+        eraserMode={eraserMode}
+        eraserSizeMm={eraserSizeMm}
+        hasStrokes={activePageStrokes.length > 0}
         recentColors={recentColors}
         userPlan={userPlan}
         canUndo={canUndo}
@@ -2378,7 +2535,11 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           )
         }
         onSelectEraser={() => setActiveTool("eraser")}
+        onEraserModeChange={setEraserMode}
+        onEraserSizeChange={setEraserSizeMm}
         onToggleHandErase={handleToggleHandErase}
+        onHandEraseThresholdChange={setHandEraseThresholdPx}
+        onClearPage={handleClearPageInk}
         onUndo={handleUndo}
         onOpenFullPenPicker={() => {
           setActiveTool("pen");
@@ -2478,9 +2639,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         open={paperSettingsOpen}
         pageCount={pages.length}
         templateId={activePage?.templateId ?? notebook.templateId}
-        backgroundColor={
-          activePage?.backgroundColor ?? notebook.paperColor ?? "#FFFFFF"
-        }
+        backgroundColor={effectivePaperBg ?? notebook.paperColor ?? "#FFFFFF"}
         spacingMm={
           activePage?.paperSpacingMm ??
           notebook.paperSpacingMm ??
@@ -2496,11 +2655,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         }
         paperEdgeToEdge={paperEdgeToEdge}
         onToggleEdgeToEdge={handleToggleEdgeToEdge}
+        onLiveColorChange={handleLivePaperColorChange}
+        onNotify={showToast}
         onOpenTemplateGallery={() =>
           setTemplateModal({ open: true, mode: "edit" })
         }
         onClose={() => setPaperSettingsOpen(false)}
         onApply={async (patch, scope) => {
+          if (paperColorSaveTimerRef.current) {
+            clearTimeout(paperColorSaveTimerRef.current);
+            paperColorSaveTimerRef.current = null;
+          }
+          setLivePaperColor(null);
           if (scope === "all") {
             await applyPaperSettingsToAllPages(notebook.id, patch);
             showToast(t.editor.paper.appliedAllToast);
