@@ -913,7 +913,7 @@ export function CanvasDrawingLayer({
       const p = propsRef.current;
       const thresholdPx = p.handEraseThresholdPx;
       const contactSize = getContactSize(e);
-      const isWideContact = isBroadPalmContact(e, thresholdPx);
+      const isWideContact = isBroadPalmContact(e, Math.max(14, (thresholdPx ?? 28) - 12));
       const stylusTailEraser = e.pointerType === "pen" && (e.buttons & 32) !== 0;
 
       // 1. Stylus tail eraser button always erases
