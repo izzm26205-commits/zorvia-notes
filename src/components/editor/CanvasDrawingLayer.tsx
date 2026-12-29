@@ -89,7 +89,7 @@ interface TrackedTouchContact {
   contactSize: number;
 }
 
-interface TouchContactSample { w?: number; h?: number; rx?: number; ry?: number;
+interface TouchContactSample { contactSize: number; w?: number; h?: number; rx?: number; ry?: number;
   x: number;
   y: number;
   
