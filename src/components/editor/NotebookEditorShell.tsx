@@ -2280,15 +2280,6 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             </div>
           )}
 
-          {/* Active Back-of-Hand Erase Mode Banner Chip */}
-          {handEraseMode && activeTool !== "text" && (
-            <div className="fixed top-[102px] left-1/2 -translate-x-1/2 z-[41] px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-700 dark:text-amber-200 text-[10px] font-bold flex items-center gap-1 shadow-sm backdrop-blur-md pointer-events-none">
-              <BackOfHandEraseIcon className="w-3.5 h-3.5" />
-              <span>
-                {t.editor.canvas.handEraseTitle} · 3+ / &gt;{handEraseThresholdPx}px
-              </span>
-            </div>
-          )}
 
           {/* Active Text Tool Hint Chip */}
           {activeTool === "text" && (

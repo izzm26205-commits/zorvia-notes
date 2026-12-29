@@ -401,32 +401,11 @@ function CreateNotebookModalInner({
                     <span className="text-[10px] text-[var(--text-muted)] me-1">
                       {t.workspace.paperColorLabel}:
                     </span>
-                    {PAPER_COLORS.map((c) => {
-                      const active =
-                        paperColor.toLowerCase() === c.hex.toLowerCase();
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          title={locale === "ar" ? c.nameAr : c.nameEn}
-                          onClick={() => setPaperColor(c.hex)}
-                          className={`w-6 h-6 rounded-full border flex items-center justify-center transition-transform cursor-pointer ${
-                            active
-                              ? "scale-110 ring-2 ring-violet-500 border-violet-500"
-                              : "border-slate-400/50 hover:scale-105"
-                          }`}
-                          style={{ backgroundColor: c.hex }}
-                        >
-                          {active && (
-                            <Check
-                              className={`w-3 h-3 ${
-                                c.isDark ? "text-white" : "text-slate-900"
-                              }`}
-                            />
-                          )}
-                        </button>
-                      );
-                    })}
+                    <button type="button" title={locale === "ar" ? "أبيض" : "White"} onClick={() => setPaperColor("#FFFFFF")} className={`w-6 h-6 rounded-full border flex items-center justify-center transition-transform cursor-pointer ${paperColor.toUpperCase() === "#FFFFFF" ? "scale-110 ring-2 ring-violet-500 border-violet-500" : "border-slate-400/50 hover:scale-105"}`} style={{ backgroundColor: "#FFFFFF" }}>{paperColor.toUpperCase() === "#FFFFFF" && <Check className="w-3 h-3 text-slate-900" />}</button>
+                    <button type="button" title={locale === "ar" ? "أسود" : "Black"} onClick={() => setPaperColor("#0B0D12")} className={`w-6 h-6 rounded-full border flex items-center justify-center transition-transform cursor-pointer ${paperColor.toUpperCase() === "#0B0D12" ? "scale-110 ring-2 ring-violet-500 border-violet-500" : "border-slate-400/50 hover:scale-105"}`} style={{ backgroundColor: "#0B0D12" }}>{paperColor.toUpperCase() === "#0B0D12" && <Check className="w-3 h-3 text-white" />}</button>
+                    <label title={locale === "ar" ? "تحديد لون مخصص" : "Custom Paper Color"} className="relative w-6 h-6 rounded-full border border-slate-400/60 flex items-center justify-center cursor-pointer hover:scale-105 transition-transform shadow-sm" style={{ background: "conic-gradient(from 0deg, #ff3b30, #ff9500, #ffcc00, #34c759, #00c7be, #007aff, #5856d6, #ff2d55, #ff3b30)" }}>
+                      <input type="color" value={paperColor} onChange={(e) => setPaperColor(e.target.value)} className="opacity-0 absolute inset-0 w-full h-full cursor-pointer" />
+                    </label>
                   </div>
                 </div>
 
