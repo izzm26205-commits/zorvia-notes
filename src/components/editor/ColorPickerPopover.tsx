@@ -69,8 +69,8 @@ export function ColorPickerPopover({
   const [expandedCats, setExpandedCats] = useState<
     Record<ColorPresetCategory, boolean>
   >({
-    classic: true,
-    neon: true,
+    classic: false,
+    neon: false,
     pastel: true,
     academic: false,
     warm: false,

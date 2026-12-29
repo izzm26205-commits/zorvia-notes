@@ -673,8 +673,16 @@ export function CanvasDrawingLayer({
       const x = (screenX - p.panX) / p.zoom;
       const y = (screenY - p.panY) / p.zoom;
       const isPen = e.pointerType === "pen";
-      const sx = x;
-    const sy = y;
+      const prevPt = activeStrokeRef.current?.points[activeStrokeRef.current.points.length - 1];
+    let sx = x;
+    let sy = y;
+    if (prevPt) {
+      const d = Math.hypot(x - prevPt.x, y - prevPt.y);
+      if (d < 0.85) {
+        sx = prevPt.x + (x - prevPt.x) * 0.72;
+        sy = prevPt.y + (y - prevPt.y) * 0.72;
+      }
+    }
     const rawPressure =
       isPen && typeof e.pressure === "number" && e.pressure > 0
         ? Math.pow(e.pressure, 0.92)
