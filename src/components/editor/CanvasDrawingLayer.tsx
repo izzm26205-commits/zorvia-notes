@@ -679,13 +679,13 @@ export function CanvasDrawingLayer({
     let sy = y;
     if (prev && now - prev.timestamp < 80) {
       const dist = Math.hypot(x - prev.x, y - prev.y);
-      const alpha = Math.min(1, Math.max(0.42, 0.42 + dist * 0.045));
+      const alpha = Math.min(1, Math.max(0.86, 0.86 + dist * 0.04));
       sx = prev.x + alpha * (x - prev.x);
       sy = prev.y + alpha * (y - prev.y);
     }
     const rawPressure =
       isPen && typeof e.pressure === "number" && e.pressure > 0
-        ? Math.pow(e.pressure, 0.82)
+        ? Math.pow(e.pressure, 0.92)
         : 0.52;
     return {
       x: sx,
@@ -751,11 +751,14 @@ export function CanvasDrawingLayer({
       const vx = p2.x - p1.x;
       const vy = p2.y - p1.y;
       if (vx * vx + vy * vy > 0.25) {
-        const extPt = { ...p2, x: p2.x + vx * 1.4, y: p2.y + vy * 1.4 };
-        const midExt = { ...extPt, x: (prevPt.x + extPt.x) * 0.5, y: (prevPt.y + extPt.y) * 0.5 };
-        renderLiveSegment(predCtx, stroke, lastMid, prevPt, midExt);
-        lastMid = midExt;
-        prevPt = extPt;
+        const extPt1 = { ...p2, x: p2.x + vx * 1.1, y: p2.y + vy * 1.1 };
+        const midExt1 = { ...extPt1, x: (prevPt.x + extPt1.x) * 0.5, y: (prevPt.y + extPt1.y) * 0.5 };
+        renderLiveSegment(predCtx, stroke, lastMid, prevPt, midExt1);
+        const extPt2 = { ...p2, x: p2.x + vx * 2.2, y: p2.y + vy * 2.2 };
+        const midExt2 = { ...extPt2, x: (extPt1.x + extPt2.x) * 0.5, y: (extPt1.y + extPt2.y) * 0.5 };
+        renderLiveSegment(predCtx, stroke, midExt1, extPt1, midExt2);
+        lastMid = midExt2;
+        prevPt = extPt2;
       }
     }
     // Cap off to final predicted tip
@@ -984,10 +987,19 @@ export function CanvasDrawingLayer({
       }
 
       if (changed) {
-        eraseDirtyRef.current = true;
-        workingStrokesRef.current = nextList;
-        scheduleCommittedRedraw(nextList);
+      eraseDirtyRef.current = true;
+      workingStrokesRef.current = nextList;
+      const cCtx = inkCanvasRef.current?.getContext("2d");
+      if (cCtx) {
+        cCtx.save();
+        cCtx.globalCompositeOperation = "destination-out";
+        cCtx.beginPath();
+        cCtx.arc(pt.x, pt.y, radiusWorld, 0, Math.PI * 2);
+        cCtx.fill();
+        cCtx.restore();
       }
+      scheduleCommittedRedraw(nextList);
+    }
     },
     [scheduleCommittedRedraw]
   );
