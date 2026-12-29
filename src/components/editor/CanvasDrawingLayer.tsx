@@ -1542,6 +1542,17 @@ export function CanvasDrawingLayer({
           ? "cursor-crosshair"
           : "cursor-text";
 
+  useEffect(() => {
+    const onContextRestored = () => {
+      redrawCommittedLayers(workingStrokesRef.current);
+    };
+    const c1 = highlightCanvasRef.current;
+    c1?.addEventListener("contextrestored", onContextRestored);
+    return () => {
+      c1?.removeEventListener("contextrestored", onContextRestored);
+    };
+  }, [redrawCommittedLayers]);
+
   return (
     <div
       ref={containerRef}
