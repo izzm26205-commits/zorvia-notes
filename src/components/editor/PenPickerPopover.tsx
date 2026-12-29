@@ -566,7 +566,7 @@ export function PenPickerPopover({
                   kind={brush.iconKind}
                           penId={brush.id}
                   color={displayColor}
-                  size={30}
+                  size={42}
                 />
                 {!unlocked && (
                   <span className="absolute -bottom-1 -end-1 w-4 h-4 rounded-full bg-amber-500 text-slate-950 flex items-center justify-center shadow">

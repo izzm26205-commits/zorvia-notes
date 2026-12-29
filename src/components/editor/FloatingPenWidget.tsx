@@ -226,17 +226,9 @@ export function FloatingPenWidget({
         drag.originY + (e.clientY - drag.startY)
       );
       const midX = typeof window !== "undefined" ? window.innerWidth * 0.5 : 600;
-      const snapX =
-        rawPos.x + BUTTON_SIZE * 0.5 < midX
-          ? EDGE_MARGIN
-          : Math.max(
-              EDGE_MARGIN,
-              (typeof window !== "undefined" ? window.innerWidth : 1200) -
-                BUTTON_SIZE -
-                EDGE_MARGIN
-            );
+      const snapX = rawPos.x;
       setLivePos(null);
-      onMove({ x: Math.round(snapX), y: rawPos.y });
+      onMove({ x: Math.round(rawPos.x), y: Math.round(rawPos.y) });
     } else {
       setExpanded((prev) => {
         if (prev) {
