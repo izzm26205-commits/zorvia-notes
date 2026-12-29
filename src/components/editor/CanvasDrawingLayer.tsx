@@ -753,6 +753,24 @@ export function CanvasDrawingLayer({
         prevPt = extPt;
       }
     }
+    const ptsArr = stroke.points;
+    if (ptsArr.length >= 3) {
+      const p0 = ptsArr[ptsArr.length - 3];
+      const p1 = ptsArr[ptsArr.length - 2];
+      const p2 = ptsArr[ptsArr.length - 1];
+      const v1x = p1.x - p0.x, v1y = p1.y - p0.y;
+      const v2x = p2.x - p1.x, v2y = p2.y - p1.y;
+      const m1 = Math.hypot(v1x, v1y), m2 = Math.hypot(v2x, v2y);
+      if (m1 > 0.4 && m2 > 0.4) {
+        const cosTurn = (v1x * v2x + v1y * v2y) / (m1 * m2);
+        const lead = cosTurn > 0.7 ? 0.65 : cosTurn > 0.2 ? 0.35 : 0.12;
+        const extPt = { ...p2, x: p2.x + v2x * lead, y: p2.y + v2y * lead };
+        const midExt = { ...extPt, x: (prevPt.x + extPt.x) * 0.5, y: (prevPt.y + extPt.y) * 0.5 };
+        renderLiveSegment(predCtx, stroke, lastMid, prevPt, midExt);
+        lastMid = midExt;
+        prevPt = extPt;
+      }
+    }
     // Cap off to final predicted tip
       renderLiveSegment(predCtx, stroke, lastMid, prevPt, prevPt);
     },
