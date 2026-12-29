@@ -709,9 +709,10 @@ export function CanvasDrawingLayer({
       predCtx.setTransform(1, 0, 0, 1, 0, 0);
       predCtx.clearRect(0, 0, predCanvas.width, predCanvas.height);
 
-      if (typeof native.getPredictedEvents !== "function") return;
-      const predicted = native.getPredictedEvents();
-      if (!predicted || predicted.length === 0) return;
+      const predicted =
+      typeof native.getPredictedEvents === "function"
+        ? native.getPredictedEvents() || []
+        : [];
 
       const pts = stroke.points;
       if (pts.length === 0) return;
@@ -750,7 +751,7 @@ export function CanvasDrawingLayer({
       const vx = p2.x - p1.x;
       const vy = p2.y - p1.y;
       if (vx * vx + vy * vy > 0.25) {
-        const extPt = { ...p2, x: p2.x + vx * 0.85, y: p2.y + vy * 0.85 };
+        const extPt = { ...p2, x: p2.x + vx * 1.4, y: p2.y + vy * 1.4 };
         const midExt = { ...extPt, x: (prevPt.x + extPt.x) * 0.5, y: (prevPt.y + extPt.y) * 0.5 };
         renderLiveSegment(predCtx, stroke, lastMid, prevPt, midExt);
         lastMid = midExt;
