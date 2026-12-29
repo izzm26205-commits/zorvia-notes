@@ -734,13 +734,38 @@ export function CanvasDrawingLayer({
         lastMid = mid;
         prevPt = predPt;
       }
-      // Cap off to final predicted tip
+      if (predicted.length === 0 && stroke.points.length >= 2) {
+      const p1 = stroke.points[stroke.points.length - 2];
+      const p2 = stroke.points[stroke.points.length - 1];
+      const vx = p2.x - p1.x;
+      const vy = p2.y - p1.y;
+      if (vx * vx + vy * vy > 0.25) {
+        const extPt = { ...p2, x: p2.x + vx * 0.85, y: p2.y + vy * 0.85 };
+        const midExt = { ...extPt, x: (prevPt.x + extPt.x) * 0.5, y: (prevPt.y + extPt.y) * 0.5 };
+        renderLiveSegment(predCtx, stroke, lastMid, prevPt, midExt);
+        lastMid = midExt;
+        prevPt = extPt;
+      }
+    }
+    // Cap off to final predicted tip
       renderLiveSegment(predCtx, stroke, lastMid, prevPt, prevPt);
     },
     [toWorldPointFast]
   );
 
   // Direct DOM update for circular eraser cursor in screen pixels — ZERO React re-renders!
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onRaw = (ev: Event) => {
+      if (activeStrokeRef.current) {
+        handlePointerMove(ev as unknown as React.PointerEvent<HTMLDivElement>);
+      }
+    };
+    el.addEventListener("pointerrawupdate", onRaw, { passive: true });
+    return () => el.removeEventListener("pointerrawupdate", onRaw);
+  });
+
   const showCursorRingDirect = useCallback(
     (
       clientX: number,
