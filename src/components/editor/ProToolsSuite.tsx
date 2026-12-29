@@ -1,12 +1,18 @@
 "use client";
 import React, { useState, useRef, useEffect } from "react";
-import { Sparkles, X, EyeOff, Trash2, Lock } from "lucide-react";
+import { Sparkles, X, EyeOff, Trash2, Lock, Image as ImageIcon } from "lucide-react";
 
-export type ProToolId = "none"|"laser"|"study_tape"|"ruler"|"shapes"|"protractor"|"compass"|"layers"|"lasso"|"ocr"|"stickers"|"tables"|"equations"|"links";
+export type ProToolId = "none"|"laser"|"study_tape"|"ruler"|"shapes"|"protractor"|"compass"|"layers"|"lasso"|"ocr"|"stickers"|"tables"|"equations"|"links"|"images";
 interface TapeItem { id: string; x: number; y: number; w: number; h: number; color: string; revealed: boolean; }
+interface ShapeItem { id: string; kind: "axes"|"circle"|"rect"|"triangle"|"arrow"; x: number; y: number; size: number; color: string; }
+interface StickerItem { id: string; text: string; x: number; y: number; }
+interface ImageItem { id: string; url: string; x: number; y: number; w: number; }
 interface Props { locale: "ar"|"en"; isVip: boolean; onRequestUnlock?: (f: string) => void; onActivateTextTool?: () => void; }
+
 const TAPE_COLORS = ["#f59e0b", "#3b82f6", "#10b981", "#ec4899", "#8b5cf6"];
 const LASER_COLORS = ["#ef4444", "#22c55e", "#3b82f6", "#eab308"];
+const STICKERS = ["✅", "❌", "⭐", "⚠️", "📌", "💡", "⚛️", "📐", "🔥", "🎯"];
+
 export function ProToolsSuite({ locale, isVip, onRequestUnlock, onActivateTextTool }: Props) {
   const isAr = locale === "ar";
   const [open, setOpen] = useState(false);
@@ -20,6 +26,14 @@ export function ProToolsSuite({ locale, isVip, onRequestUnlock, onActivateTextTo
   const [dTape, setDTape] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [ruler, setRuler] = useState({ x: 160, y: 240, angle: 0 });
   const rDrag = useRef<{ dx: number; dy: number } | null>(null);
+  const [prot, setProt] = useState({ x: 220, y: 260, angle: 0 });
+  const pDrag = useRef<{ dx: number; dy: number } | null>(null);
+  const [radius, setRadius] = useState(90);
+  const [circles, setCircles] = useState<{ id: string; x: number; y: number; r: number }[]>([]);
+  const [shapes, setShapes] = useState<ShapeItem[]>([]);
+  const [stickers, setStickers] = useState<StickerItem[]>([]);
+  const [images, setImages] = useState<ImageItem[]>([]);
+  const fileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (tool !== "laser") return;
@@ -47,74 +61,37 @@ export function ProToolsSuite({ locale, isVip, onRequestUnlock, onActivateTextTo
     return () => cancelAnimationFrame(raf);
   }, [tool, lCol]);
   const list = [
-    { id: "laser" as const, ar: "مؤشر الليزر", en: "Laser", vip: false, ok: true },
-    { id: "study_tape" as const, ar: "شريط المذاكرة", en: "Study Tape", vip: false, ok: true },
-    { id: "ruler" as const, ar: "المسطرة", en: "Ruler", vip: false, ok: true },
-    { id: "shapes" as const, ar: "أشكال ذكية", en: "Shapes", vip: false, ok: false },
-    { id: "layers" as const, ar: "الطبقات", en: "Layers", vip: false, ok: false },
-    { id: "lasso" as const, ar: "التحديد الحر", en: "Lasso", vip: false, ok: false },
-    { id: "protractor" as const, ar: "المنقلة", en: "Protractor", vip: true, ok: false },
-    { id: "compass" as const, ar: "الفرجار", en: "Compass", vip: true, ok: false },
-    { id: "ocr" as const, ar: "خط اليد لنص", en: "OCR", vip: true, ok: false },
-    { id: "stickers" as const, ar: "الملصقات", en: "Stickers", vip: true, ok: false },
-    { id: "tables" as const, ar: "الجداول", en: "Tables", vip: true, ok: false },
-    { id: "equations" as const, ar: "معادلات رياضية", en: "Equations", vip: true, ok: false },
-    { id: "links" as const, ar: "روابط وقصاصات", en: "Links", vip: true, ok: false },
+    { id: "laser" as const, ar: "مؤشر الليزر", en: "Laser", vip: false },
+    { id: "study_tape" as const, ar: "شريط المذاكرة", en: "Study Tape", vip: false },
+    { id: "ruler" as const, ar: "المسطرة", en: "Ruler", vip: false },
+    { id: "shapes" as const, ar: "أشكال ذكية", en: "Shapes", vip: false },
+    { id: "images" as const, ar: "إدراج صورة", en: "Insert Image", vip: false },
+    { id: "layers" as const, ar: "الطبقات", en: "Layers", vip: false },
+    { id: "lasso" as const, ar: "التحديد الحر", en: "Lasso", vip: false },
+    { id: "protractor" as const, ar: "المنقلة", en: "Protractor", vip: true },
+    { id: "compass" as const, ar: "الفرجار", en: "Compass", vip: true },
+    { id: "stickers" as const, ar: "الملصقات", en: "Stickers", vip: true },
+    { id: "tables" as const, ar: "الجداول", en: "Tables", vip: true },
+    { id: "equations" as const, ar: "معادلات رياضية", en: "Equations", vip: true },
+    { id: "ocr" as const, ar: "خط اليد لنص", en: "OCR", vip: true },
+    { id: "links" as const, ar: "روابط وقصاصات", en: "Links", vip: true },
   ];
   return (
     <>
-      {tool === "laser" && (
-        <div className="fixed inset-0 z-[36] cursor-crosshair touch-none" onPointerDown={(e) => { lDown.current = true; lPts.current.push({ x: e.clientX, y: e.clientY, t: performance.now() }); }} onPointerMove={(e) => { if (lDown.current) lPts.current.push({ x: e.clientX, y: e.clientY, t: performance.now() }); }} onPointerUp={() => { lDown.current = false; }}>
-          <canvas ref={lRef} className="w-full h-full pointer-events-none" />
-          <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[45] flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white border border-white/15">
-            {LASER_COLORS.map((c) => (<button key={c} type="button" onClick={() => setLCol(c)} className={"w-5 h-5 rounded-full " + (lCol === c ? "ring-2 ring-white" : "")} style={{ backgroundColor: c }} />))}
-            <button type="button" onClick={() => setTool("none")} className="ms-2 px-2 py-0.5 text-xs rounded-full bg-white/20">{isAr ? "إنهاء" : "Done"}</button>
-          </div>
-        </div>
-      )}
-      {tapes.map((tp) => (
-        <div key={tp.id} onClick={() => setTapes((p) => p.map((x) => x.id === tp.id ? { ...x, revealed: !x.revealed } : x))} style={{ left: tp.x, top: tp.y, width: tp.w, height: tp.h, backgroundColor: tp.revealed ? "transparent" : tp.color, borderColor: tp.color }} className="fixed z-[34] rounded border-2 border-dashed cursor-pointer flex items-center justify-center group">
-          {!tp.revealed ? <EyeOff className="w-3.5 h-3.5 text-white" /> : <button type="button" onClick={(e) => { e.stopPropagation(); setTapes((p) => p.filter((x) => x.id !== tp.id)); }} className="opacity-0 group-hover:opacity-100 p-1 rounded bg-rose-600 text-white"><Trash2 className="w-3 h-3" /></button>}
-        </div>
-      ))}
-      {tool === "study_tape" && (
-        <div className="fixed inset-0 z-[35] cursor-crosshair touch-none" onPointerDown={(e) => setDTape({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })} onPointerMove={(e) => { if (dTape) setDTape({ ...dTape, x1: e.clientX, y1: e.clientY }); }} onPointerUp={() => { if (dTape) { setTapes((p) => [...p, { id: String(Date.now()), x: Math.min(dTape.x0, dTape.x1), y: Math.min(dTape.y0, dTape.y1), w: Math.max(60, Math.abs(dTape.x1 - dTape.x0)), h: Math.max(26, Math.abs(dTape.y1 - dTape.y0)), color: tCol, revealed: false }]); setDTape(null); } }}>
-          {dTape && <div style={{ left: Math.min(dTape.x0, dTape.x1), top: Math.min(dTape.y0, dTape.y1), width: Math.abs(dTape.x1 - dTape.x0), height: Math.max(24, Math.abs(dTape.y1 - dTape.y0)), backgroundColor: tCol }} className="fixed rounded opacity-80 pointer-events-none" />}
-          <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[45] flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white border border-white/15">
-            {TAPE_COLORS.map((c) => (<button key={c} type="button" onClick={() => setTCol(c)} className={"w-5 h-5 rounded-full " + (tCol === c ? "ring-2 ring-white" : "")} style={{ backgroundColor: c }} />))}
-            <button type="button" onClick={() => setTool("none")} className="ms-2 px-2 py-0.5 text-xs rounded-full bg-white/20">{isAr ? "إنهاء" : "Done"}</button>
-          </div>
-        </div>
-      )}
-      {tool === "ruler" && (
-        <div style={{ left: ruler.x, top: ruler.y, transform: "rotate(" + ruler.angle + "deg)" }} onPointerDown={(e) => { rDrag.current = { dx: e.clientX - ruler.x, dy: e.clientY - ruler.y }; }} onPointerMove={(e) => { if (rDrag.current) setRuler((p) => ({ ...p, x: e.clientX - rDrag.current!.dx, y: e.clientY - rDrag.current!.dy })); }} onPointerUp={() => { rDrag.current = null; }} className="fixed z-[38] w-96 h-12 rounded-lg bg-sky-500/25 backdrop-blur-md border-2 border-sky-500 shadow-xl cursor-move select-none flex items-center justify-between px-3">
-          <span className="text-xs font-bold text-sky-900 dark:text-sky-100">{ruler.angle}°</span>
-          <div className="flex items-center gap-1">
-            <button type="button" onClick={(e) => { e.stopPropagation(); setRuler((p) => ({ ...p, angle: (p.angle - 15 + 360) % 360 })); }} className="px-2 py-0.5 text-xs rounded bg-sky-600 text-white">-15°</button>
-            <button type="button" onClick={(e) => { e.stopPropagation(); setRuler((p) => ({ ...p, angle: (p.angle + 15) % 360 })); }} className="px-2 py-0.5 text-xs rounded bg-sky-600 text-white">+15°</button>
-            <button type="button" onClick={(e) => { e.stopPropagation(); setTool("none"); }} className="p-1 rounded bg-rose-600 text-white"><X className="w-3 h-3" /></button>
-          </div>
-        </div>
-      )}
-      {open && (
-        <div className="fixed bottom-20 right-4 z-[44] w-64 rounded-2xl bg-[var(--bg-surface)]/95 backdrop-blur-xl border border-[var(--border-subtle)] shadow-2xl p-2.5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold text-[var(--text-primary)]">{isAr ? "الأدوات الاحترافية (15)" : "Pro Study Tools (15)"}</span>
-            <button type="button" onClick={() => setOpen(false)} className="p-1 text-[var(--text-muted)]"><X className="w-3.5 h-3.5" /></button>
-          </div>
-          <div className="grid grid-cols-2 gap-1.5 max-h-64 overflow-y-auto">
-            {list.map((t) => (
-              <button key={t.id} type="button" onClick={() => { if (t.vip && !isVip) { onRequestUnlock?.(isAr ? t.ar : t.en); return; } if (!t.ok) { onActivateTextTool?.(); setOpen(false); return; } setTool((p) => p === t.id ? "none" : t.id); setOpen(false); }} className={"flex items-center justify-between px-2 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer " + (tool === t.id ? "bg-violet-600 text-white border-violet-500" : "bg-[var(--bg-input)]/70 text-[var(--text-primary)] border-[var(--border-subtle)]")}>
-                <span className="truncate">{isAr ? t.ar : t.en}</span>
-                {t.vip && !isVip && <Lock className="w-3 h-3 text-amber-500 shrink-0" />}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-      <button type="button" onClick={() => setOpen((o) => !o)} title={isAr ? "الأدوات الاحترافية" : "Pro Tools"} className={"fixed bottom-6 right-4 z-[43] w-11 h-11 rounded-full flex items-center justify-center shadow-lg border cursor-pointer " + (tool !== "none" || open ? "bg-violet-600 text-white border-violet-400" : "bg-[var(--bg-surface)]/95 text-violet-500 border-[var(--border-subtle)]")}>
-        <Sparkles className="w-5 h-5" />
-      </button>
+      <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (!f) return; const url = URL.createObjectURL(f); setImages((p) => [...p, { id: String(Date.now()), url, x: 180, y: 180, w: 240 }]); e.target.value = ""; }} />
+      {tool === "laser" && (<div className="fixed inset-0 z-[36] cursor-crosshair touch-none" onPointerDown={(e) => { lDown.current = true; lPts.current.push({ x: e.clientX, y: e.clientY, t: performance.now() }); }} onPointerMove={(e) => { if (lDown.current) lPts.current.push({ x: e.clientX, y: e.clientY, t: performance.now() }); }} onPointerUp={() => { lDown.current = false; }}><canvas ref={lRef} className="w-full h-full pointer-events-none" /><div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[45] flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white">{LASER_COLORS.map((c) => (<button key={c} type="button" onClick={() => setLCol(c)} className={"w-5 h-5 rounded-full " + (lCol === c ? "ring-2 ring-white" : "")} style={{ backgroundColor: c }} />))}<button type="button" onClick={() => setTool("none")} className="ms-2 px-2 py-0.5 text-xs rounded-full bg-white/20">{isAr ? "إنهاء" : "Done"}</button></div></div>)}
+      {tapes.map((tp) => (<div key={tp.id} onClick={() => setTapes((p) => p.map((x) => x.id === tp.id ? { ...x, revealed: !x.revealed } : x))} style={{ left: tp.x, top: tp.y, width: tp.w, height: tp.h, backgroundColor: tp.revealed ? "transparent" : tp.color, borderColor: tp.color }} className="fixed z-[34] rounded border-2 border-dashed cursor-pointer flex items-center justify-center group">{!tp.revealed ? <EyeOff className="w-3.5 h-3.5 text-white" /> : <button type="button" onClick={(e) => { e.stopPropagation(); setTapes((p) => p.filter((x) => x.id !== tp.id)); }} className="opacity-0 group-hover:opacity-100 p-1 rounded bg-rose-600 text-white"><Trash2 className="w-3 h-3" /></button>}</div>))}
+      {tool === "study_tape" && (<div className="fixed inset-0 z-[35] cursor-crosshair touch-none" onPointerDown={(e) => setDTape({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })} onPointerMove={(e) => { if (dTape) setDTape({ ...dTape, x1: e.clientX, y1: e.clientY }); }} onPointerUp={() => { if (dTape) { setTapes((p) => [...p, { id: String(Date.now()), x: Math.min(dTape.x0, dTape.x1), y: Math.min(dTape.y0, dTape.y1), w: Math.max(60, Math.abs(dTape.x1 - dTape.x0)), h: Math.max(26, Math.abs(dTape.y1 - dTape.y0)), color: tCol, revealed: false }]); setDTape(null); } }}>{dTape && <div style={{ left: Math.min(dTape.x0, dTape.x1), top: Math.min(dTape.y0, dTape.y1), width: Math.abs(dTape.x1 - dTape.x0), height: Math.max(24, Math.abs(dTape.y1 - dTape.y0)), backgroundColor: tCol }} className="fixed rounded opacity-80 pointer-events-none" />}<div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[45] flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white">{TAPE_COLORS.map((c) => (<button key={c} type="button" onClick={() => setTCol(c)} className={"w-5 h-5 rounded-full " + (tCol === c ? "ring-2 ring-white" : "")} style={{ backgroundColor: c }} />))}<button type="button" onClick={() => setTool("none")} className="ms-2 px-2 py-0.5 text-xs rounded-full bg-white/20">{isAr ? "إنهاء" : "Done"}</button></div></div>)}
+      {tool === "ruler" && (<div style={{ left: ruler.x, top: ruler.y, transform: "rotate(" + ruler.angle + "deg)" }} onPointerDown={(e) => { rDrag.current = { dx: e.clientX - ruler.x, dy: e.clientY - ruler.y }; }} onPointerMove={(e) => { if (rDrag.current) setRuler((p) => ({ ...p, x: e.clientX - rDrag.current!.dx, y: e.clientY - rDrag.current!.dy })); }} onPointerUp={() => { rDrag.current = null; }} className="fixed z-[38] w-96 h-12 rounded-lg bg-sky-500/25 backdrop-blur-md border-2 border-sky-500 shadow-xl cursor-move select-none flex items-center justify-between px-3"><span className="text-xs font-bold">{ruler.angle}°</span><div className="flex gap-1"><button type="button" onClick={(e) => { e.stopPropagation(); setRuler((p) => ({ ...p, angle: (p.angle - 15 + 360) % 360 })); }} className="px-2 py-0.5 text-xs rounded bg-sky-600 text-white">-15°</button><button type="button" onClick={(e) => { e.stopPropagation(); setRuler((p) => ({ ...p, angle: (p.angle + 15) % 360 })); }} className="px-2 py-0.5 text-xs rounded bg-sky-600 text-white">+15°</button><button type="button" onClick={(e) => { e.stopPropagation(); setTool("none"); }} className="p-1 rounded bg-rose-600 text-white"><X className="w-3 h-3" /></button></div></div>)}
+      {tool === "protractor" && (<div style={{ left: prot.x, top: prot.y, transform: "rotate(" + prot.angle + "deg)" }} onPointerDown={(e) => { pDrag.current = { dx: e.clientX - prot.x, dy: e.clientY - prot.y }; }} onPointerMove={(e) => { if (pDrag.current) setProt((p) => ({ ...p, x: e.clientX - pDrag.current!.dx, y: e.clientY - pDrag.current!.dy })); }} onPointerUp={() => { pDrag.current = null; }} className="fixed z-[38] w-64 h-36 rounded-t-full bg-emerald-500/25 backdrop-blur-md border-2 border-emerald-500 shadow-xl cursor-move select-none flex flex-col items-center justify-end pb-2"><span className="text-xs font-bold mb-1">{prot.angle}°</span><div className="flex gap-1"><button type="button" onClick={(e) => { e.stopPropagation(); setProt((p) => ({ ...p, angle: (p.angle - 10 + 360) % 360 })); }} className="px-2 py-0.5 text-xs rounded bg-emerald-600 text-white">-10°</button><button type="button" onClick={(e) => { e.stopPropagation(); setProt((p) => ({ ...p, angle: (p.angle + 10) % 360 })); }} className="px-2 py-0.5 text-xs rounded bg-emerald-600 text-white">+10°</button><button type="button" onClick={(e) => { e.stopPropagation(); setTool("none"); }} className="p-1 rounded bg-rose-600 text-white"><X className="w-3 h-3" /></button></div></div>)}
+      <svg className="fixed inset-0 w-full h-full pointer-events-none z-[32]">{circles.map((c) => (<circle key={c.id} cx={c.x} cy={c.y} r={c.r} fill="none" stroke="#8b5cf6" strokeWidth="2.5" />))}{shapes.map((s) => s.kind === "circle" ? <circle key={s.id} cx={s.x} cy={s.y} r={55} fill="none" stroke={s.color} strokeWidth="2.5" /> : s.kind === "rect" ? <rect key={s.id} x={s.x-60} y={s.y-40} width={120} height={80} fill="none" stroke={s.color} strokeWidth="2.5" /> : s.kind === "triangle" ? <polygon key={s.id} points={s.x+","+(s.y-50)+" "+(s.x-55)+","+(s.y+45)+" "+(s.x+55)+","+(s.y+45)} fill="none" stroke={s.color} strokeWidth="2.5" /> : <g key={s.id} stroke={s.color} strokeWidth="2"><line x1={s.x-80} y1={s.y} x2={s.x+80} y2={s.y} /><line x1={s.x} y1={s.y-80} x2={s.x} y2={s.y+80} /></g>)}</svg>
+      {stickers.map((st) => (<div key={st.id} onClick={() => setStickers((p) => p.filter((x) => x.id !== st.id))} style={{ left: st.x, top: st.y }} className="fixed z-[33] text-3xl cursor-pointer select-none">{st.text}</div>))}
+      {images.map((im) => (<div key={im.id} style={{ left: im.x, top: im.y, width: im.w }} className="fixed z-[33] rounded-lg overflow-hidden border border-slate-400/50 shadow-lg group"><img src={im.url} alt="" className="w-full h-auto pointer-events-none" /><button type="button" onClick={() => setImages((p) => p.filter((x) => x.id !== im.id))} className="absolute top-1 right-1 p-1 rounded bg-rose-600 text-white opacity-0 group-hover:opacity-100"><Trash2 className="w-3 h-3" /></button></div>))}
+      {tool === "compass" && (<div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[45] flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white"><span className="text-xs">{radius}px</span><input type="range" min={30} max={240} value={radius} onChange={(e) => setRadius(Number(e.target.value))} className="w-24" /><button type="button" onClick={() => setCircles((p) => [...p, { id: String(Date.now()), x: window.innerWidth/2, y: window.innerHeight/2, r: radius }])} className="px-2.5 py-0.5 text-xs rounded-full bg-violet-600">{isAr ? "رسم" : "Draw"}</button><button type="button" onClick={() => setTool("none")} className="p-1"><X className="w-3.5 h-3.5" /></button></div>)}
+      {tool === "shapes" && (<div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[45] flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white">{(["axes","circle","rect","triangle"] as const).map((k) => (<button key={k} type="button" onClick={() => setShapes((p) => [...p, { id: String(Date.now()), kind: k, x: window.innerWidth/2 + (p.length%4)*25, y: window.innerHeight/2 + (p.length%4)*25, size: 100, color: "#2563eb" }])} className="px-2 py-0.5 text-xs rounded bg-indigo-600">{k}</button>))}<button type="button" onClick={() => setTool("none")} className="p-1"><X className="w-3.5 h-3.5" /></button></div>)}
+      {tool === "stickers" && (<div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[45] flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white">{STICKERS.map((s) => (<button key={s} type="button" onClick={() => setStickers((p) => [...p, { id: String(Date.now()), text: s, x: window.innerWidth/2 + (p.length%5)*30, y: window.innerHeight/2 }])} className="text-lg">{s}</button>))}<button type="button" onClick={() => setTool("none")} className="p-1"><X className="w-3.5 h-3.5" /></button></div>)}
+      {open && (<div className="fixed bottom-20 right-4 z-[44] w-64 rounded-2xl bg-[var(--bg-surface)]/95 backdrop-blur-xl border border-[var(--border-subtle)] shadow-2xl p-2.5"><div className="flex items-center justify-between mb-2"><span className="text-xs font-bold">{isAr ? "الأدوات الاحترافية (15)" : "Pro Tools (15)"}</span><button type="button" onClick={() => setOpen(false)} className="p-1"><X className="w-3.5 h-3.5" /></button></div><div className="grid grid-cols-2 gap-1.5 max-h-64 overflow-y-auto">{list.map((t) => (<button key={t.id} type="button" onClick={() => { if (t.vip && !isVip) { onRequestUnlock?.(isAr ? t.ar : t.en); return; } if (t.id === "images") { fileRef.current?.click(); setOpen(false); return; } if (["layers","lasso","ocr","tables","equations","links"].includes(t.id)) { onActivateTextTool?.(); setOpen(false); return; } setTool((p) => p === t.id ? "none" : t.id); setOpen(false); }} className={"flex items-center justify-between px-2 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer " + (tool === t.id ? "bg-violet-600 text-white border-violet-500" : "bg-[var(--bg-input)]/70 border-[var(--border-subtle)]")}><span className="truncate">{isAr ? t.ar : t.en}</span>{t.vip && !isVip && <Lock className="w-3 h-3 text-amber-500 shrink-0" />}</button>))}</div></div>)}
+      <button type="button" onClick={() => setOpen((o) => !o)} title={isAr ? "الأدوات الاحترافية" : "Pro Tools"} className={"fixed bottom-6 right-4 z-[43] w-11 h-11 rounded-full flex items-center justify-center shadow-lg border cursor-pointer " + (tool !== "none" || open ? "bg-violet-600 text-white border-violet-400" : "bg-[var(--bg-surface)]/95 text-violet-500 border-[var(--border-subtle)]")}><Sparkles className="w-5 h-5" /></button>
     </>
   );
 }
