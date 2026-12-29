@@ -257,6 +257,7 @@ export function FloatingPenWidget({
       icon: (
         <RealisticPenIcon
           kind={activeBrush.iconKind}
+            penId={activeBrush.id}
           color={activeColor}
           size={19}
         />
@@ -757,6 +758,7 @@ export function FloatingPenWidget({
         />
         <RealisticPenIcon
           kind={activeBrush.iconKind}
+            penId={activeBrush.id}
           color={activeColor}
           size={22}
         />

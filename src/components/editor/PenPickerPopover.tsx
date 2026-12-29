@@ -564,6 +564,7 @@ export function PenPickerPopover({
               >
                 <RealisticPenIcon
                   kind={brush.iconKind}
+                          penId={brush.id}
                   color={displayColor}
                   size={30}
                 />
