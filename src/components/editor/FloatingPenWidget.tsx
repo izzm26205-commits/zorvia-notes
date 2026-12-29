@@ -139,10 +139,10 @@ export function FloatingPenWidget({
   const clampPos = (x: number, y: number) => {
     if (typeof window === "undefined") return { x, y };
     const maxX = Math.max(EDGE_MARGIN, window.innerWidth - BUTTON_SIZE - EDGE_MARGIN);
-    const maxY = Math.max(EDGE_MARGIN, window.innerHeight - BUTTON_SIZE - EDGE_MARGIN);
+    const maxY = Math.max(56, window.innerHeight - BUTTON_SIZE - EDGE_MARGIN);
     return {
       x: Math.max(EDGE_MARGIN, Math.min(maxX, Math.round(x))),
-      y: Math.max(EDGE_MARGIN, Math.min(maxY, Math.round(y))),
+      y: Math.max(56, Math.min(maxY, Math.round(y))),
     };
   };
 

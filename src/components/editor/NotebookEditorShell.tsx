@@ -68,7 +68,6 @@ import {
   applyStrokeDelta,
   clearPageStrokes,
   replacePageStrokes,
-  saveStroke,
 } from "@/lib/db/canvasService";
 import { getCoverById } from "@/lib/covers/notebookCovers";
 import {
@@ -102,6 +101,10 @@ interface NotebookEditorShellProps {
 
 const MAX_UNDO_STEPS = 50;
 const AUTO_APPEND_COOLDOWN_MS = 1800;
+const IDB_DEBOUNCE_MS = 800;
+const ZOOM_PRESETS = [0.1, 0.5, 1, 1.5, 2] as const;
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 6;
 
 export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const { t, locale, isRTL } = useTranslation();
@@ -193,7 +196,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
   // Floating Popovers
   const [openPopover, setOpenPopover] = useState<
-    "none" | "pen" | "highlighter" | "color" | "eraser"
+    "none" | "pen" | "highlighter" | "color" | "eraser" | "zoom"
   >("none");
   const [colorTarget, setColorTarget] = useState<"pen" | "highlighter">("pen");
 
@@ -211,6 +214,22 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   >({});
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idbFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingWritesRef = useRef<
+    Map<
+      string,
+      {
+        notebookId: string;
+        upserts: Map<string, StrokeRecord>;
+        deletes: Set<string>;
+      }
+    >
+  >(new Map());
+  const optimisticStrokesRef = useRef<Record<string, StrokeRecord[]>>({});
+  const strokesByPageRef = useRef<Record<string, StrokeRecord[]>>({});
+  const isErasingRef = useRef(false);
+  const anyPopoverOpenRef = useRef(false);
+  const zoomAnimRafRef = useRef<number | null>(null);
   const addMenuRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
@@ -219,7 +238,29 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const lastAutoAppendRef = useRef(0);
   const didInitialScrollRef = useRef(false);
 
+  useEffect(() => {
+    optimisticStrokesRef.current = optimisticStrokes;
+  }, [optimisticStrokes]);
+
+  useEffect(() => {
+    anyPopoverOpenRef.current =
+      openPopover !== "none" ||
+      addMenuOpen ||
+      paperSettingsOpen ||
+      handErasePopoverOpen ||
+      bookmarkEditorOpen;
+  }, [
+    addMenuOpen,
+    bookmarkEditorOpen,
+    handErasePopoverOpen,
+    openPopover,
+    paperSettingsOpen,
+  ]);
+
   const dismissAllPopovers = useCallback(() => {
+    // Skip React state updates completely when no popover is open (zero-lag pointerdown!)
+    if (!anyPopoverOpenRef.current) return;
+    anyPopoverOpenRef.current = false;
     setOpenPopover("none");
     setAddMenuOpen(false);
     setPaperSettingsOpen(false);
@@ -467,27 +508,103 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     []
   );
 
+  // Flush queued stroke deltas to IndexedDB immediately (used by 800ms debounce, unmount, and tab hide)
+  const flushPendingStrokeWrites = useCallback(async () => {
+    if (idbFlushTimerRef.current) {
+      clearTimeout(idbFlushTimerRef.current);
+      idbFlushTimerRef.current = null;
+    }
+    const entries = Array.from(pendingWritesRef.current.entries());
+    if (entries.length === 0) return;
+    pendingWritesRef.current.clear();
+
+    try {
+      await Promise.all(
+        entries.map(([pageId, batch]) =>
+          applyStrokeDelta(
+            pageId,
+            batch.notebookId,
+            Array.from(batch.deletes),
+            Array.from(batch.upserts.values())
+          )
+        )
+      );
+    } finally {
+      if (pendingWritesRef.current.size === 0) {
+        setSaveState("saved");
+      }
+    }
+  }, []);
+
+  const scheduleDebouncedStrokeFlush = useCallback(() => {
+    if (idbFlushTimerRef.current) {
+      clearTimeout(idbFlushTimerRef.current);
+    }
+    idbFlushTimerRef.current = setTimeout(() => {
+      idbFlushTimerRef.current = null;
+      flushPendingStrokeWrites().catch(() => {});
+    }, IDB_DEBOUNCE_MS);
+  }, [flushPendingStrokeWrites]);
+
+  // Flush pending debounced IndexedDB writes if user leaves tab or unmounts editor
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushPendingStrokeWrites().catch(() => {});
+      }
+    };
+    const onBeforeUnload = () => {
+      flushPendingStrokeWrites().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      if (zoomAnimRafRef.current !== null) {
+        cancelAnimationFrame(zoomAnimRafRef.current);
+        zoomAnimRafRef.current = null;
+      }
+      flushPendingStrokeWrites().catch(() => {});
+    };
+  }, [flushPendingStrokeWrites]);
+
   const handleStrokeComplete = useCallback(
-    async (pageId: string, stroke: StrokeRecord) => {
-      const prev = optimisticStrokes[pageId] ?? strokesByPage[pageId] ?? [];
+    (pageId: string, stroke: StrokeRecord) => {
+      const prev =
+        optimisticStrokesRef.current[pageId] ??
+        strokesByPageRef.current[pageId] ??
+        [];
       pushUndoSnapshot(pageId, prev);
 
       const next = [...prev, stroke];
+      optimisticStrokesRef.current = {
+        ...optimisticStrokesRef.current,
+        [pageId]: next,
+      };
       setOptimisticStrokes((map) => ({ ...map, [pageId]: next }));
-      setActivePageId(pageId);
-      setSaveState("saving");
-      try {
-        await saveStroke(stroke);
-        setSaveState("saved");
-      } catch {
-        setSaveState("saved");
+      setActivePageId((curr) => (curr === pageId ? curr : pageId));
+
+      let batch = pendingWritesRef.current.get(pageId);
+      if (!batch) {
+        batch = {
+          notebookId: stroke.notebookId,
+          upserts: new Map(),
+          deletes: new Set(),
+        };
+        pendingWritesRef.current.set(pageId, batch);
       }
+      batch.deletes.delete(stroke.id);
+      batch.upserts.set(stroke.id, stroke);
+
+      setSaveState("saving");
+      scheduleDebouncedStrokeFlush();
     },
-    [optimisticStrokes, strokesByPage, pushUndoSnapshot]
+    [pushUndoSnapshot, scheduleDebouncedStrokeFlush]
   );
 
   const handleStrokesMutated = useCallback(
-    async (
+    (
       pageId: string,
       nextStrokes: StrokeRecord[],
       deletedIds: string[],
@@ -498,28 +615,41 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       if (!notebook) return;
       const prev =
         historySnapshot ??
-        optimisticStrokes[pageId] ??
-        strokesByPage[pageId] ??
+        optimisticStrokesRef.current[pageId] ??
+        strokesByPageRef.current[pageId] ??
         [];
       if (recordHistory) {
         pushUndoSnapshot(pageId, prev);
       }
 
+      optimisticStrokesRef.current = {
+        ...optimisticStrokesRef.current,
+        [pageId]: nextStrokes,
+      };
       setOptimisticStrokes((map) => ({ ...map, [pageId]: nextStrokes }));
-      setSaveState("saving");
-      try {
-        await applyStrokeDelta(
-          pageId,
-          notebook.id,
-          deletedIds,
-          upsertedStrokes
-        );
-        setSaveState("saved");
-      } catch {
-        setSaveState("saved");
+
+      let batch = pendingWritesRef.current.get(pageId);
+      if (!batch) {
+        batch = {
+          notebookId: notebook.id,
+          upserts: new Map(),
+          deletes: new Set(),
+        };
+        pendingWritesRef.current.set(pageId, batch);
       }
+      for (const id of deletedIds) {
+        batch.upserts.delete(id);
+        batch.deletes.add(id);
+      }
+      for (const s of upsertedStrokes) {
+        batch.deletes.delete(s.id);
+        batch.upserts.set(s.id, s);
+      }
+
+      setSaveState("saving");
+      scheduleDebouncedStrokeFlush();
     },
-    [notebook, optimisticStrokes, strokesByPage, pushUndoSnapshot]
+    [notebook, pushUndoSnapshot, scheduleDebouncedStrokeFlush]
   );
 
   const handleUndo = useCallback(async () => {
@@ -528,7 +658,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     const undoStack = undoStacks[pageId] ?? [];
     if (undoStack.length === 0) return;
 
-    const current = optimisticStrokes[pageId] ?? strokesByPage[pageId] ?? [];
+    // Authoritative full-page replace supersedes any pending debounced delta for this page
+    pendingWritesRef.current.delete(pageId);
+
+    const current =
+      optimisticStrokesRef.current[pageId] ??
+      strokesByPageRef.current[pageId] ??
+      [];
     const target = undoStack[undoStack.length - 1];
     setUndoStacks((prev) => ({ ...prev, [pageId]: undoStack.slice(0, -1) }));
     setRedoStacks((prev) => ({
@@ -536,20 +672,16 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       [pageId]: [...(prev[pageId] ?? []), current].slice(-MAX_UNDO_STEPS),
     }));
 
+    optimisticStrokesRef.current = {
+      ...optimisticStrokesRef.current,
+      [pageId]: target,
+    };
     setOptimisticStrokes((map) => ({ ...map, [pageId]: target }));
     setSaveState("saving");
     await replacePageStrokes(pageId, notebook.id, target);
     setSaveState("saved");
     showToast(t.editor.canvas.undoDone);
-  }, [
-    activePage,
-    notebook,
-    undoStacks,
-    optimisticStrokes,
-    strokesByPage,
-    showToast,
-    t.editor.canvas.undoDone,
-  ]);
+  }, [activePage, notebook, undoStacks, showToast, t.editor.canvas.undoDone]);
 
   const handleRedo = useCallback(async () => {
     if (!activePage || !notebook) return;
@@ -557,7 +689,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     const redoStack = redoStacks[pageId] ?? [];
     if (redoStack.length === 0) return;
 
-    const current = optimisticStrokes[pageId] ?? strokesByPage[pageId] ?? [];
+    pendingWritesRef.current.delete(pageId);
+
+    const current =
+      optimisticStrokesRef.current[pageId] ??
+      strokesByPageRef.current[pageId] ??
+      [];
     const target = redoStack[redoStack.length - 1];
     setRedoStacks((prev) => ({ ...prev, [pageId]: redoStack.slice(0, -1) }));
     setUndoStacks((prev) => ({
@@ -565,27 +702,31 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       [pageId]: [...(prev[pageId] ?? []), current].slice(-MAX_UNDO_STEPS),
     }));
 
+    optimisticStrokesRef.current = {
+      ...optimisticStrokesRef.current,
+      [pageId]: target,
+    };
     setOptimisticStrokes((map) => ({ ...map, [pageId]: target }));
     setSaveState("saving");
     await replacePageStrokes(pageId, notebook.id, target);
     setSaveState("saved");
     showToast(t.editor.canvas.redoDone);
-  }, [
-    activePage,
-    notebook,
-    redoStacks,
-    optimisticStrokes,
-    strokesByPage,
-    showToast,
-    t.editor.canvas.redoDone,
-  ]);
+  }, [activePage, notebook, redoStacks, showToast, t.editor.canvas.redoDone]);
 
   const handleClearPageInk = useCallback(async () => {
     if (!activePage || !notebook) return;
     const pageId = activePage.id;
-    const prev = optimisticStrokes[pageId] ?? strokesByPage[pageId] ?? [];
+    const prev =
+      optimisticStrokesRef.current[pageId] ??
+      strokesByPageRef.current[pageId] ??
+      [];
     if (prev.length === 0) return;
+    pendingWritesRef.current.delete(pageId);
     pushUndoSnapshot(pageId, prev);
+    optimisticStrokesRef.current = {
+      ...optimisticStrokesRef.current,
+      [pageId]: [],
+    };
     setOptimisticStrokes((map) => ({ ...map, [pageId]: [] }));
     setSaveState("saving");
     await clearPageStrokes(pageId, notebook.id);
@@ -595,8 +736,6 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   }, [
     activePage,
     notebook,
-    optimisticStrokes,
-    strokesByPage,
     pushUndoSnapshot,
     showToast,
     t.editor.canvas.pageCleared,
@@ -662,10 +801,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     cameraRef.current = { zoom, panX: pan.x, panY: pan.y };
   }, [pan.x, pan.y, zoom]);
 
+  const cancelZoomAnimation = useCallback(() => {
+    if (zoomAnimRafRef.current !== null) {
+      cancelAnimationFrame(zoomAnimRafRef.current);
+      zoomAnimRafRef.current = null;
+    }
+  }, []);
+
   const applyCameraZoomAt = useCallback(
     (scaleFactor: number, anchorX: number, anchorY: number, dx = 0, dy = 0) => {
+      cancelZoomAnimation();
       const prev = cameraRef.current;
-      const nextZoom = Math.max(0.15, Math.min(6, prev.zoom * scaleFactor));
+      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, prev.zoom * scaleFactor));
       const worldX = (anchorX - prev.panX) / prev.zoom;
       const worldY = (anchorY - prev.panY) / prev.zoom;
       const nextPanX = anchorX - worldX * nextZoom + dx;
@@ -674,14 +821,56 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       setZoom(nextZoom);
       setPan({ x: nextPanX, y: nextPanY });
     },
-    []
+    [cancelZoomAnimation]
+  );
+
+  // Smoothly animate zoom to a preset percentage centered on the viewport
+  const animateZoomToPreset = useCallback(
+    (targetZoomRaw: number) => {
+      cancelZoomAnimation();
+      const targetZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoomRaw));
+      const start = { ...cameraRef.current };
+      const anchorX = viewportSize.width * 0.5;
+      const anchorY = viewportSize.height * 0.5;
+      const worldX = (anchorX - start.panX) / start.zoom;
+      const worldY = (anchorY - start.panY) / start.zoom;
+      const targetPanX = targetZoom === 1 ? 0 : anchorX - worldX * targetZoom;
+      const targetPanY = targetZoom === 1 ? 0 : anchorY - worldY * targetZoom;
+
+      const durationMs = 190;
+      const t0 = performance.now();
+
+      const step = (now: number) => {
+        const progress = Math.min(1, (now - t0) / durationMs);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        const nextZoom = start.zoom + (targetZoom - start.zoom) * eased;
+        const nextPanX = start.panX + (targetPanX - start.panX) * eased;
+        const nextPanY = start.panY + (targetPanY - start.panY) * eased;
+        cameraRef.current = { zoom: nextZoom, panX: nextPanX, panY: nextPanY };
+        setZoom(nextZoom);
+        setPan({ x: nextPanX, y: nextPanY });
+        if (progress < 1) {
+          zoomAnimRafRef.current = requestAnimationFrame(step);
+        } else {
+          zoomAnimRafRef.current = null;
+        }
+      };
+      zoomAnimRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelZoomAnimation, viewportSize.height, viewportSize.width]
   );
 
   // Wheel: Ctrl/Cmd+Wheel = anchored vector zoom (Zoom Lock respected); plain Wheel = unbounded 360° pan!
+  // Completely frozen while palm/hand erasing so the paper NEVER slides!
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      if (isErasingRef.current) {
+        e.preventDefault();
+        return;
+      }
+      cancelZoomAnimation();
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         if (!canvasLocked) {
@@ -703,9 +892,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [applyCameraZoomAt, canvasLocked]);
+  }, [applyCameraZoomAt, cancelZoomAnimation, canvasLocked]);
 
-  // Zoom Lock freezes zoom scale ONLY — 360° panning stays 100% unbounded & unlocked!
+  // Zoom Lock freezes zoom scale ONLY — 360° panning stays unlocked except when actively palm/hand erasing!
   const handlePinchTransform = useCallback(
     (delta: {
       scaleFactor?: number;
@@ -714,6 +903,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       anchorX?: number;
       anchorY?: number;
     }) => {
+      if (isErasingRef.current) return;
+      cancelZoomAnimation();
       const dx = delta.dx ?? 0;
       const dy = delta.dy ?? 0;
       if (delta.scaleFactor && !canvasLocked) {
@@ -728,7 +919,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         setPan({ x: nextPanX, y: nextPanY });
       }
     },
-    [applyCameraZoomAt, canvasLocked, viewportSize.height, viewportSize.width]
+    [applyCameraZoomAt, cancelZoomAnimation, canvasLocked, viewportSize.height, viewportSize.width]
   );
 
   const handleNoteChange = (pageId: string, value: string) => {
@@ -977,8 +1168,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   };
 
   const handleFitScreen = () => {
-    setZoom(100);
-    setPan({ x: 0, y: 0 });
+    animateZoomToPreset(1);
   };
 
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
@@ -1462,20 +1652,26 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         }
       />
 
-      {/* Sleek Zero-Jitter Vector Zoom Readout & Reset */}
+      {/* Clickable Vector Zoom Readout -> Quick Zoom Presets Menu (10%..200%) */}
       <button
         type="button"
         data-testid="fit-screen-button"
-        onClick={handleFitScreen}
-        title={t.editor.canvas.fitScreen}
+        aria-expanded={openPopover === "zoom"}
+        aria-haspopup="menu"
+        onClick={() =>
+          setOpenPopover((p) => (p === "zoom" ? "none" : "zoom"))
+        }
+        title={t.editor.canvas.zoomPresetsTitle}
         className={`inline-flex items-center justify-center gap-1 rounded-full border cursor-pointer shrink-0 font-mono font-extrabold tabular-nums transition-colors ${
           vertical
             ? "w-9 h-7 text-[9px] flex-col gap-0"
             : "h-7 px-2 text-[10px]"
         } ${
-          canvasLocked
-            ? "bg-rose-500/15 border-rose-400/50 text-rose-500"
-            : "bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-violet-400/60"
+          openPopover === "zoom"
+            ? "bg-violet-500/20 border-violet-400 text-violet-600 dark:text-violet-200 ring-1 ring-violet-400/40"
+            : canvasLocked
+              ? "bg-rose-500/15 border-rose-400/50 text-rose-500 hover:border-rose-400"
+              : "bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-violet-400/60"
         }`}
       >
         {!vertical &&
@@ -1485,6 +1681,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             <Maximize2 className="w-2.5 h-2.5 shrink-0 opacity-70" />
           ))}
         <span>{Math.round(zoom * 100)}%</span>
+        {!vertical && <ChevronDown className="w-2.5 h-2.5 opacity-70 shrink-0" />}
       </button>
 
       <div
@@ -1612,6 +1809,63 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         onClearPage={handleClearPageInk}
         onClose={() => setOpenPopover("none")}
       />
+
+      {openPopover === "zoom" && (
+        <div
+          data-testid="zoom-presets-popover"
+          role="menu"
+          aria-label={t.editor.canvas.zoomPresetsTitle}
+          className={`z-[64] zorvia-dropdown rounded-2xl p-1.5 shadow-2xl border border-violet-400/40 min-w-[148px] ${
+            toolbarDockPosition === "left"
+              ? "fixed left-[60px] top-64 sm:absolute sm:left-full sm:bottom-12 sm:top-auto sm:ml-2.5"
+              : "absolute end-12 top-full mt-2"
+          }`}
+        >
+          <div className="px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wide text-[var(--text-muted)]">
+            {t.editor.canvas.zoomPresetsTitle}
+          </div>
+          <div className="space-y-0.5">
+            {ZOOM_PRESETS.map((preset) => {
+              const pct = Math.round(preset * 100);
+              const isCurrent = Math.abs(zoom - preset) < 0.025;
+              return (
+                <button
+                  key={pct}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={isCurrent}
+                  data-testid={`zoom-preset-${pct}`}
+                  onClick={() => {
+                    animateZoomToPreset(preset);
+                    setOpenPopover("none");
+                  }}
+                  className={`w-full h-8 px-2.5 rounded-xl flex items-center justify-between gap-2 text-xs font-mono font-bold transition-colors cursor-pointer ${
+                    isCurrent
+                      ? "bg-violet-500/20 text-violet-600 dark:text-violet-200 ring-1 ring-violet-400/45"
+                      : "text-[var(--text-primary)] hover:bg-violet-500/12"
+                  }`}
+                >
+                  <span>{pct}%</span>
+                  {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-1 pt-1 border-t border-[var(--border-subtle)]">
+            <button
+              type="button"
+              onClick={() => {
+                handleFitScreen();
+                setOpenPopover("none");
+              }}
+              className="w-full h-7 px-2.5 rounded-xl flex items-center justify-between gap-2 text-[10.5px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 cursor-pointer"
+            >
+              <span>{t.editor.canvas.fitScreen}</span>
+              <Maximize2 className="w-3 h-3 shrink-0 opacity-75" />
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
 
@@ -1848,7 +2102,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         {isLeftDock && (
           <div
             ref={toolbarRef}
-            className="zorvia-locked-chrome fixed left-2 top-14 z-[45]"
+            className="zorvia-locked-chrome fixed left-2 top-14 z-[61]"
           >
             {renderMainToolbarControls(true)}
             {renderToolbarPopovers()}
@@ -1889,6 +2143,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           data-testid="infinite-canvas-viewport"
           className="flex-1 min-w-0 relative overflow-hidden p-0 select-none"
           style={{
+            touchAction: "none",
             backgroundColor:
               activePage?.backgroundColor ??
               getTemplateById(activePage?.templateId ?? notebook.templateId).defaultBg ??
@@ -1906,11 +2161,11 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             />
           )}
 
-          {/* Top Horizontal Docked Toolbar (GPU-locked zero-jitter chrome) */}
+          {/* Top Horizontal Docked Toolbar (GPU-locked zero-jitter chrome, above Floating Pen z-60) */}
           {!isLeftDock && (
             <div
               ref={toolbarRef}
-              className="zorvia-locked-chrome fixed top-[50px] left-1/2 -translate-x-1/2 z-[44] max-w-[96vw]"
+              className="zorvia-locked-chrome fixed top-[50px] left-1/2 -translate-x-1/2 z-[61] max-w-[96vw]"
             >
               {renderMainToolbarControls(false)}
               {renderToolbarPopovers()}
@@ -2074,14 +2329,14 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               palmLabel={t.editor.canvas.palmEraseActive}
               handLabel={t.editor.canvas.handEraseActive}
               onStrokeStart={dismissAllPopovers}
+              onEraseActiveChange={(active) => {
+                isErasingRef.current = active;
+              }}
               onFocusPage={(id) => {
                 if (activePageId !== id) setActivePageId(id);
               }}
               onStrokeComplete={handleStrokeComplete}
               onStrokesMutated={handleStrokesMutated}
-              onDrawingStateChange={(drawing) =>
-                setSaveState(drawing ? "drawing" : "saved")
-              }
               onPinchTransform={handlePinchTransform}
             />
           )}
@@ -2125,7 +2380,11 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         onSelectEraser={() => setActiveTool("eraser")}
         onToggleHandErase={handleToggleHandErase}
         onUndo={handleUndo}
-        onOpenFullPenPicker={() => setOpenPopover("pen")}
+        onOpenFullPenPicker={() => {
+          setActiveTool("pen");
+          setColorTarget("pen");
+          setOpenPopover("pen");
+        }}
         onOpenFullColorPicker={() => setOpenPopover("color")}
         onDisable={() => setFloatingPenEnabled(false)}
       />

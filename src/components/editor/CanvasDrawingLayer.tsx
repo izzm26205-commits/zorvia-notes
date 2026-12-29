@@ -9,6 +9,8 @@ import {
 } from "@/lib/brushes/penCatalog";
 import {
   doesCircleHitStroke,
+  renderLiveDot,
+  renderLiveSegment,
   renderStroke,
   renderStrokesToCanvas,
   smoothNextPoint,
@@ -51,6 +53,7 @@ export interface CanvasDrawingLayerProps {
   handLabel: string;
   onFocusPage?: (pageId: string) => void;
   onStrokeStart?: () => void;
+  onEraseActiveChange?: (active: boolean) => void;
   onStrokeComplete: (pageId: string, stroke: StrokeRecord) => void;
   onStrokesMutated: (
     pageId: string,
@@ -70,7 +73,7 @@ export interface CanvasDrawingLayerProps {
   }) => void;
 }
 
-const DEFAULT_PALM_THRESHOLD_PX = 18;
+const DEFAULT_PALM_THRESHOLD_PX = 12;
 const STYLUS_RECENCY_MS = 15000;
 const TWO_FINGER_MIN_SEP_PX = 24;
 
@@ -90,6 +93,17 @@ function getPointerRadiusX(e: { nativeEvent?: unknown; radiusX?: number }): numb
   const native = e.nativeEvent as { radiusX?: unknown } | undefined;
   if (native && typeof native.radiusX === "number" && Number.isFinite(native.radiusX)) {
     return native.radiusX;
+  }
+  return 0;
+}
+
+function getPointerRadiusY(e: { nativeEvent?: unknown; radiusY?: number }): number {
+  if (typeof e.radiusY === "number" && Number.isFinite(e.radiusY)) {
+    return e.radiusY;
+  }
+  const native = e.nativeEvent as { radiusY?: unknown } | undefined;
+  if (native && typeof native.radiusY === "number" && Number.isFinite(native.radiusY)) {
+    return native.radiusY;
   }
   return 0;
 }
@@ -125,6 +139,7 @@ export function CanvasDrawingLayer({
   handLabel,
   onFocusPage,
   onStrokeStart,
+  onEraseActiveChange,
   onStrokeComplete,
   onStrokesMutated,
   onPinchTransform,
@@ -154,7 +169,8 @@ export function CanvasDrawingLayer({
   const strokesRef = useRef<StrokeRecord[]>(strokes);
   const workingStrokesRef = useRef<StrokeRecord[]>(strokes);
   const activeStrokeRef = useRef<StrokeRecord | null>(null);
-  const predictedPointsRef = useRef<StrokePoint[]>([]);
+  // Tracks the last midpoint endpoint drawn on the unbuffered live canvas for O(1) curve chaining
+  const liveMidRef = useRef<StrokePoint | null>(null);
 
   // Independent multi-pointer tracking & strict 2-finger gesture lockout
   const activeDrawPointerIdRef = useRef<number | null>(null);
@@ -383,7 +399,52 @@ export function CanvasDrawingLayer({
     [redrawCommittedLayers]
   );
 
-  // True vector world-space live stroke draw on desynchronized canvas
+  // Apply GPU-composited opacity & blend mode directly on the live canvas DOM node (zero React state!)
+  const applyLiveLayerStyle = useCallback((stroke: StrokeRecord | null) => {
+    const liveCanvas = liveCanvasRef.current;
+    if (!liveCanvas) return;
+    if (!stroke) {
+      liveCanvas.style.opacity = "1";
+      liveCanvas.style.mixBlendMode = "normal";
+      return;
+    }
+    liveCanvas.style.opacity = String(stroke.opacity);
+    liveCanvas.style.mixBlendMode =
+      stroke.layer === "highlight"
+        ? propsRef.current.isDarkPaper
+          ? "screen"
+          : "multiply"
+        : "normal";
+  }, []);
+
+  // Prepare the unbuffered desynchronized live canvas once on pointerdown and draw initial dot (0ms!)
+  const initLiveLayerForStroke = useCallback(
+    (stroke: StrokeRecord, firstPt: StrokePoint) => {
+      const liveCanvas = liveCanvasRef.current;
+      const liveCtx = liveCtxRef.current ?? getOrInitContexts()?.liveCtx;
+      if (!liveCanvas || !liveCtx) return;
+
+      const dpr = cachedDprRef.current;
+      const p = propsRef.current;
+
+      applyLiveLayerStyle(stroke);
+      liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+      liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+      liveCtx.setTransform(
+        dpr * p.zoom,
+        0,
+        0,
+        dpr * p.zoom,
+        dpr * p.panX,
+        dpr * p.panY
+      );
+      renderLiveDot(liveCtx, stroke, firstPt);
+      liveMidRef.current = firstPt;
+    },
+    [applyLiveLayerStyle, getOrInitContexts]
+  );
+
+  // Full live stroke replay ONLY on viewport resize/camera change mid-stroke (never during pointermove!)
   const drawLiveStrokeSync = useCallback(() => {
     const liveCanvas = liveCanvasRef.current;
     const liveCtx = liveCtxRef.current ?? getOrInitContexts()?.liveCtx;
@@ -397,6 +458,7 @@ export function CanvasDrawingLayer({
 
     const stroke = activeStrokeRef.current;
     if (stroke && stroke.points.length > 0) {
+      applyLiveLayerStyle(stroke);
       liveCtx.setTransform(
         dpr * p.zoom,
         0,
@@ -405,15 +467,27 @@ export function CanvasDrawingLayer({
         dpr * p.panX,
         dpr * p.panY
       );
-      const predicted = predictedPointsRef.current;
-      const renderRecord: StrokeRecord =
-        predicted.length > 0
-          ? { ...stroke, points: [...stroke.points, ...predicted] }
-          : stroke;
-      renderStroke(liveCtx, renderRecord, p.isDarkPaper);
+      const pts = stroke.points;
+      renderLiveDot(liveCtx, stroke, pts[0]);
+      let lastMid = pts[0];
+      for (let i = 1; i < pts.length; i++) {
+        const prev = pts[i - 1];
+        const curr = pts[i];
+        const midCurr: StrokePoint = {
+          ...curr,
+          x: (prev.x + curr.x) * 0.5,
+          y: (prev.y + curr.y) * 0.5,
+        };
+        renderLiveSegment(liveCtx, stroke, lastMid, prev, midCurr);
+        lastMid = midCurr;
+      }
+      liveMidRef.current = lastMid;
+    } else {
+      applyLiveLayerStyle(null);
+      liveMidRef.current = null;
     }
     liveCtx.restore();
-  }, [getOrInitContexts]);
+  }, [applyLiveLayerStyle, getOrInitContexts]);
 
   const scheduleLiveRedraw = useCallback(() => {
     if (rafLiveRef.current !== null) return;
@@ -426,19 +500,23 @@ export function CanvasDrawingLayer({
   const clearLiveCanvasSync = useCallback(() => {
     const liveCanvas = liveCanvasRef.current;
     const liveCtx = liveCtxRef.current;
+    liveMidRef.current = null;
     if (!liveCanvas || !liveCtx) return;
     liveCtx.save();
     liveCtx.setTransform(1, 0, 0, 1, 0, 0);
     liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
     liveCtx.restore();
-  }, []);
+    applyLiveLayerStyle(null);
+  }, [applyLiveLayerStyle]);
 
   // Redraw crisp vector layers whenever strokes, camera, polarity, or viewport size change
   useEffect(() => {
     getOrInitContexts();
     refreshCachedRect();
     redrawCommittedLayers(workingStrokesRef.current);
-    drawLiveStrokeSync();
+    if (activeStrokeRef.current) {
+      drawLiveStrokeSync();
+    }
   }, [
     strokes,
     isDarkPaper,
@@ -462,7 +540,9 @@ export function CanvasDrawingLayer({
       refreshCachedRect();
       syncAllBackingSizes();
       scheduleCommittedRedraw(workingStrokesRef.current);
-      scheduleLiveRedraw();
+      if (activeStrokeRef.current) {
+        scheduleLiveRedraw();
+      }
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -479,8 +559,9 @@ export function CanvasDrawingLayer({
         cancelAnimationFrame(rafCommittedRef.current);
       if (rafLiveRef.current !== null)
         cancelAnimationFrame(rafLiveRef.current);
+      onEraseActiveChange?.(false);
     };
-  }, []);
+  }, [onEraseActiveChange]);
 
   // Unbounded 360° world-space coordinate conversion (supports negative & arbitrarily large X/Y!)
   const toWorldPointFast = useCallback(
@@ -582,9 +663,9 @@ export function CanvasDrawingLayer({
   ): boolean => {
     if (e.pointerType === "pen") return false;
     const maxDim = Math.max(e.width || 0, e.height || 0);
-    const radiusX = getPointerRadiusX(e);
+    const maxRadius = Math.max(getPointerRadiusX(e), getPointerRadiusY(e));
     const radiusThreshold = thresholdPx * 0.5;
-    if (radiusX > 0 && radiusX > radiusThreshold) return true;
+    if (maxRadius > 0 && maxRadius > radiusThreshold) return true;
     return maxDim > thresholdPx;
   };
 
@@ -606,7 +687,8 @@ export function CanvasDrawingLayer({
       const contactSize = Math.max(
         e.width || 0,
         e.height || 0,
-        getPointerRadiusX(e) * 2
+        getPointerRadiusX(e) * 2,
+        getPointerRadiusY(e) * 2
       );
       const isWideContact = isBroadPalmContact(e, thresholdPx);
       const stylusTailEraser = e.pointerType === "pen" && (e.buttons & 32) !== 0;
@@ -718,6 +800,7 @@ export function CanvasDrawingLayer({
     eraseDirtyRef.current = false;
     eraseDeletedIdsRef.current.clear();
     eraseUpsertedMapRef.current.clear();
+    onEraseActiveChange?.(false);
 
     if (dirty) {
       strokesRef.current = next;
@@ -731,7 +814,7 @@ export function CanvasDrawingLayer({
         snapshot
       );
     }
-  }, [onStrokesMutated, redrawCommittedLayers]);
+  }, [onEraseActiveChange, onStrokesMutated, redrawCommittedLayers]);
 
   const cancelActiveEraseForPinch = useCallback(() => {
     if (activeEraseKindRef.current === "none") return;
@@ -742,18 +825,18 @@ export function CanvasDrawingLayer({
     eraseDirtyRef.current = false;
     eraseDeletedIdsRef.current.clear();
     eraseUpsertedMapRef.current.clear();
+    onEraseActiveChange?.(false);
     if (snapshot) {
       workingStrokesRef.current = snapshot;
       redrawCommittedLayers(snapshot);
     }
     hideCursorRingDirect();
-  }, [hideCursorRingDirect, redrawCommittedLayers]);
+  }, [hideCursorRingDirect, onEraseActiveChange, redrawCommittedLayers]);
 
   const cancelActiveDrawForPinch = useCallback(() => {
     if (activeDrawPointerIdRef.current === null && !activeStrokeRef.current) return;
     activeStrokeRef.current = null;
     activeDrawPointerIdRef.current = null;
-    predictedPointsRef.current = [];
     clearLiveCanvasSync();
   }, [clearLiveCanvasSync]);
 
@@ -825,6 +908,11 @@ export function CanvasDrawingLayer({
       const pt = toWorldPointFast(e);
       const radiusWorld = radiusScreenPx / p.zoom;
 
+      // Immediately cancel any active panning and FREEZE X/Y canvas panning while erasing!
+      activePanPointerIdRef.current = null;
+      lastPanPointRef.current = null;
+      onEraseActiveChange?.(true);
+
       activeErasePointerIdRef.current = e.pointerId;
       activeEraseKindRef.current = kind;
       eraseSnapshotRef.current = strokesRef.current;
@@ -838,8 +926,9 @@ export function CanvasDrawingLayer({
       return;
     }
 
-    // Pan mode (Select tool or Space+drag) — ALWAYS unlocked even when Zoom Lock is ON!
+    // Pan mode (Select tool or Space+drag) — ALWAYS unlocked even when Zoom Lock is ON, frozen during erase!
     if (
+      activeEraseKindRef.current === "none" &&
       (p.spacePressed || (p.activeTool === "select" && e.pointerType !== "pen")) &&
       !(p.handEraseMode && e.pointerType === "pen")
     ) {
@@ -850,7 +939,7 @@ export function CanvasDrawingLayer({
       return;
     }
 
-    // Start ultra-instant world-space stroke on top desynchronized live canvas
+    // Start ultra-instant world-space stroke on unbuffered desynchronized live canvas
     // Note: Stylus (pointerType === 'pen') & fine tips (width <= threshold) ALWAYS draw!
     const shouldDraw =
       p.activeTool === "pen" ||
@@ -862,14 +951,12 @@ export function CanvasDrawingLayer({
       e.currentTarget.setPointerCapture?.(e.pointerId);
       const pt = toWorldPointFast(e);
       activeDrawPointerIdRef.current = e.pointerId;
-      predictedPointsRef.current = [];
       const stroke: StrokeRecord = {
         id: genId("str"),
         pageId: p.pageId,
         notebookId: p.notebookId,
         brushId: p.activeBrush.id,
         color: p.activeColor,
-        // Store world-space stroke width scaled inversely by zoom? No — keep authentic world-space nib thickness!
         width: mmToLogicalPx(p.brushWidthMm),
         opacity: p.brushOpacity,
         points: [pt],
@@ -888,8 +975,8 @@ export function CanvasDrawingLayer({
         createdAt: Date.now(),
       };
       activeStrokeRef.current = stroke;
-      // Draw initial contact immediately on pointerdown (0ms delay!)
-      drawLiveStrokeSync();
+      // Initialize live canvas transform/opacity once and draw initial dot immediately (0ms!)
+      initLiveLayerForStroke(stroke, pt);
     }
   };
 
@@ -960,6 +1047,11 @@ export function CanvasDrawingLayer({
       (p.handEraseMode || stylusDownRef.current)
     ) {
       cancelActiveDrawForPinch();
+      // Immediately freeze canvas X/Y panning when palm erase activates mid-touch!
+      activePanPointerIdRef.current = null;
+      lastPanPointRef.current = null;
+      onEraseActiveChange?.(true);
+
       activeErasePointerIdRef.current = e.pointerId;
       activeEraseKindRef.current = "palm";
       eraseSnapshotRef.current = strokesRef.current;
@@ -969,8 +1061,9 @@ export function CanvasDrawingLayer({
       eraseUpsertedMapRef.current.clear();
     }
 
-    // 1. Handle active Pan pointer (ALWAYS unlocked, infinite 360°)
+    // 1. Handle active Pan pointer (strictly frozen while any palm/hand/standard erase is active!)
     if (
+      activeEraseKindRef.current === "none" &&
       activePanPointerIdRef.current === e.pointerId &&
       lastPanPointRef.current
     ) {
@@ -989,7 +1082,7 @@ export function CanvasDrawingLayer({
         : [native];
     const events = coalesced.length > 0 ? coalesced : [native];
 
-    // 2. Handle active Erase pointer
+    // 2. Handle active Erase pointer (panning X/Y stays completely locked!)
     if (
       !twoFingerGestureActiveRef.current &&
       activeErasePointerIdRef.current === e.pointerId &&
@@ -997,7 +1090,12 @@ export function CanvasDrawingLayer({
     ) {
       e.preventDefault();
       const kind = activeEraseKindRef.current;
-      const contactSize = Math.max(e.width || 0, e.height || 0);
+      const contactSize = Math.max(
+        e.width || 0,
+        e.height || 0,
+        getPointerRadiusX(e) * 2,
+        getPointerRadiusY(e) * 2
+      );
       const radiusScreenPx =
         kind === "palm"
           ? Math.max(
@@ -1019,50 +1117,36 @@ export function CanvasDrawingLayer({
       return;
     }
 
-    // 3. Handle active Draw pointer (getCoalescedEvents + rAF batched live layer!)
+    // 3. Handle active Draw pointer: O(1) incremental latest-segment draw directly onto desynchronized live canvas
     if (
       activeDrawPointerIdRef.current === e.pointerId &&
       activeStrokeRef.current
     ) {
       e.preventDefault();
       const stroke = activeStrokeRef.current;
+      const liveCtx = liveCtxRef.current;
       const stab = p.brushStabilization;
       const minStepWorld = 0.65 / Math.max(0.5, p.zoom);
-      let added = false;
 
       for (let i = 0; i < events.length; i++) {
         const rawPt = toWorldPointFast(events[i]);
         const prev = stroke.points[stroke.points.length - 1];
         const dist = Math.hypot(rawPt.x - prev.x, rawPt.y - prev.y);
         if (dist < minStepWorld) continue;
-        stroke.points.push(smoothNextPoint(prev, rawPt, stab));
-        added = true;
-      }
 
-      if (typeof native.getPredictedEvents === "function") {
-        const predictedRaw = native.getPredictedEvents();
-        if (predictedRaw && predictedRaw.length > 0) {
-          let anchor = stroke.points[stroke.points.length - 1];
-          const pOut: StrokePoint[] = [];
-          for (let i = 0; i < Math.min(3, predictedRaw.length); i++) {
-            const pPt = smoothNextPoint(
-              anchor,
-              toWorldPointFast(predictedRaw[i]),
-              stab
-            );
-            pOut.push(pPt);
-            anchor = pPt;
-          }
-          predictedPointsRef.current = pOut;
-        } else {
-          predictedPointsRef.current = [];
+        const nextPt = smoothNextPoint(prev, rawPt, stab);
+        stroke.points.push(nextPt);
+
+        if (liveCtx) {
+          const fromPt = liveMidRef.current ?? prev;
+          const midCurr: StrokePoint = {
+            ...nextPt,
+            x: (prev.x + nextPt.x) * 0.5,
+            y: (prev.y + nextPt.y) * 0.5,
+          };
+          renderLiveSegment(liveCtx, stroke, fromPt, prev, midCurr);
+          liveMidRef.current = midCurr;
         }
-      } else {
-        predictedPointsRef.current = [];
-      }
-
-      if (added || predictedPointsRef.current.length > 0) {
-        scheduleLiveRedraw();
       }
       return;
     }
@@ -1086,7 +1170,8 @@ export function CanvasDrawingLayer({
           const contactSize = Math.max(
             e.width || 0,
             e.height || 0,
-            getPointerRadiusX(e) * 2
+            getPointerRadiusX(e) * 2,
+            getPointerRadiusY(e) * 2
           );
           showCursorRingDirect(
             e.clientX,
@@ -1138,7 +1223,6 @@ export function CanvasDrawingLayer({
       activeDrawPointerIdRef.current = null;
       const finished = activeStrokeRef.current;
       activeStrokeRef.current = null;
-      predictedPointsRef.current = [];
       if (rafLiveRef.current !== null) {
         cancelAnimationFrame(rafLiveRef.current);
         rafLiveRef.current = null;

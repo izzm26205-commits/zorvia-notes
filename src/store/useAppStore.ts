@@ -226,7 +226,7 @@ export const useAppStore = create<AppState>()(
       eraserMode: "precision",
       eraserSizeMm: 12,
       handEraseMode: false,
-      handEraseThresholdPx: 18,
+      handEraseThresholdPx: 12,
       paperEdgeToEdge: true,
       canvasLocked: false,
       floatingPenEnabled: false,
@@ -566,6 +566,17 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: "zorvia-app-preferences",
+      version: 1,
+      migrate: (persistedState: unknown, version: number) => {
+        if (persistedState && typeof persistedState === "object") {
+          const s = persistedState as Record<string, unknown>;
+          if (version < 1 && s.handEraseThresholdPx === 18) {
+            s.handEraseThresholdPx = 12;
+          }
+          return s;
+        }
+        return persistedState;
+      },
       storage: createJSONStorage(() => localStorage),
       partialize: (state) => ({
         theme: state.theme,

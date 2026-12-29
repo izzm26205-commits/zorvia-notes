@@ -1144,6 +1144,136 @@ export function renderStroke(
   }
 }
 
+/**
+ * Draws the initial contact dot onto the unbuffered active live canvas at alpha = 1
+ * (layer opacity & blend mode are applied via GPU-composited CSS on the live canvas).
+ */
+export function renderLiveDot(
+  ctx: CanvasRenderingContext2D,
+  stroke: StrokeRecord,
+  pt: StrokePoint
+) {
+  const brush = getBrushById(stroke.brushId);
+  const style = (stroke.renderStyle ?? brush.renderStyle ?? "standard") as BrushRenderStyle;
+  const isChisel =
+    style === "kufic" ||
+    style === "speedball" ||
+    style === "alcohol-marker" ||
+    style === "gouache" ||
+    style === "calligraphy" ||
+    brush.tipGeometry === "calligraphy" ||
+    brush.tipGeometry === "chisel";
+
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = stroke.color;
+
+  if (isChisel) {
+    const angleRad = ((stroke.nibAngleDeg ?? brush.nibAngleDeg ?? 45) * Math.PI) / 180;
+    const ratio = stroke.nibRatio ?? brush.nibRatio ?? 0.22;
+    const w = resolveSegmentWidth(stroke.width, stroke, brush, pt, 0);
+    const halfLen = w * 0.52;
+    const halfThick = Math.max(0.8, w * ratio * 0.5);
+    ctx.translate(pt.x, pt.y);
+    ctx.rotate(angleRad);
+    ctx.fillRect(-halfLen, -halfThick, halfLen * 2, halfThick * 2);
+  } else {
+    const r = resolveSegmentWidth(stroke.width, stroke, brush, pt, 0) * 0.5;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, Math.max(0.5, r), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/**
+ * O(1) incremental live segment renderer for pointermove.
+ * Draws ONLY the newest curve segment directly onto the desynchronized active canvas
+ * (no clearRect, no full-stroke re-interpolation, zero double-alpha joints when paired
+ * with CSS opacity on the live canvas element).
+ */
+export function renderLiveSegment(
+  ctx: CanvasRenderingContext2D,
+  stroke: StrokeRecord,
+  fromPt: StrokePoint,
+  ctrlPt: StrokePoint,
+  toPt: StrokePoint
+) {
+  const brush = getBrushById(stroke.brushId);
+  const style = (stroke.renderStyle ?? brush.renderStyle ?? "standard") as BrushRenderStyle;
+  const isChisel =
+    style === "kufic" ||
+    style === "speedball" ||
+    style === "alcohol-marker" ||
+    style === "gouache" ||
+    style === "calligraphy" ||
+    brush.tipGeometry === "calligraphy" ||
+    brush.tipGeometry === "chisel";
+
+  const dist = Math.hypot(toPt.x - fromPt.x, toPt.y - fromPt.y);
+  const dt = Math.max(1, toPt.timestamp - fromPt.timestamp);
+  const speed = dist / dt;
+  const segWidth = resolveSegmentWidth(stroke.width, stroke, brush, toPt, speed);
+
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+  ctx.strokeStyle = stroke.color;
+  ctx.fillStyle = stroke.color;
+
+  if (isChisel) {
+    const angleRad = ((stroke.nibAngleDeg ?? brush.nibAngleDeg ?? 45) * Math.PI) / 180;
+    const ratio = stroke.nibRatio ?? brush.nibRatio ?? 0.22;
+    const cosA = Math.cos(angleRad);
+    const sinA = Math.sin(angleRad);
+    const w1 = resolveSegmentWidth(stroke.width, stroke, brush, fromPt, speed);
+    const halfLen1 = w1 * 0.52;
+    const halfLen2 = segWidth * 0.52;
+    const halfThick = Math.max(0.8, Math.max(w1, segWidth) * ratio * 0.5);
+    const dx1 = cosA * halfLen1;
+    const dy1 = sinA * halfLen1;
+    const dx2 = cosA * halfLen2;
+    const dy2 = sinA * halfLen2;
+
+    ctx.beginPath();
+    ctx.moveTo(fromPt.x - dx1, fromPt.y - dy1);
+    ctx.lineTo(fromPt.x + dx1, fromPt.y + dy1);
+    ctx.lineTo(toPt.x + dx2, toPt.y + dy2);
+    ctx.lineTo(toPt.x - dx2, toPt.y - dy2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.lineWidth = Math.max(1.2, halfThick * 2);
+    ctx.lineCap = "butt";
+    ctx.beginPath();
+    ctx.moveTo(fromPt.x - dx1, fromPt.y - dy1);
+    ctx.lineTo(fromPt.x + dx1, fromPt.y + dy1);
+    ctx.moveTo(toPt.x - dx2, toPt.y - dy2);
+    ctx.lineTo(toPt.x + dx2, toPt.y + dy2);
+    ctx.stroke();
+  } else {
+    const glowBlur = stroke.glowBlur ?? brush.glowBlur ?? 0;
+    if (glowBlur > 0) {
+      ctx.shadowColor = stroke.color;
+      ctx.shadowBlur = Math.min(18, glowBlur);
+    }
+    const dash = stroke.dashPattern ?? brush.dashPattern;
+    if (brush.tipGeometry === "dashed" && dash && dash.length >= 2) {
+      ctx.setLineDash(dash.map((mult) => Math.max(1.5, mult * stroke.width)));
+    }
+    ctx.lineWidth = segWidth;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(fromPt.x, fromPt.y);
+    ctx.quadraticCurveTo(ctrlPt.x, ctrlPt.y, toPt.x, toPt.y);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 export interface WorldViewport {
   minX: number;
   minY: number;
