@@ -69,7 +69,7 @@ export function AiInteractiveWhiteboardModal({ open, onClose }: { open: boolean;
     speakAsHumanTeacher(sc.narration, () => {
       setIsPlaying(false);
       if (idx + 1 < list.length) playScene(list, idx + 1);
-    });
+    }, rate);
   };
 
   const handleTeach = async () => {

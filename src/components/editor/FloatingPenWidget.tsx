@@ -131,6 +131,18 @@ export function FloatingPenWidget({
     moved: boolean;
   } | null>(null);
 
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("ZORVIA_PEN_POS_V2");
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (typeof p?.x === "number" && typeof p?.y === "number") {
+          const clamped = clampViewportPos(p);
+          setLivePos?.(clamped);
+        }
+      }
+    } catch {}
+  }, []);
   const [livePos, setLivePos] = useState<{ x: number; y: number } | null>(null);
 
   // Instant write-through auto-dismiss: NEVER block canvas pointerdown with a backdrop!

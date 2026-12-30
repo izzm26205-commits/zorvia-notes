@@ -64,6 +64,7 @@ interface HistoryEntry {
 const BUTTON_SIZE = 46;
 const EDGE_MARGIN = 12;
 
+function clampViewportPos(pos: { x: number; y: number }, size = 50) { if (typeof window === "undefined") return pos; return { x: Math.round(Math.min(Math.max(10, (window.innerWidth || 1024) - size - 10), Math.max(10, pos.x))), y: Math.round(Math.min(Math.max(56, (window.innerHeight || 768) - size - 16), Math.max(56, pos.y))) }; }
 export function FloatingCalculatorWidget({
   enabled,
   position,
@@ -96,6 +97,18 @@ export function FloatingCalculatorWidget({
   const stdInputRef = useRef<HTMLInputElement>(null);
 
   // Button drag & edge-snap
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("ZORVIA_CALC_POS_V2");
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (typeof p?.x === "number" && typeof p?.y === "number") {
+          const clamped = clampViewportPos(p);
+          setLiveBtnPos(clamped);
+        }
+      }
+    } catch {}
+  }, []);
   const [liveBtnPos, setLiveBtnPos] = useState<{ x: number; y: number } | null>(null);
   const btnDragRef = useRef<{
     pointerId: number;

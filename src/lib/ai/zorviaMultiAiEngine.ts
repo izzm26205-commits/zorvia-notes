@@ -41,7 +41,7 @@ export function cleanTextForNaturalSpeech(raw: string, lang: string): string {
   return s;
 }
 
-export function speakAsHumanTeacher(rawText: string, onEnd?: () => void) {
+export function speakAsHumanTeacher(rawText: string, onEnd?: () => void, rateMultiplier = 1) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
   window.speechSynthesis.cancel();
   const lang = detectTextLanguage(rawText);
@@ -49,7 +49,7 @@ export function speakAsHumanTeacher(rawText: string, onEnd?: () => void) {
   if (!clean) return;
   const utter = new SpeechSynthesisUtterance(clean);
   utter.lang = lang;
-  utter.rate = lang.startsWith("ar") ? 0.96 : 1.0;
+  utter.rate = (lang.startsWith("ar") ? 0.96 : 1.0) * rateMultiplier;
   utter.pitch = 1.02;
   const voices = window.speechSynthesis.getVoices();
   const prefix = lang.slice(0, 2).toLowerCase();
