@@ -5,6 +5,7 @@ on:
     paths:
       - "android/**"
       - "capacitor.config.ts"
+      - ".github/workflows/build-apk.yml"
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -17,8 +18,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: npm ci
-      - run: npx cap sync android
+      - run: npm install --legacy-peer-deps
+      - run: mkdir -p out && npx cap sync android
       - name: Build Debug APK
         run: cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
