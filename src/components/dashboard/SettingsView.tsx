@@ -290,6 +290,7 @@ export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
           </button>
         ) : null}
       </section>
+    {(userProfile?.email || "").trim().toLowerCase() === "izzm26205@gmail.com" && (<div className="p-3 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-extrabold text-center">👑 حساب المالك الموثّق (VIP UNLIMITED مفعّل مدى الحياة)</div>)}
     </div>
   );
 }

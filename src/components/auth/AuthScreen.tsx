@@ -28,6 +28,7 @@ export function AuthScreen() {
 
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [fullName, setFullName] = useState("");
+  const [authErr, setAuthErr] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -51,6 +52,31 @@ export function AuthScreen() {
       return;
     }
 
+        const cleanMail = email.trim().toLowerCase();
+    if (mode === "signin") {
+      if (cleanMail === "izzm26205@gmail.com") {
+        if (password !== "FM1234567FM") {
+          setAuthErr("كلمة مرور المالك غير صحيحة.");
+          return;
+        }
+      } else {
+        const regRaw = typeof window !== "undefined" ? localStorage.getItem("zorvia_registered_accounts_v1") : null;
+        const regMap: Record<string, string> = regRaw ? JSON.parse(regRaw) : {};
+        if (!regMap[cleanMail]) {
+          setAuthErr("هذا البريد غير مسجل بعد. يرجى اختيار (إنشاء حساب جديد) أو الدخول كضيف.");
+          return;
+        }
+        if (regMap[cleanMail] !== password) {
+          setAuthErr("كلمة المرور غير صحيحة.");
+          return;
+        }
+      }
+    } else {
+      const regRaw = typeof window !== "undefined" ? localStorage.getItem("zorvia_registered_accounts_v1") : null;
+      const regMap: Record<string, string> = regRaw ? JSON.parse(regRaw) : {};
+      regMap[cleanMail] = password;
+      if (typeof window !== "undefined") localStorage.setItem("zorvia_registered_accounts_v1", JSON.stringify(regMap));
+    }
     await signInWithEmail(email.trim(), mode, fullName);
   };
 
