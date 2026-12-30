@@ -1,0 +1,25 @@
+[33m7c4dbc2[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m feat(prompt-8): Zorvia AI Suite with 12 smart study, summary, flashcards, quiz, OCR, and math tools
+[33mc3889ed[m feat(prompt-7-4): complete PDF studio modal for importing, viewing, and exporting notebooks as PDF
+[33mb7b0283[m feat(prompt-7-3): smart whiteboard and document camera scanner with contrast enhancement
+[33mcc032b7[m feat(prompt-7-2): synchronized lecture audio recorder with timestamp bookmarks
+[33m70d0670[m feat(prompt-7-1): universal barcode and QR code scanner & generator modal
+[33m8dae76b[m fix(cache-and-pen-fab): bust old PWA service worker cache, free-floating pen widget anywhere, and crisp 42px 3D pen icons
+[33m270f35d[m feat(ink-spec-100): tilt-aware calligraphy & pencil shading + GPU context loss auto-recovery
+[33m0bf5e11[m feat(ink-engine-ultimate): duplicate point timestamp guard and native hardware getPredictedEvents support
+[33m6f55d90[m feat(3d-pens-catalog): 36 realistic PDF-referenced 3D pen & brush artworks with dynamic live color tinting
+[33me47fe76[m feat(multi-select): bulk select mode with checkboxes, Select All, move, edit, delete, restore, and permanent delete
+[33m439b5b0[m feat(immersive-and-paper): 0ms direct dashboard launch, true immersive fullscreen without purple/nav bars, and #000000 pitch-black paper
+[33m65a5328[m feat(polish-final): collapsible color categories + sub-pixel micro-jitter dampening for steady slow writing
+[33mcaee113[m feat(erase-and-colors): merge hypothenar side-of-palm + back-of-hand erase, and clean collapsible color-name groups
+[33m20ade75[m feat(ui-polish): free-floating anywhere pen & calculator widgets, 7 recent toolbar colors, and silent undo/redo
+[33mb2c9284[m perf(ink-stage-3): angle-clamped curvature lookahead predictor for zero perceived gap without corner overshoot
+[33m736980b[m feat(ink-stage-2): per-brush natural ink physics profiles + 0.95px dense Catmull-Rom curves
+[33m50eb890[m perf(ink-stage-1): adaptive 1.1px sub-pixel curve fitting + zero-GC reusable ribbon pools
+[33m90d196a[m perf(lightspeed): strict CSS containment, zero canvas transition lag, and isolated GPU pan/zoom
+[33ma9912ce[m feat(ui-pens): 3D Samsung Notes style realistic pen illustrations with live ink wave and clean top bar
+[33m8a3f667[m perf(ink-purity): zero-interference raw hardware coordinates and clean uniform ink edges like Samsung Notes & Squid
+[33m8e4f784[m perf(eraser-ink-nav): instant touch-down erase without lifting hand, 0.65x curved lookahead ink, and instant page prefetch
+[33maa14334[m perf(ink-and-ui): natural curved Bezier letter flow + 0ms instant touch UI
+[33m38be375[m perf(ink-and-eraser): crisp pro nib, 2.2x 2-step lookahead ink, and instant GPU destination-out eraser
+[33m5d4e8f6[m perf(ink-engine): unlock 1.4x kinematic lookahead prediction on all tablet browsers
+[33md277b5d[m perf(ink-engine): One-Euro adaptive velocity smoothing, natural gamma pressure curve, and 2x GPU DPR

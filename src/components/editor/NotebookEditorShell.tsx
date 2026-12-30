@@ -1,4 +1,5 @@
 "use client";
+import { AiInteractiveWhiteboardModal } from "@/components/editor/AiInteractiveWhiteboardModal";
 import { ZorviaAiSuiteModal } from "@/components/editor/ZorviaAiSuiteModal";
 import { PdfStudioModal } from "@/components/editor/PdfStudioModal";
 import { SmartDocumentScannerModal } from "@/components/editor/SmartDocumentScannerModal";
@@ -185,6 +186,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [wbModalOpen, setWbModalOpen] = useState(false);
   const [livePaperColor, setLivePaperColor] = useState<{
     pageId: string;
     hex: string;
@@ -2558,6 +2560,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               <button type="button" onClick={() => setScanModalOpen(true)} title="كاميرا السبورة والكتب" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-sky-400">📷</button>
               <button type="button" onClick={() => setPdfModalOpen(true)} title="استيراد وتصدير PDF" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-amber-400">PDF</button>
               <button type="button" onClick={() => setAiModalOpen(true)} title="أدوات الذكاء الاصطناعي" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-violet-600/25 text-violet-300 border border-violet-500/40 hover:bg-violet-600/40">✨ AI</button>
+              <button type="button" onClick={() => setWbModalOpen(true)} title="السبورة التفاعلية AI" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600/25 text-emerald-300 border border-emerald-500/40">🧑‍🏫 سبورة</button>
               <ProToolsSuite locale={locale} isVip={true} onActivateTextTool={() => setActiveTool("text")} />
       <FloatingCalculatorWidget
         enabled={floatingCalcEnabled}
@@ -2643,7 +2646,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       )}
 
       {/* Paper Settings Popover (Edge-to-Edge Toggle, Color Tint, Spacing, Opacity, Orientation, Current/All Pages) */}
-      <ZorviaAiSuiteModal open={aiModalOpen} onClose={() => setAiModalOpen(false)} notebookTitle={notebook?.title} />
+      <AiInteractiveWhiteboardModal open={wbModalOpen} onClose={() => setWbModalOpen(false)} />
+        <ZorviaAiSuiteModal open={aiModalOpen} onClose={() => setAiModalOpen(false)} notebookTitle={notebook?.title} />
         <PdfStudioModal open={pdfModalOpen} onClose={() => setPdfModalOpen(false)} notebookTitle={notebook?.title} />
         <SmartDocumentScannerModal open={scanModalOpen} onClose={() => setScanModalOpen(false)} />
         <AudioLectureRecorderModal open={audioModalOpen} onClose={() => setAudioModalOpen(false)} />
