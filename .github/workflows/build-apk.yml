@@ -18,7 +18,7 @@ jobs:
           java-version: "21"
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
       - run: npm install --legacy-peer-deps
       - run: mkdir -p out && npx cap sync android
