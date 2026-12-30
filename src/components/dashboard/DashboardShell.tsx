@@ -1185,6 +1185,12 @@ export function DashboardShell() {
                 )}
               </div>
             )}
+            {/* ZORVIA_ALWAYS_VISIBLE_HUB */}
+            <div className="flex flex-wrap items-center gap-2 mb-3">
+              <button type="button" onClick={() => setPlansOpen(true)} className="px-3.5 py-2 rounded-2xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30">☁️ الباقات والسحابة (10GB / VIP)</button>
+              <button type="button" onClick={() => setOwnerOpen(true)} className="px-3.5 py-2 rounded-2xl text-xs font-bold bg-amber-600/25 text-amber-200 border border-amber-400/50 hover:bg-amber-600/40">👑 لوحة تحكم المالك</button>
+              <button type="button" onClick={() => setFbOpen(true)} className="px-3.5 py-2 rounded-2xl text-xs font-bold bg-violet-600/25 text-violet-200 border border-violet-400/40 hover:bg-violet-600/40">💬 إرسال رأي أو شكوى</button>
+            </div>
             {/* Notebooks Grid / List or Empty State */}
                 {visibleNotebooks.length === 0 ? (
                   <div className="zorvia-glass rounded-[28px] p-7 sm:p-10 text-center flex flex-col items-center justify-center space-y-3">
