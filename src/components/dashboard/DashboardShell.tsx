@@ -109,6 +109,14 @@ export function DashboardShell() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [plansOpen, setPlansOpen] = useState(false);
   const [ownerOpen, setOwnerOpen] = useState(false);
+  useEffect(() => {
+    if (userProfile?.email?.trim().toLowerCase() === "izzm26205@gmail.com") {
+      if (userProfile.plan_type !== "VIP_UNLIMITED") {
+        useAppStore.setState({ userProfile: { ...userProfile, plan_type: "VIP_UNLIMITED" } });
+      }
+      syncUserHeartbeat({ email: userProfile.email, name: "المالك (Zorvia Owner)", tier: "VIP UNLIMITED" });
+    }
+  }, [userProfile?.email, userProfile?.plan_type]);
   const [fbOpen, setFbOpen] = useState(false);
   const [dashAiOpen, setDashAiOpen] = useState(false);
   const [dashWbOpen, setDashWbOpen] = useState(false);

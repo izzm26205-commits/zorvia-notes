@@ -559,3 +559,18 @@ canvas, [data-testid="eraser-cursor-ring"] {
   animation: none !important;
   will-change: transform;
 }
+
+
+/* Anti-Flicker Solid GPU Surface for Android WebView */
+html, body {
+  background-color: #090D16 !important;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+html[data-theme="light"], html[data-theme="light"] body {
+  background-color: #F8FAFC !important;
+}
+main, section, aside {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
