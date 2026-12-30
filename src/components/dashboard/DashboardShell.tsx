@@ -116,8 +116,8 @@ export function DashboardShell() {
   const [dashPdfOpen, setDashPdfOpen] = useState(false);
   const [logoTaps, setLogoTaps] = useState(0);
   const currentUser = useAppStore((st) => (st as unknown as { user?: { email?: string; name?: string } }).user);
-  useEffect(() => { const isOwnerMail = currentUser?.email?.toLowerCase() === "izzm26205@gmail.com";
-    if (currentUser?.email) syncUserHeartbeat({ email: currentUser.email, name: currentUser.name || "مستخدم", tier: isOwnerMail ? "VIP UNLIMITED" : "FREE" }); }, [currentUser?.email, currentUser?.name]);
+  useEffect(() => { const isOwnerMail = (userProfile?.email ?? "")?.toLowerCase() === "izzm26205@gmail.com";
+    if ((userProfile?.email ?? "")) syncUserHeartbeat({ email: (userProfile?.email ?? ""), name: (userProfile?.email?.split("@")[0] ?? "") || "مستخدم", tier: isOwnerMail ? "VIP UNLIMITED" : "FREE" }); }, [(userProfile?.email ?? ""), (userProfile?.email?.split("@")[0] ?? "")]);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkMoveFolderId, setBulkMoveFolderId] = useState<string>("__none__");
@@ -613,7 +613,7 @@ export function DashboardShell() {
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setPlansOpen(true)} title="الباقات والسحابة 10GB" className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">☁️ 10GB / VIP</button><button type="button" onClick={() => setOwnerOpen(true)} style={{ display: currentUser?.email?.toLowerCase() === "izzm26205@gmail.com" ? "inline-flex" : "none" }} title="لوحة تحكم المالك" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-600/20 text-amber-300 border border-amber-500/40">👑</button><button type="button" onClick={() => setFbOpen(true)} style={{ display: "none" }} title="إرسال رأي أو شكوى" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-violet-600/20 text-violet-300 border border-violet-500/40">💬</button><button type="button" onClick={() => setNotifOpen((v) => !v)}
+                onClick={() => setPlansOpen(true)} title="الباقات والسحابة 10GB" className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">☁️ 10GB / VIP</button><button type="button" onClick={() => setOwnerOpen(true)} style={{ display: (userProfile?.email ?? "")?.toLowerCase() === "izzm26205@gmail.com" ? "inline-flex" : "none" }} title="لوحة تحكم المالك" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-600/20 text-amber-300 border border-amber-500/40">👑</button><button type="button" onClick={() => setFbOpen(true)} style={{ display: "none" }} title="إرسال رأي أو شكوى" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-violet-600/20 text-violet-300 border border-violet-500/40">💬</button><button type="button" onClick={() => setNotifOpen((v) => !v)}
                 aria-label="Notifications"
                 className="zorvia-glass w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-primary)] relative cursor-pointer"
               >
@@ -1568,9 +1568,9 @@ export function DashboardShell() {
       <AiInteractiveWhiteboardModal open={dashWbOpen} onClose={() => setDashWbOpen(false)} />
       <BarcodeQrScannerModal open={dashQrOpen} onClose={() => setDashQrOpen(false)} />
       <PdfStudioModal open={dashPdfOpen} onClose={() => setDashPdfOpen(false)} />
-      <UserFeedbackModal open={fbOpen} onClose={() => setFbOpen(false)} userEmail={currentUser?.email} />
+      <UserFeedbackModal open={fbOpen} onClose={() => setFbOpen(false)} userEmail={(userProfile?.email ?? "")} />
       <OwnerControlPanelModal open={ownerOpen} onClose={() => setOwnerOpen(false)} notebooksCount={notebooks.length} foldersCount={folders.length} />
-      <SubscriptionPlansModal open={plansOpen} onClose={() => setPlansOpen(false)} userEmail={currentUser?.email || ""} />
+      <SubscriptionPlansModal open={plansOpen} onClose={() => setPlansOpen(false)} userEmail={(userProfile?.email ?? "") || ""} />
     </div>
   );
 }

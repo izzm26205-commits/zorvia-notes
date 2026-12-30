@@ -2651,16 +2651,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         <PdfStudioModal open={pdfModalOpen} onClose={() => setPdfModalOpen(false)} notebookTitle={notebook?.title} />
         <SmartDocumentScannerModal open={scanModalOpen} onClose={() => setScanModalOpen(false)} />
         <AudioLectureRecorderModal open={audioModalOpen} onClose={() => setAudioModalOpen(false)} />
-        {/* ZORVIA_EDITOR_SMART_DOCK */}
-      <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[65] flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-[#0e111a]/90 backdrop-blur-md border border-white/15 shadow-xl max-w-[95vw] overflow-x-auto">
-        <button type="button" onClick={() => setWbModalOpen(true)} className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-emerald-600/25 text-emerald-300 border border-emerald-500/40 whitespace-nowrap">🧑‍🏫 سبورة AI</button>
-        <button type="button" onClick={() => setAiModalOpen(true)} className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-violet-600/25 text-violet-300 border border-violet-500/40 whitespace-nowrap">✨ مساعد AI</button>
-        <button type="button" onClick={() => setQrModalOpen(true)} className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-white/10 text-white whitespace-nowrap">QR</button>
-        <button type="button" onClick={() => setAudioModalOpen(true)} className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-white/10 text-white whitespace-nowrap">🎙️ صوت</button>
-        <button type="button" onClick={() => setScanModalOpen(true)} className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-white/10 text-white whitespace-nowrap">📷 كاميرا</button>
-        <button type="button" onClick={() => setPdfModalOpen(true)} className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-amber-500/20 text-amber-300 whitespace-nowrap">📄 PDF</button>
-      </div>
-      <BarcodeQrScannerModal open={qrModalOpen} onClose={() => setQrModalOpen(false)} onInsertText={(txt) => { navigator.clipboard?.writeText(txt); showToast("تم نسخ محتوى QR/الباركود وجاهز للصق في الورقة"); }} />
+        <BarcodeQrScannerModal open={qrModalOpen} onClose={() => setQrModalOpen(false)} onInsertText={(txt) => { navigator.clipboard?.writeText(txt); showToast("تم نسخ محتوى QR/الباركود وجاهز للصق في الورقة"); }} />
         <PaperSettingsPopover
         open={paperSettingsOpen}
         pageCount={pages.length}
