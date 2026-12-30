@@ -9,6 +9,7 @@ export function BarcodeQrScannerModal({ open, onClose, onInsertToPage, onInsertT
   const [genText, setGenText] = useState("");
   const [copied, setCopied] = useState(false);
   const [camErr, setCamErr] = useState("");
+  const [camTrigger, setCamTrigger] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -41,7 +42,7 @@ export function BarcodeQrScannerModal({ open, onClose, onInsertToPage, onInsertT
       })
       .catch(() => setCamErr("يرجى السماح بصلاحية الكاميرا أو استخدام خيار (من صورة)."));
     return () => { active = false; cancelAnimationFrame(raf); stream?.getTracks().forEach((t) => t.stop()); };
-  }, [open, tab]);
+  }, [open, tab, camTrigger]);
 
   if (!open) return null;
 

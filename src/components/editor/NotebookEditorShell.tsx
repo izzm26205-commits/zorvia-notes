@@ -2627,6 +2627,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{t.editor.addPage}</span>
+                  </button>
+                  <button type="button" onClick={() => { setOverviewOpen(false); setTemplateModal({ open: true, mode: "add" }); }} title="إضافة صفحة شرح فارغة يميناً" className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-600/20 text-emerald-400 border border-emerald-500/35 hover:bg-emerald-600/30 whitespace-nowrap">+ فارغة يميناً</button>
+                  <button type="button" onClick={() => { setOverviewOpen(false); setTemplateModal({ open: true, mode: "add" }); }} title="إضافة صفحة شرح فارغة يساراً" className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-sky-600/20 text-sky-400 border border-sky-500/35 hover:bg-sky-600/30 whitespace-nowrap">+ فارغة يساراً
                 </button>
                 <button
                   type="button"

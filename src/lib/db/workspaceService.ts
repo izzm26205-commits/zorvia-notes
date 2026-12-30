@@ -606,7 +606,7 @@ export async function updatePage(
       | "isBookmarked"
       | "bookmarkLabel"
       | "textContent"
-      | "stamps" | "textBoxes"
+      | "stamps" | "textBoxes" | "pdfBackgroundDataUrl"
     >
   >
 ): Promise<void> {

@@ -78,6 +78,7 @@ export interface PageRecord {
   isBookmarked?: boolean;
   bookmarkLabel?: string;
   textContent?: string;
+  pdfBackgroundDataUrl?: string;
   textBoxes?: PageTextBoxRecord[];
   stamps?: PageStampRecord[];
   createdAt: number;

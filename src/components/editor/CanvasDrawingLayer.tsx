@@ -595,11 +595,18 @@ export function CanvasDrawingLayer({
     liveMidRef.current = null;
     clearPredictedCanvasSync();
     if (!liveCanvas || !liveCtx) return;
-    liveCtx.save();
-    liveCtx.setTransform(1, 0, 0, 1, 0, 0);
-    liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
-    liveCtx.restore();
-    applyLiveLayerStyle(null);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const c = liveCanvasRef.current;
+        const ctx = liveCtxRef.current;
+        if (!c || !ctx) return;
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, c.width, c.height);
+        ctx.restore();
+        applyLiveLayerStyle(null);
+      });
+    });
   }, [applyLiveLayerStyle, clearPredictedCanvasSync]);
 
   // Redraw crisp vector layers whenever strokes, camera, polarity, or viewport size change
