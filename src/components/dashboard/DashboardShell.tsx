@@ -116,7 +116,8 @@ export function DashboardShell() {
   const [dashPdfOpen, setDashPdfOpen] = useState(false);
   const [logoTaps, setLogoTaps] = useState(0);
   const currentUser = useAppStore((st) => (st as unknown as { user?: { email?: string; name?: string } }).user);
-  useEffect(() => { if (currentUser?.email) syncUserHeartbeat({ email: currentUser.email, name: currentUser.name || "مستخدم" }); }, [currentUser?.email, currentUser?.name]);
+  useEffect(() => { const isOwnerMail = currentUser?.email?.toLowerCase() === "izzm26205@gmail.com";
+    if (currentUser?.email) syncUserHeartbeat({ email: currentUser.email, name: currentUser.name || "مستخدم", tier: isOwnerMail ? "VIP UNLIMITED" : "FREE" }); }, [currentUser?.email, currentUser?.name]);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkMoveFolderId, setBulkMoveFolderId] = useState<string>("__none__");
@@ -305,7 +306,7 @@ export function DashboardShell() {
   ];
 
   const handleModulePreview = (label: string) => {
-    showToast(`${label} — ${t.common.comingSoonModule}`);
+    setDashAiOpen(true);
   };
 
   const handleQuickNote = async () => {
@@ -1200,6 +1201,7 @@ export function DashboardShell() {
               <button type="button" onClick={() => setDashPdfOpen(true)} className="p-3 rounded-2xl bg-amber-600/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-amber-600/25">📄 استوديو PDF</button>
               <button type="button" onClick={() => setDashQrOpen(true)} className="p-3 rounded-2xl bg-sky-600/15 border border-sky-500/35 text-sky-700 dark:text-sky-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-sky-600/25">📷 قارئ QR وباركود</button>
               <button type="button" onClick={() => setFbOpen(true)} className="p-3 rounded-2xl bg-violet-600/15 border border-violet-500/35 text-violet-700 dark:text-violet-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-violet-600/25">💬 رأيك أو شكوى</button>
+              <button type="button" onClick={() => setPlansOpen(true)} className="p-3 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-amber-500/25">☁️ الباقات (10GB)</button>
             </div>
             {/* Notebooks Grid / List or Empty State */}
                 {visibleNotebooks.length === 0 ? (
@@ -1568,7 +1570,7 @@ export function DashboardShell() {
       <PdfStudioModal open={dashPdfOpen} onClose={() => setDashPdfOpen(false)} />
       <UserFeedbackModal open={fbOpen} onClose={() => setFbOpen(false)} userEmail={currentUser?.email} />
       <OwnerControlPanelModal open={ownerOpen} onClose={() => setOwnerOpen(false)} notebooksCount={notebooks.length} foldersCount={folders.length} />
-      <SubscriptionPlansModal open={plansOpen} onClose={() => setPlansOpen(false)} />
+      <SubscriptionPlansModal open={plansOpen} onClose={() => setPlansOpen(false)} userEmail={currentUser?.email || ""} />
     </div>
   );
 }

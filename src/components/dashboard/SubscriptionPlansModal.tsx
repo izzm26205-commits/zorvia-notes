@@ -2,8 +2,10 @@
 import React, { useState } from "react";
 import { Cloud, Crown, Sparkles, Check, X } from "lucide-react";
 
-export function SubscriptionPlansModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [plan, setPlan] = useState<"free" | "vip" | "unlimited">("free");
+export function SubscriptionPlansModal({ open, onClose, userEmail = "" }: { open: boolean; onClose: () => void; userEmail?: string }) {
+  const isOwner = userEmail.trim().toLowerCase() === "izzm26205@gmail.com";
+  const [plan, setPlan] = useState<"free" | "vip" | "unlimited">(isOwner ? "unlimited" : "free");
+  const [subNotice, setSubNotice] = useState("");
   if (!open) return null;
   const tiers = [
     { id: "free" as const, name: "FREE المجانية", price: "0$ / مدى الحياة", storage: "10GB تخزين ونسخ سحابي مجاني", perks: ["10GB مساحة سحابية مجانية", "40% من الأقلام والأوراق مجاناً", "بدون إعلانات مزعجة", "عمل كامل أوفلاين"] },
@@ -21,6 +23,7 @@ export function SubscriptionPlansModal({ open, onClose }: { open: boolean; onClo
           <span className="flex items-center gap-1.5 font-bold text-sky-300"><Cloud className="w-4 h-4" /> السحابة النشطة ({plan.toUpperCase()})</span>
           <span className="font-mono text-slate-200">{plan === "free" ? "0.14 GB / 10 GB مجاني" : plan === "vip" ? "0.14 GB / 100 GB" : "0.14 GB / غير محدود"}</span>
         </div>
+        {subNotice && <div className="p-3 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs font-bold text-center">{subNotice}</div>}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {tiers.map((t) => (
             <div key={t.id} className={`rounded-2xl p-4 border flex flex-col justify-between space-y-3 ${plan === t.id ? "bg-violet-600/20 border-violet-400" : "bg-white/5 border-white/10"}`}>
@@ -32,7 +35,7 @@ export function SubscriptionPlansModal({ open, onClose }: { open: boolean; onClo
                   {t.perks.map((p) => (<li key={p} className="flex items-center gap-1.5"><Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> {p}</li>))}
                 </ul>
               </div>
-              <button type="button" onClick={() => setPlan(t.id)} className={`w-full py-2 rounded-xl text-xs font-bold ${plan === t.id ? "bg-emerald-600 text-white" : "bg-violet-600 hover:bg-violet-500 text-white"}`}>{plan === t.id ? "✓ الباقة الحالية" : "تفعيل الباقة"}</button>
+              <button type="button" onClick={() => { if (t.id === "free" || isOwner) { setPlan(t.id); setSubNotice(""); } else { setSubNotice("⏳ بوابة الدفع والاشتراكات قيد التفعيل قريباً — استمتع حالياً بباقة FREE (10GB سحابة + 40% من المميزات مجاناً)."); } }} className={`w-full py-2 rounded-xl text-xs font-bold ${plan === t.id ? "bg-emerald-600 text-white" : "bg-violet-600 hover:bg-violet-500 text-white"}`}>{plan === t.id ? "✓ الباقة الحالية" : "تفعيل الباقة"}</button>
             </div>
           ))}
         </div>
