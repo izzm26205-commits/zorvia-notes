@@ -611,9 +611,7 @@ export function DashboardShell() {
 
             {/* Notification Bell */}
             <div className="relative">
-              <button
-                type="button"
-                onClick={() => setPlansOpen(true)} title="الباقات والسحابة 10GB" className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">☁️ 10GB / VIP</button><button type="button" onClick={() => setOwnerOpen(true)} style={{ display: (userProfile?.email ?? "")?.toLowerCase() === "izzm26205@gmail.com" ? "inline-flex" : "none" }} title="لوحة تحكم المالك" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-600/20 text-amber-300 border border-amber-500/40">👑</button><button type="button" onClick={() => setFbOpen(true)} style={{ display: "none" }} title="إرسال رأي أو شكوى" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-violet-600/20 text-violet-300 border border-violet-500/40">💬</button><button type="button" onClick={() => setNotifOpen((v) => !v)}
+              <button type="button" onClick={() => setNotifOpen((v) => !v)}
                 aria-label="Notifications"
                 className="zorvia-glass w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-primary)] relative cursor-pointer"
               >
