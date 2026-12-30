@@ -1,4 +1,5 @@
 "use client";
+import { createPortal } from "react-dom";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -70,6 +71,18 @@ const QUICK_PEN_IDS = [
 
 const THICKNESS_PRESETS = [0.8, 1.8, 4.0, 9.0];
 const ERASER_SIZE_PRESETS = [8, 16, 28, 42];
+
+
+const ZORVIA_PEN_POS_V2_KEY = "ZORVIA_PEN_POS_V2";
+function clampViewportPos(pos: { x: number; y: number }, size = 50): { x: number; y: number } {
+  if (typeof window === "undefined") return pos;
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
+  return {
+    x: Math.round(Math.min(Math.max(10, vw - size - 10), Math.max(10, pos.x))),
+    y: Math.round(Math.min(Math.max(56, vh - size - 16), Math.max(56, pos.y))),
+  };
+}
 
 export function FloatingPenWidget({
   enabled,
@@ -227,7 +240,7 @@ export function FloatingPenWidget({
       );
       const midX = typeof window !== "undefined" ? window.innerWidth * 0.5 : 600;
       const snapX = rawPos.x;
-      setLivePos(null);
+      setLivePos(clampViewportPos(rawPos)); try { localStorage.setItem(ZORVIA_PEN_POS_V2_KEY, JSON.stringify(clampViewportPos(rawPos))); } catch {}
       onMove({ x: Math.round(rawPos.x), y: Math.round(rawPos.y) });
     } else {
       setExpanded((prev) => {
@@ -313,7 +326,7 @@ export function FloatingPenWidget({
 
   const radialRadius = 60;
 
-  return (
+  const portalContent = (
     <div
       ref={widgetRef}
       data-testid="floating-pen-widget"
@@ -763,4 +776,6 @@ export function FloatingPenWidget({
       </button>
     </div>
   );
+  if (typeof document === "undefined") return null;
+  return createPortal(portalContent, document.body);
 }

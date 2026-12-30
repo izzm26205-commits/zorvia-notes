@@ -210,7 +210,7 @@ export function FloatingCalculatorWidget({
       );
       const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
       const snapX = raw.x;
-      setLiveBtnPos(null);
+      setLiveBtnPos(raw); try { localStorage.setItem("ZORVIA_CALC_POS_V2", JSON.stringify(raw)); } catch {}
       onMoveButton({ x: Math.round(snapX), y: raw.y });
     } else {
       setOpen((prev) => !prev);
