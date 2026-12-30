@@ -1,4 +1,5 @@
 "use client";
+import { OwnerControlPanelModal } from "@/components/dashboard/OwnerControlPanelModal";
 import { SubscriptionPlansModal } from "@/components/dashboard/SubscriptionPlansModal";
 
 import React, { useEffect, useMemo, useState } from "react";
@@ -101,6 +102,7 @@ export function DashboardShell() {
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [plansOpen, setPlansOpen] = useState(false);
+  const [ownerOpen, setOwnerOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkMoveFolderId, setBulkMoveFolderId] = useState<string>("__none__");
@@ -596,7 +598,7 @@ export function DashboardShell() {
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setPlansOpen(true)} title="الباقات والسحابة 10GB" className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">☁️ 10GB / VIP</button><button type="button" onClick={() => setNotifOpen((v) => !v)}
+                onClick={() => setPlansOpen(true)} title="الباقات والسحابة 10GB" className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">☁️ 10GB / VIP</button><button type="button" onClick={() => setOwnerOpen(true)} title="لوحة تحكم المالك" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-600/20 text-amber-300 border border-amber-500/40">👑</button><button type="button" onClick={() => setNotifOpen((v) => !v)}
                 aria-label="Notifications"
                 className="zorvia-glass w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-primary)] relative cursor-pointer"
               >
@@ -1539,7 +1541,8 @@ export function DashboardShell() {
           showToast(t.dashboard.myNotes.emptyCtaLinked);
         }}
       />
-    <SubscriptionPlansModal open={plansOpen} onClose={() => setPlansOpen(false)} />
+    <OwnerControlPanelModal open={ownerOpen} onClose={() => setOwnerOpen(false)} notebooksCount={notebooks.length} foldersCount={folders.length} />
+      <SubscriptionPlansModal open={plansOpen} onClose={() => setPlansOpen(false)} />
     </div>
   );
 }
