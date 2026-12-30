@@ -6,6 +6,8 @@ import {
   type NotebookRecord,
   type PageOrientation,
   type PageRecord,
+  type PageType,
+  type PdfDocumentRecord,
 } from "@/lib/db/zorviaDb";
 import { getCoverById } from "@/lib/covers/notebookCovers";
 import { getPageDimensions } from "@/lib/templates/paperTemplates";
@@ -286,6 +288,11 @@ export async function updateNotebook(
       | "paperLineOpacity"
       | "orientation"
       | "isFavorite"
+      | "sourcePdfDocId"
+      | "lastActivePageId"
+      | "lastZoom"
+      | "lastPanX"
+      | "lastPanY"
     >
   >
 ): Promise<void> {
@@ -323,6 +330,21 @@ export async function touchNotebookOpened(id: string): Promise<void> {
   await db.notebooks.update(id, { lastOpenedAt: Date.now() });
 }
 
+export async function saveNotebookViewState(
+  id: string,
+  state: {
+    lastActivePageId?: string;
+    lastZoom?: number;
+    lastPanX?: number;
+    lastPanY?: number;
+  }
+): Promise<void> {
+  const db = getZorviaDb();
+  const nb = await db.notebooks.get(id);
+  if (!nb) return;
+  await db.notebooks.update(id, state);
+}
+
 export async function moveNotebookToFolder(
   id: string,
   folderId: string | null
@@ -351,6 +373,20 @@ export async function duplicateNotebook(
     .equals(id)
     .sortBy("pageNumber");
   const strokes = await db.strokes.where("notebookId").equals(id).toArray();
+  const pdfDocs = await db.pdfDocuments.where("notebookId").equals(id).toArray();
+
+  const pdfIdMap = new Map<string, string>();
+  const clonedPdfDocs: PdfDocumentRecord[] = pdfDocs.map((doc) => {
+    const newPdfId = genId("pdf");
+    pdfIdMap.set(doc.id, newPdfId);
+    return {
+      ...doc,
+      id: newPdfId,
+      notebookId: newNotebookId,
+      createdAt: now,
+      updatedAt: now,
+    };
+  });
 
   const pageIdMap = new Map<string, string>();
   const clonedPages: PageRecord[] = pages.map((pg, idx) => {
@@ -360,6 +396,7 @@ export async function duplicateNotebook(
       ...pg,
       id: newPgId,
       notebookId: newNotebookId,
+      pdfDocId: pg.pdfDocId ? (pdfIdMap.get(pg.pdfDocId) ?? pg.pdfDocId) : undefined,
       pageNumber: idx + 1,
       createdAt: now,
       updatedAt: now,
@@ -380,6 +417,12 @@ export async function duplicateNotebook(
     ...source,
     id: newNotebookId,
     title: `${source.title} ${copySuffix}`,
+    sourcePdfDocId: source.sourcePdfDocId
+      ? (pdfIdMap.get(source.sourcePdfDocId) ?? undefined)
+      : undefined,
+    lastActivePageId: source.lastActivePageId
+      ? pageIdMap.get(source.lastActivePageId)
+      : clonedPages[0]?.id,
     isFavorite: false,
     isTrashed: false,
     trashedAt: null,
@@ -389,36 +432,47 @@ export async function duplicateNotebook(
     updatedAt: now,
   };
 
-  await db.transaction("rw", db.notebooks, db.pages, db.strokes, async () => {
-    await db.notebooks.put(clonedNotebook);
-    if (clonedPages.length > 0) {
-      await db.pages.bulkPut(clonedPages);
-    } else {
-      const { width, height } = getPageDimensions(
-        clonedNotebook.orientation ?? "landscape"
-      );
-      await db.pages.put({
-        id: genId("pg"),
-        notebookId: newNotebookId,
-        pageNumber: 1,
-        templateId: clonedNotebook.templateId,
-        backgroundColor: clonedNotebook.paperColor ?? "#FFFFFF",
-        paperSpacingMm: clonedNotebook.paperSpacingMm,
-        paperLineOpacity: clonedNotebook.paperLineOpacity,
-        orientation: clonedNotebook.orientation ?? "landscape",
-        width,
-        height,
-        isBookmarked: false,
-        bookmarkLabel: "",
-        textContent: "",
-        createdAt: now,
-        updatedAt: now,
-      });
+  await db.transaction(
+    "rw",
+    db.notebooks,
+    db.pages,
+    db.strokes,
+    db.pdfDocuments,
+    async () => {
+      await db.notebooks.put(clonedNotebook);
+      if (clonedPdfDocs.length > 0) {
+        await db.pdfDocuments.bulkPut(clonedPdfDocs);
+      }
+      if (clonedPages.length > 0) {
+        await db.pages.bulkPut(clonedPages);
+      } else {
+        const { width, height } = getPageDimensions(
+          clonedNotebook.orientation ?? "landscape"
+        );
+        await db.pages.put({
+          id: genId("pg"),
+          notebookId: newNotebookId,
+          pageNumber: 1,
+          pageType: "blank",
+          templateId: clonedNotebook.templateId,
+          backgroundColor: clonedNotebook.paperColor ?? "#FFFFFF",
+          paperSpacingMm: clonedNotebook.paperSpacingMm,
+          paperLineOpacity: clonedNotebook.paperLineOpacity,
+          orientation: clonedNotebook.orientation ?? "landscape",
+          width,
+          height,
+          isBookmarked: false,
+          bookmarkLabel: "",
+          textContent: "",
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      if (clonedStrokes.length > 0) {
+        await db.strokes.bulkPut(clonedStrokes);
+      }
     }
-    if (clonedStrokes.length > 0) {
-      await db.strokes.bulkPut(clonedStrokes);
-    }
-  });
+  );
 
   await syncStorageUsedBytes();
   return clonedNotebook;
@@ -455,13 +509,11 @@ export async function deleteNotebookPermanently(id: string): Promise<void> {
   const db = getZorviaDb();
   await db.transaction(
     "rw",
-    db.notebooks,
-    db.pages,
-    db.strokes,
-    db.audioRecordings,
+    [db.notebooks, db.pages, db.strokes, db.pdfDocuments, db.audioRecordings],
     async () => {
       await db.pages.where("notebookId").equals(id).delete();
       await db.strokes.where("notebookId").equals(id).delete();
+      await db.pdfDocuments.where("notebookId").equals(id).delete();
       await db.audioRecordings.where("notebookId").equals(id).delete();
       await db.notebooks.delete(id);
     }
@@ -522,11 +574,18 @@ export async function getNotebookPages(
 
 export async function createPage(input: {
   notebookId: string;
+  pageType?: PageType;
+  pdfDocId?: string;
+  pdfSourcePageNumber?: number;
+  pdfRotation?: number;
+  pdfBackgroundDataUrl?: string;
   templateId?: string;
   backgroundColor?: string;
   paperSpacingMm?: number;
   paperLineOpacity?: number;
   orientation?: PageOrientation;
+  width?: number;
+  height?: number;
   insertAfterPageNumber?: number;
 }): Promise<PageRecord> {
   const db = getZorviaDb();
@@ -544,7 +603,9 @@ export async function createPage(input: {
       .sortBy("pageNumber");
 
     const orientation = input.orientation ?? nb.orientation ?? "landscape";
-    const { width, height } = getPageDimensions(orientation);
+    const dims = getPageDimensions(orientation);
+    const width = input.width ?? dims.width;
+    const height = input.height ?? dims.height;
     const insertIndex =
       input.insertAfterPageNumber !== undefined
         ? Math.min(
@@ -553,12 +614,22 @@ export async function createPage(input: {
           )
         : existingPages.length;
 
+    const resolvedType: PageType =
+      input.pageType ?? (input.pdfDocId || input.pdfBackgroundDataUrl ? "pdf" : "blank");
+
     createdPage = {
       id: genId("pg"),
       notebookId: input.notebookId,
       pageNumber: insertIndex + 1,
-      templateId: input.templateId ?? nb.templateId,
-      backgroundColor: input.backgroundColor ?? nb.paperColor ?? "#FFFFFF",
+      pageType: resolvedType,
+      pdfDocId: input.pdfDocId,
+      pdfSourcePageNumber: input.pdfSourcePageNumber,
+      pdfRotation: input.pdfRotation,
+      pdfBackgroundDataUrl: input.pdfBackgroundDataUrl,
+      templateId: input.templateId ?? (resolvedType === "blank" ? "lined" : "blank"),
+      backgroundColor:
+        input.backgroundColor ??
+        (resolvedType === "pdf" ? "#FFFFFF" : nb.paperColor ?? "#FFFFFF"),
       paperSpacingMm: input.paperSpacingMm ?? nb.paperSpacingMm,
       paperLineOpacity: input.paperLineOpacity ?? nb.paperLineOpacity,
       orientation,
@@ -598,11 +669,17 @@ export async function updatePage(
   patch: Partial<
     Pick<
       PageRecord,
+      | "pageType"
+      | "pdfDocId"
+      | "pdfSourcePageNumber"
+      | "pdfRotation"
       | "templateId"
       | "backgroundColor"
       | "paperSpacingMm"
       | "paperLineOpacity"
       | "orientation"
+      | "width"
+      | "height"
       | "isBookmarked"
       | "bookmarkLabel"
       | "textContent"
@@ -618,7 +695,7 @@ export async function updatePage(
     ...patch,
     updatedAt: now,
   };
-  if (patch.orientation) {
+  if (patch.orientation && patch.width === undefined && patch.height === undefined) {
     const dims = getPageDimensions(patch.orientation);
     updates.width = dims.width;
     updates.height = dims.height;
@@ -960,6 +1037,7 @@ export interface StorageBreakdown {
   notebooksBytes: number;
   pagesBytes: number;
   strokesBytes: number;
+  pdfBytes: number;
   audioBytes: number;
 }
 
@@ -984,15 +1062,17 @@ export async function calculateStorageUsage(
       notebooksBytes: 0,
       pagesBytes: 0,
       strokesBytes: 0,
+      pdfBytes: 0,
       audioBytes: 0,
     };
   }
   const db = getZorviaDb();
-  const [folders, notebooks, pages, strokes, audio] = await Promise.all([
+  const [folders, notebooks, pages, strokes, pdfDocs, audio] = await Promise.all([
     db.folders.toArray(),
     db.notebooks.toArray(),
     db.pages.toArray(),
     db.strokes.toArray(),
+    db.pdfDocuments.toArray(),
     db.audioRecordings.toArray(),
   ]);
 
@@ -1000,10 +1080,19 @@ export async function calculateStorageUsage(
   const notebooksBytes = notebooks.length > 0 ? estimateJsonBytes(notebooks) : 0;
   const pagesBytes = pages.length > 0 ? estimateJsonBytes(pages) : 0;
   const strokesBytes = strokes.length > 0 ? estimateJsonBytes(strokes) : 0;
+  const pdfBytes = pdfDocs.reduce(
+    (sum, rec) => sum + (rec.data?.size ?? rec.byteSize ?? 0),
+    0
+  );
   const audioBytes = audio.reduce((sum, rec) => sum + (rec.blob?.size ?? 0), 0);
 
   const usedBytes =
-    foldersBytes + notebooksBytes + pagesBytes + strokesBytes + audioBytes;
+    foldersBytes +
+    notebooksBytes +
+    pagesBytes +
+    strokesBytes +
+    pdfBytes +
+    audioBytes;
   const percentUsed =
     limitBytes > 0 ? Math.min(100, (usedBytes / limitBytes) * 100) : 0;
 
@@ -1015,6 +1104,7 @@ export async function calculateStorageUsage(
     notebooksBytes,
     pagesBytes,
     strokesBytes,
+    pdfBytes,
     audioBytes,
   };
 }

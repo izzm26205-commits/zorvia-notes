@@ -3,6 +3,20 @@ import Dexie, { type Table } from "dexie";
 export type PlanType = "FREE" | "VIP" | "VIP_UNLIMITED";
 export type AuthMode = "guest" | "google" | "email";
 export type PageOrientation = "portrait" | "landscape";
+export type PageType = "pdf" | "blank";
+
+export interface PdfDocumentRecord {
+  id: string;
+  notebookId: string;
+  fileName: string;
+  mimeType: string;
+  byteSize: number;
+  numPages: number;
+  isEncrypted: boolean;
+  data: Blob;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface FolderRecord {
   id: string;
@@ -32,6 +46,11 @@ export interface NotebookRecord {
   isTrashed: boolean;
   trashedAt?: number | null;
   lastOpenedAt?: number | null;
+  sourcePdfDocId?: string;
+  lastActivePageId?: string;
+  lastZoom?: number;
+  lastPanX?: number;
+  lastPanY?: number;
   pageCount: number;
   previewThumbnail?: string;
   createdAt: number;
@@ -68,6 +87,10 @@ export interface PageRecord {
   id: string;
   notebookId: string;
   pageNumber: number;
+  pageType?: PageType;
+  pdfDocId?: string;
+  pdfSourcePageNumber?: number;
+  pdfRotation?: number;
   templateId: string;
   backgroundColor: string;
   paperSpacingMm?: number;
@@ -183,6 +206,7 @@ export class ZorviaDatabase extends Dexie {
   notebooks!: Table<NotebookRecord, string>;
   pages!: Table<PageRecord, string>;
   strokes!: Table<StrokeRecord, string>;
+  pdfDocuments!: Table<PdfDocumentRecord, string>;
   colorPalettes!: Table<ColorPaletteRecord, string>;
   favoriteColors!: Table<FavoriteColorRecord, string>;
   audioRecordings!: Table<AudioRecordingRecord, string>;
@@ -252,6 +276,31 @@ export class ZorviaDatabase extends Dexie {
       audioRecordings: "id, notebookId, pageId, createdAt",
       userProfile: "id, authMode, email, updatedAt",
     });
+
+    this.version(4)
+      .stores({
+        folders: "id, name, parentId, sortOrder, createdAt, updatedAt",
+        notebooks:
+          "id, title, subjectTag, folderId, isFavorite, isTrashed, trashedAt, lastOpenedAt, sourcePdfDocId, createdAt, updatedAt",
+        pages:
+          "id, notebookId, pageNumber, pageType, pdfDocId, isBookmarked, createdAt, updatedAt",
+        strokes: "id, pageId, notebookId, brushId, createdAt",
+        pdfDocuments: "id, notebookId, createdAt, updatedAt",
+        colorPalettes: "id, name, createdAt, updatedAt",
+        favoriteColors: "hex, createdAt",
+        audioRecordings: "id, notebookId, pageId, createdAt",
+        userProfile: "id, authMode, email, updatedAt",
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table<PageRecord>("pages")
+          .toCollection()
+          .modify((page) => {
+            if (!page.pageType) {
+              page.pageType = page.pdfBackgroundDataUrl ? "pdf" : "blank";
+            }
+          });
+      });
   }
 }
 

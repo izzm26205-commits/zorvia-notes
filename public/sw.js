@@ -1,8 +1,9 @@
-const CACHE_NAME = "zorvia-notes-v1-production";
+const CACHE_NAME = "zorvia-notes-v2-pdf-offline";
 const APP_SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/favicon.ico",
+  "/pdf.worker.min.mjs",
   "/icons/zorvia-icon.png",
   "/icons/zorvia-icon.jpeg",
   "/icons/icon-192x192.png",

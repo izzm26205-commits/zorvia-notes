@@ -252,6 +252,8 @@ export function CanvasDrawingLayer({
   const stylusDownRef = useRef<boolean>(false);
   const rafCommittedRef = useRef<number | null>(null);
   const rafLiveRef = useRef<number | null>(null);
+  const rafClearLive1Ref = useRef<number | null>(null);
+  const rafClearLive2Ref = useRef<number | null>(null);
 
   // Strict gesture disambiguation: 3+ touches or side-of-hand blade wipe vs 2-finger pinch-zoom/pan
   const touchPointersRef = useRef<Map<number, TouchContactSample>>(
@@ -511,9 +513,21 @@ export function CanvasDrawingLayer({
     predCtx.clearRect(0, 0, predCanvas.width, predCanvas.height);
   }, []);
 
+  const cancelScheduledLiveClear = useCallback(() => {
+    if (rafClearLive1Ref.current !== null) {
+      cancelAnimationFrame(rafClearLive1Ref.current);
+      rafClearLive1Ref.current = null;
+    }
+    if (rafClearLive2Ref.current !== null) {
+      cancelAnimationFrame(rafClearLive2Ref.current);
+      rafClearLive2Ref.current = null;
+    }
+  }, []);
+
   // Prepare the unbuffered desynchronized live canvas once on pointerdown and draw initial dot (0ms!)
   const initLiveLayerForStroke = useCallback(
     (stroke: StrokeRecord, firstPt: StrokePoint) => {
+      cancelScheduledLiveClear();
       const liveCanvas = liveCanvasRef.current;
       const liveCtx = liveCtxRef.current ?? getOrInitContexts()?.liveCtx;
       if (!liveCanvas || !liveCtx) return;
@@ -536,7 +550,7 @@ export function CanvasDrawingLayer({
       renderLiveDot(liveCtx, stroke, firstPt);
       liveMidRef.current = firstPt;
     },
-    [applyLiveLayerStyle, clearPredictedCanvasSync, getOrInitContexts]
+    [applyLiveLayerStyle, cancelScheduledLiveClear, clearPredictedCanvasSync, getOrInitContexts]
   );
 
   // Full live stroke replay ONLY on viewport resize/camera change mid-stroke (never during pointermove!)
@@ -590,13 +604,17 @@ export function CanvasDrawingLayer({
   }, [drawLiveStrokeSync]);
 
   const clearLiveCanvasSync = useCallback(() => {
+    cancelScheduledLiveClear();
     const liveCanvas = liveCanvasRef.current;
     const liveCtx = liveCtxRef.current;
     liveMidRef.current = null;
     clearPredictedCanvasSync();
     if (!liveCanvas || !liveCtx) return;
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
+    rafClearLive1Ref.current = requestAnimationFrame(() => {
+      rafClearLive1Ref.current = null;
+      rafClearLive2Ref.current = requestAnimationFrame(() => {
+        rafClearLive2Ref.current = null;
+        if (activeStrokeRef.current) return;
         const c = liveCanvasRef.current;
         const ctx = liveCtxRef.current;
         if (!c || !ctx) return;
@@ -607,7 +625,7 @@ export function CanvasDrawingLayer({
         applyLiveLayerStyle(null);
       });
     });
-  }, [applyLiveLayerStyle, clearPredictedCanvasSync]);
+  }, [applyLiveLayerStyle, cancelScheduledLiveClear, clearPredictedCanvasSync]);
 
   // Redraw crisp vector layers whenever strokes, camera, polarity, or viewport size change
   useEffect(() => {
@@ -659,9 +677,10 @@ export function CanvasDrawingLayer({
         cancelAnimationFrame(rafCommittedRef.current);
       if (rafLiveRef.current !== null)
         cancelAnimationFrame(rafLiveRef.current);
+      cancelScheduledLiveClear();
       onEraseActiveChange?.(false);
     };
-  }, [onEraseActiveChange]);
+  }, [cancelScheduledLiveClear, onEraseActiveChange]);
 
   // Unbounded 360° world-space coordinate conversion (supports negative & arbitrarily large X/Y!)
   const toWorldPointFast = useCallback(
@@ -1211,6 +1230,7 @@ export function CanvasDrawingLayer({
 
     if (shouldDraw) {
       e.preventDefault();
+      cancelScheduledLiveClear();
       e.currentTarget.setPointerCapture?.(e.pointerId);
       const pt = toWorldPointFast(e);
       activeDrawPointerIdRef.current = e.pointerId;
@@ -1571,7 +1591,7 @@ export function CanvasDrawingLayer({
       onPointerCancel={handlePointerUpOrCancel}
       onPointerLeave={handlePointerLeave}
       onContextMenu={(e) => e.preventDefault()}
-      className={`absolute inset-0 zorvia-ink-viewport overflow-hidden ${
+      className={`absolute inset-0 z-[10] zorvia-ink-viewport overflow-hidden ${
         interactive ? `pointer-events-auto ${cursorClass}` : "pointer-events-none"
       }`}
       style={{

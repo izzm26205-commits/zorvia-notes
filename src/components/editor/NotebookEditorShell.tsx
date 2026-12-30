@@ -23,11 +23,14 @@ import {
   ChevronDown,
   Copy,
   Eraser,
+  FileDown,
   FilePlus2,
+  FileText,
   GripVertical,
   Highlighter,
   LayoutGrid,
   LayoutTemplate,
+  Loader2,
   Lock,
   Maximize2,
   MousePointer2,
@@ -35,6 +38,7 @@ import {
   PanelTop,
   Plus,
   Redo2,
+  Share2,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -59,6 +63,10 @@ import { PageStampItem } from "@/components/editor/PageStampItem";
 import { PageStrokeThumbnail } from "@/components/editor/PageStrokeThumbnail";
 import { PageTemplateModal } from "@/components/editor/PageTemplateModal";
 import { PaperSettingsPopover } from "@/components/editor/PaperSettingsPopover";
+import {
+  PdfPageRenderLayer,
+  PdfPageThumbnailBg,
+} from "@/components/editor/PdfPageRenderLayer";
 import { PenPickerPopover } from "@/components/editor/PenPickerPopover";
 import { RealisticPenIcon } from "@/components/editor/RealisticPenIcon";
 import { PaperBackgroundLayer } from "@/components/shared/PaperBackgroundLayer";
@@ -85,6 +93,7 @@ import {
   duplicatePage,
   genId,
   reorderPages,
+  saveNotebookViewState,
   togglePageBookmark,
   touchNotebookOpened,
   updateNotebook,
@@ -97,6 +106,10 @@ import {
   type PageTextBoxRecord,
   type StrokeRecord,
 } from "@/lib/db/zorviaDb";
+import {
+  exportNotebookToAnnotatedPdf,
+  shareOrDownloadPdfBlob,
+} from "@/lib/pdf/pdfExporter";
 import {
   getPageDimensions,
   getTemplateById,
@@ -209,6 +222,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const [spacePressed, setSpacePressed] = useState(false);
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
   const [dragOverPageId, setDragOverPageId] = useState<string | null>(null);
+  const [pageJumpDraft, setPageJumpDraft] = useState<string>("1");
+  const [exportState, setExportState] = useState<{
+    active: boolean;
+    pct: number;
+    label: string;
+  }>({ active: false, pct: 0, label: "" });
 
   // Dynamic viewport measurement for true infinite canvas
   const [viewportSize, setViewportSize] = useState<{
@@ -237,6 +256,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idbFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const viewSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const didRestoreViewRef = useRef(false);
+  const exportCancelledRef = useRef(false);
   const pendingWritesRef = useRef<
     Map<
       string,
@@ -416,6 +438,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     return map;
   }, [data?.strokes]);
 
+  useEffect(() => {
+    strokesByPageRef.current = strokesByPage;
+  }, [strokesByPage]);
+
   const activePage = useMemo(() => {
     if (pages.length === 0) return null;
     if (activePageId) {
@@ -426,8 +452,95 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       const foundReq = pages.find((p) => p.id === requestedPageId);
       if (foundReq) return foundReq;
     }
+    if (notebook?.lastActivePageId) {
+      const foundSaved = pages.find((p) => p.id === notebook.lastActivePageId);
+      if (foundSaved) return foundSaved;
+    }
     return pages[0];
-  }, [pages, activePageId, requestedPageId]);
+  }, [pages, activePageId, requestedPageId, notebook?.lastActivePageId]);
+
+  const activePageIsPdf = Boolean(
+    activePage &&
+      (activePage.pageType === "pdf" ||
+        activePage.pdfDocId ||
+        activePage.pdfBackgroundDataUrl)
+  );
+
+  // Restore last active page & zoom/pan (or fit PDF page cleanly on first open)
+  useEffect(() => {
+    didRestoreViewRef.current = false;
+  }, [notebookId]);
+
+  useEffect(() => {
+    if (didRestoreViewRef.current || !notebook || pages.length === 0) return;
+    if (viewportSize.width < 100 || viewportSize.height < 100) return;
+    didRestoreViewRef.current = true;
+
+    const targetPage =
+      (requestedPageId && pages.find((p) => p.id === requestedPageId)) ||
+      (notebook.lastActivePageId &&
+        pages.find((p) => p.id === notebook.lastActivePageId)) ||
+      pages[0];
+
+    if (targetPage) {
+      setActivePageId(targetPage.id);
+      setPageJumpDraft(String(targetPage.pageNumber));
+    }
+
+    if (
+      typeof notebook.lastZoom === "number" &&
+      Number.isFinite(notebook.lastZoom) &&
+      notebook.lastZoom >= MIN_ZOOM &&
+      notebook.lastZoom <= MAX_ZOOM
+    ) {
+      setZoom(notebook.lastZoom);
+      setPan({
+        x: typeof notebook.lastPanX === "number" && Number.isFinite(notebook.lastPanX) ? notebook.lastPanX : 0,
+        y: typeof notebook.lastPanY === "number" && Number.isFinite(notebook.lastPanY) ? notebook.lastPanY : 0,
+      });
+    } else if (
+      targetPage &&
+      (targetPage.pageType === "pdf" || targetPage.pdfDocId || targetPage.pdfBackgroundDataUrl)
+    ) {
+      const availW = Math.max(220, viewportSize.width - 32);
+      const availH = Math.max(220, viewportSize.height - 150);
+      const fitZoom = Math.max(
+        MIN_ZOOM,
+        Math.min(1.6, Math.min(availW / targetPage.width, availH / targetPage.height))
+      );
+      const centeredX = Math.round((viewportSize.width - targetPage.width * fitZoom) * 0.5);
+      const centeredY = Math.max(
+        56,
+        Math.round((viewportSize.height - targetPage.height * fitZoom) * 0.5)
+      );
+      setZoom(fitZoom);
+      setPan({ x: centeredX, y: centeredY });
+    }
+  }, [notebook, pages, requestedPageId, viewportSize.width, viewportSize.height]);
+
+  // Keep direct page-jump input synchronized with current page number
+  useEffect(() => {
+    if (activePage) {
+      setPageJumpDraft(String(activePage.pageNumber));
+    }
+  }, [activePage]);
+
+  // Debounced IndexedDB autosave of last active page & zoom/pan
+  useEffect(() => {
+    if (!didRestoreViewRef.current || !notebook || !activePage) return;
+    if (viewSaveTimerRef.current) clearTimeout(viewSaveTimerRef.current);
+    viewSaveTimerRef.current = setTimeout(() => {
+      saveNotebookViewState(notebook.id, {
+        lastActivePageId: activePage.id,
+        lastZoom: Number(zoom.toFixed(4)),
+        lastPanX: Math.round(pan.x),
+        lastPanY: Math.round(pan.y),
+      }).catch(() => {});
+    }, 450);
+    return () => {
+      if (viewSaveTimerRef.current) clearTimeout(viewSaveTimerRef.current);
+    };
+  }, [notebook, activePage, zoom, pan.x, pan.y]);
 
   const activePageStrokes = useMemo(() => {
     if (!activePage) return [];
@@ -990,15 +1103,102 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     setAddMenuOpen(false);
     const created = await createPage({
       notebookId: notebook.id,
-      templateId: activePage?.templateId,
-      backgroundColor: activePage?.backgroundColor,
+      pageType: "blank",
+      templateId: activePageIsPdf ? "lined" : activePage?.templateId,
+      backgroundColor: activePageIsPdf ? "#FFFFFF" : activePage?.backgroundColor,
       paperSpacingMm: activePage?.paperSpacingMm,
       paperLineOpacity: activePage?.paperLineOpacity,
       orientation: activePage?.orientation ?? notebook.orientation ?? "landscape",
+      width: activePage?.width,
+      height: activePage?.height,
       insertAfterPageNumber: activePage?.pageNumber,
     });
-    setTimeout(() => handleJumpToPage(created.id), 60);
+    setSelectedTextBoxId(null);
+    setTimeout(() => handleJumpToPage(created.id), 40);
     showToast(t.editor.pageAdded);
+  };
+
+  const handleAddBlankSidePage = async (side: "before" | "after") => {
+    if (!notebook) return;
+    const currentIdx = Math.max(
+      0,
+      pages.findIndex((p) => p.id === activePage?.id)
+    );
+    const insertAfterPageNumber = side === "before" ? currentIdx : currentIdx + 1;
+    const created = await createPage({
+      notebookId: notebook.id,
+      pageType: "blank",
+      templateId: activePageIsPdf ? "lined" : (activePage?.templateId ?? "lined"),
+      backgroundColor: activePageIsPdf ? "#FFFFFF" : (activePage?.backgroundColor ?? "#FFFFFF"),
+      paperSpacingMm: activePage?.paperSpacingMm,
+      paperLineOpacity: activePage?.paperLineOpacity,
+      orientation: activePage?.orientation ?? notebook.orientation ?? "portrait",
+      width: activePage?.width,
+      height: activePage?.height,
+      insertAfterPageNumber,
+    });
+    setSelectedTextBoxId(null);
+    setTimeout(() => handleJumpToPage(created.id), 40);
+    showToast(
+      side === "after"
+        ? "تمت إضافة صفحة فارغة يميناً (بعد الصفحة الحالية)"
+        : "تمت إضافة صفحة فارغة يساراً (قبل الصفحة الحالية)"
+    );
+  };
+
+  const handleJumpToPageNumber = (rawValue: string) => {
+    if (pages.length === 0) return;
+    const parsed = parseInt(rawValue, 10);
+    if (!Number.isFinite(parsed)) {
+      if (activePage) setPageJumpDraft(String(activePage.pageNumber));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(pages.length, parsed));
+    const target = pages[clamped - 1];
+    if (target) {
+      setSelectedTextBoxId(null);
+      handleJumpToPage(target.id);
+      setPageJumpDraft(String(clamped));
+    }
+  };
+
+  const handleExportAnnotatedPdf = async () => {
+    if (!notebook || exportState.active) return;
+    exportCancelledRef.current = false;
+    setExportState({ active: true, pct: 2, label: "جاري تجهيز ملف PDF المدمج..." });
+    try {
+      await flushPendingStrokeWrites();
+      const result = await exportNotebookToAnnotatedPdf({
+        notebookId: notebook.id,
+        notebookTitle: notebook.title,
+        exportScale: 2,
+        onProgress: (cur, total, label) => {
+          setExportState({
+            active: true,
+            pct: Math.round((cur / Math.max(1, total)) * 100),
+            label,
+          });
+        },
+        isCancelled: () => exportCancelledRef.current,
+      });
+      if (!result.cancelled) {
+        const mode = await shareOrDownloadPdfBlob(
+          result.blob,
+          result.fileName,
+          notebook.title
+        );
+        showToast(
+          mode === "shared"
+            ? `تمت مشاركة PDF (${result.pageCount} صفحة) بنجاح`
+            : `تم تنزيل PDF (${result.pageCount} صفحة) بنجاح`
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "تعذر تصدير PDF.";
+      showToast(msg);
+    } finally {
+      setExportState({ active: false, pct: 0, label: "" });
+    }
   };
 
   const handleDuplicatePage = async (pageId: string) => {
@@ -1281,6 +1481,21 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   };
 
   const handleFitScreen = () => {
+    if (activePage && activePageIsPdf) {
+      cancelZoomAnimation();
+      const availW = Math.max(220, viewportSize.width - 32);
+      const availH = Math.max(220, viewportSize.height - 150);
+      const fitZoom = Math.max(
+        MIN_ZOOM,
+        Math.min(1.6, Math.min(availW / activePage.width, availH / activePage.height))
+      );
+      const cx = Math.round((viewportSize.width - activePage.width * fitZoom) * 0.5);
+      const cy = Math.max(56, Math.round((viewportSize.height - activePage.height * fitZoom) * 0.5));
+      cameraRef.current = { zoom: fitZoom, panX: cx, panY: cy };
+      setZoom(fitZoom);
+      setPan({ x: cx, y: cy });
+      return;
+    }
     animateZoomToPreset(1);
   };
 
@@ -1329,7 +1544,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     activePage && livePaperColor?.pageId === activePage.id
       ? livePaperColor.hex
       : activePage?.backgroundColor;
-  const darkPaper = isDarkPaperColor(effectivePaperBg);
+  const darkPaper = activePageIsPdf ? false : isDarkPaperColor(effectivePaperBg);
   const canUndo = activePage
     ? (undoStacks[activePage.id]?.length ?? 0) > 0
     : false;
@@ -1351,7 +1566,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     const tplName = locale === "ar" ? tpl.nameAr : tpl.nameEn;
     const thumbStrokes =
       optimisticStrokes[page.id] ?? strokesByPage[page.id] ?? [];
-    const thumbDims = getPageDimensions(page.orientation ?? "landscape");
+    const pageIsPdf = Boolean(
+      page.pageType === "pdf" || page.pdfDocId || page.pdfBackgroundDataUrl
+    );
+    const thumbDims = {
+      width: page.width || getPageDimensions(page.orientation ?? "landscape").width,
+      height: page.height || getPageDimensions(page.orientation ?? "landscape").height,
+    };
 
     return (
       <div
@@ -1393,37 +1614,59 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         >
           <div className="relative rounded-xl overflow-hidden border border-[var(--border-subtle)] shadow-sm">
             <div
-              className={`w-full ${
-                page.orientation === "portrait" ? "aspect-[3/4]" : "aspect-[4/3]"
+              className={`w-full relative ${
+                thumbDims.height > thumbDims.width ? "aspect-[3/4]" : "aspect-[4/3]"
               }`}
             >
-              <PaperTemplateSurface
-                templateId={page.templateId}
-                backgroundColor={page.backgroundColor}
-                spacingMm={page.paperSpacingMm}
-                lineOpacity={page.paperLineOpacity}
-                mini
-                className="w-full h-full"
-              >
-                {page.textContent && (
-                  <p
-                    className={`relative z-[2] p-2 text-[7px] leading-tight line-clamp-5 text-start ${
-                      isDarkPaperColor(page.backgroundColor)
-                        ? "text-slate-200/80"
-                        : "text-slate-700/80"
-                    }`}
-                  >
-                    {page.textContent}
-                  </p>
-                )}
-                <PageStrokeThumbnail
-                  strokes={thumbStrokes}
-                  logicalWidth={thumbDims.width}
-                  logicalHeight={thumbDims.height}
-                  isDarkPaper={isDarkPaperColor(page.backgroundColor)}
-                />
-              </PaperTemplateSurface>
+              {pageIsPdf ? (
+                <div className="w-full h-full relative bg-white overflow-hidden">
+                  <PdfPageThumbnailBg page={page} />
+                  <PageStrokeThumbnail
+                    strokes={thumbStrokes}
+                    logicalWidth={thumbDims.width}
+                    logicalHeight={thumbDims.height}
+                    isDarkPaper={false}
+                  />
+                </div>
+              ) : (
+                <PaperTemplateSurface
+                  templateId={page.templateId}
+                  backgroundColor={page.backgroundColor}
+                  spacingMm={page.paperSpacingMm}
+                  lineOpacity={page.paperLineOpacity}
+                  mini
+                  className="w-full h-full"
+                >
+                  {page.textContent && (
+                    <p
+                      className={`relative z-[2] p-2 text-[7px] leading-tight line-clamp-5 text-start ${
+                        isDarkPaperColor(page.backgroundColor)
+                          ? "text-slate-200/80"
+                          : "text-slate-700/80"
+                      }`}
+                    >
+                      {page.textContent}
+                    </p>
+                  )}
+                  <PageStrokeThumbnail
+                    strokes={thumbStrokes}
+                    logicalWidth={thumbDims.width}
+                    logicalHeight={thumbDims.height}
+                    isDarkPaper={isDarkPaperColor(page.backgroundColor)}
+                  />
+                </PaperTemplateSurface>
+              )}
             </div>
+
+            <span
+              className={`absolute top-1 start-1 z-10 px-1.5 py-0.5 rounded-full text-[8px] font-black shadow ${
+                pageIsPdf
+                  ? "bg-amber-500/95 text-slate-950"
+                  : "bg-violet-600/90 text-white"
+              }`}
+            >
+              {pageIsPdf ? "PDF" : "فارغة"}
+            </span>
 
             {page.isBookmarked && (
               <span className="absolute top-1 end-1 z-10 w-5 h-5 rounded-full bg-amber-500 text-white flex items-center justify-center shadow">
@@ -2172,6 +2415,35 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             />
           </button>
 
+          {/* Open / Import PDF Studio */}
+          <button
+            type="button"
+            data-testid="open-pdf-studio-button"
+            onClick={() => setPdfModalOpen(true)}
+            title="استيراد / فتح PDF"
+            aria-label="استيراد / فتح PDF"
+            className="h-9 w-9 min-h-[36px] min-w-[36px] rounded-full zorvia-glass flex items-center justify-center text-amber-500 hover:border-amber-400/60 cursor-pointer shrink-0"
+          >
+            <FileText className="w-[18px] h-[18px]" />
+          </button>
+
+          {/* Export & Share Annotated PDF */}
+          <button
+            type="button"
+            data-testid="export-annotated-pdf-button"
+            disabled={exportState.active}
+            onClick={handleExportAnnotatedPdf}
+            title="تصدير ومشاركة PDF مع الملاحظات والصفحات الإضافية"
+            aria-label="تصدير PDF"
+            className="hidden sm:flex h-9 w-9 min-h-[36px] min-w-[36px] rounded-full zorvia-glass items-center justify-center text-sky-500 hover:border-sky-400/60 disabled:opacity-50 cursor-pointer shrink-0"
+          >
+            {exportState.active ? (
+              <Loader2 className="w-[18px] h-[18px] animate-spin" />
+            ) : (
+              <FileDown className="w-[18px] h-[18px]" />
+            )}
+          </button>
+
           {/* Add Page dropdown */}
           <div className="relative" ref={addMenuRef}>
             <button
@@ -2229,23 +2501,41 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         {/* Collapsible Page Thumbnail Sidebar */}
         {sidebarOpen && (
           <aside className="w-44 sm:w-52 shrink-0 zorvia-glass-sidebar border-e border-[var(--border-subtle)] flex flex-col max-h-full z-20">
-            <div className="p-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-[var(--text-primary)]">
-                  {t.editor.pagesSidebar} ({pages.length})
+            <div className="p-3 border-b border-[var(--border-subtle)] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[var(--text-primary)]">
+                    {t.editor.pagesSidebar} ({pages.length})
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)] truncate">
+                    {t.editor.dragHint}
+                  </div>
                 </div>
-                <div className="text-[10px] text-[var(--text-muted)] truncate">
-                  {t.editor.dragHint}
-                </div>
+                <button
+                  type="button"
+                  onClick={handleAddSameTemplatePage}
+                  title={t.editor.addPage}
+                  className="w-7 h-7 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-600 dark:text-violet-300 flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={handleAddSameTemplatePage}
-                title={t.editor.addPage}
-                className="w-7 h-7 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-600 dark:text-violet-300 flex items-center justify-center shrink-0 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleAddBlankSidePage("before")}
+                  className="px-1.5 py-1 rounded-lg text-[10px] font-bold bg-sky-600/15 text-sky-600 dark:text-sky-300 border border-sky-500/30 hover:bg-sky-600/25 cursor-pointer whitespace-nowrap"
+                >
+                  + يساراً
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddBlankSidePage("after")}
+                  className="px-1.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-600/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/25 cursor-pointer whitespace-nowrap"
+                >
+                  + يميناً
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
@@ -2265,22 +2555,34 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             userSelect: "none",
             WebkitUserSelect: "none",
             WebkitTouchCallout: "none",
-            backgroundColor:
-              effectivePaperBg ??
-              getTemplateById(activePage?.templateId ?? notebook.templateId).defaultBg ??
-              "#FFFFFF",
+            backgroundColor: activePageIsPdf
+              ? theme === "dark"
+                ? "#141824"
+                : "#dce3ec"
+              : (effectivePaperBg ??
+                getTemplateById(activePage?.templateId ?? notebook.templateId).defaultBg ??
+                "#FFFFFF"),
           }}
         >
-          {/* Seamless Infinite 360° Vector Paper Pattern Tiling (ZERO dead gaps at ANY zoom level!) */}
-          {activePage && (
-            <PaperBackgroundLayer
-              templateId={activePage.templateId}
-              backgroundColor={effectivePaperBg}
-              spacingMm={activePage.paperSpacingMm}
-              lineOpacity={activePage.paperLineOpacity}
-              patternTransform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}
-            />
-          )}
+          {/* Layer 1: PDF Page Rendering Layer OR Seamless Infinite 360° Vector Paper Pattern */}
+          {activePage &&
+            (activePageIsPdf ? (
+              <PdfPageRenderLayer
+                page={activePage}
+                panX={pan.x}
+                panY={pan.y}
+                zoom={zoom}
+                onOpenPdfImport={() => setPdfModalOpen(true)}
+              />
+            ) : (
+              <PaperBackgroundLayer
+                templateId={activePage.templateId}
+                backgroundColor={effectivePaperBg}
+                spacingMm={activePage.paperSpacingMm}
+                lineOpacity={activePage.paperLineOpacity}
+                patternTransform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}
+              />
+            ))}
 
           {/* Top Horizontal Docked Toolbar (GPU-locked zero-jitter chrome, above Floating Pen z-60) */}
           {!isLeftDock && (
@@ -2377,13 +2679,17 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             />
           )}
 
-          {/* World-Space Transformed Layer for Stamped Calculator Results/Graphs, Text Boxes & Optional Legacy Text */}
+          {/* Layer 3: Selection & Interaction Layer (Stamps, Text Boxes & Legacy Text) */}
           {activePage && (() => {
-            const pgDims = getPageDimensions(
+            const fallbackDims = getPageDimensions(
               (activePage.orientation ?? notebook.orientation ?? "landscape") === "portrait"
                 ? "portrait"
                 : "landscape"
             );
+            const pgDims = {
+              width: activePage.width || fallbackDims.width,
+              height: activePage.height || fallbackDims.height,
+            };
             const pgNoteDraft = noteDrafts[activePage.id] ?? activePage.textContent ?? "";
             const textBoxes = activePage.textBoxes ?? [];
             const showLegacyNote = pgNoteDraft.length > 0;
@@ -2628,8 +2934,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   <Plus className="w-3.5 h-3.5" />
                   <span>{t.editor.addPage}</span>
                   </button>
-                  <button type="button" onClick={async () => { const created = await createPage({ notebookId: notebook.id, insertAfterPageNumber: activePage?.pageNumber }); setTimeout(() => handleJumpToPage(created.id), 60); }} title="إضافة صفحة شرح فارغة يميناً" className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-600/20 text-emerald-400 border border-emerald-500/35 hover:bg-emerald-600/30 whitespace-nowrap">+ فارغة يميناً</button>
-                  <button type="button" onClick={async () => { const prevNum = Math.max(0, (activePage?.pageNumber ?? 1) - 1); const created = await createPage({ notebookId: notebook.id, insertAfterPageNumber: prevNum }); setTimeout(() => handleJumpToPage(created.id), 60); }} title="إضافة صفحة شرح فارغة يساراً" className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-sky-600/20 text-sky-400 border border-sky-500/35 hover:bg-sky-600/30 whitespace-nowrap">+ فارغة يساراً</button>
+                  <button type="button" onClick={() => handleAddBlankSidePage("after")} title="إضافة صفحة شرح فارغة يميناً" className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-600/20 text-emerald-400 border border-emerald-500/35 hover:bg-emerald-600/30 whitespace-nowrap cursor-pointer">+ فارغة يميناً</button>
+                  <button type="button" onClick={() => handleAddBlankSidePage("before")} title="إضافة صفحة شرح فارغة يساراً" className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-sky-600/20 text-sky-400 border border-sky-500/35 hover:bg-sky-600/30 whitespace-nowrap cursor-pointer">+ فارغة يساراً</button>
                 <button
                   type="button"
                   onClick={() => setOverviewOpen(false)}
@@ -2747,6 +3053,144 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           }
         }}
       />
+
+      {/* Compact Floating Page Navigation, Side-Pages & Export Bar (Layer 4: UI Controls) */}
+      <div
+        data-testid="page-navigation-bar"
+        className="zorvia-locked-chrome fixed bottom-2.5 left-1/2 -translate-x-1/2 z-[45] max-w-[calc(100vw-5.5rem)]"
+      >
+        <div className="zorvia-glass rounded-full px-1.5 py-1 shadow-2xl border border-[var(--border-subtle)] flex items-center gap-1 overflow-x-auto">
+          <button
+            type="button"
+            data-testid="add-blank-before-button"
+            onClick={() => handleAddBlankSidePage("before")}
+            title="إضافة صفحة فارغة يساراً (قبل الصفحة الحالية)"
+            className="h-7 px-2 rounded-full text-[10px] font-extrabold bg-sky-600/20 text-sky-600 dark:text-sky-300 border border-sky-500/35 hover:bg-sky-600/30 whitespace-nowrap cursor-pointer shrink-0"
+          >
+            + فارغة يساراً
+          </button>
+
+          <button
+            type="button"
+            disabled={activeIdx <= 0}
+            onClick={() => {
+              const prev = pages[activeIdx - 1];
+              if (prev) {
+                setSelectedTextBoxId(null);
+                handleJumpToPage(prev.id);
+              }
+            }}
+            aria-label="الصفحة السابقة"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+          >
+            <PrevIcon className="w-4 h-4" />
+          </button>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleJumpToPageNumber(pageJumpDraft);
+            }}
+            className="flex items-center gap-1 px-1 shrink-0"
+          >
+            <input
+              type="number"
+              min={1}
+              max={Math.max(1, pages.length)}
+              value={pageJumpDraft}
+              aria-label="رقم الصفحة"
+              onChange={(e) => setPageJumpDraft(e.target.value)}
+              onBlur={() => handleJumpToPageNumber(pageJumpDraft)}
+              className="w-10 h-6 rounded-md bg-[var(--bg-input)] border border-[var(--border-subtle)] text-center text-[11px] font-mono font-bold text-[var(--text-primary)] outline-none focus:border-violet-400"
+            />
+            <span className="text-[11px] font-mono font-bold text-[var(--text-muted)]">
+              / {pages.length}
+            </span>
+          </form>
+
+          <span
+            className={`hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[9px] font-black shrink-0 ${
+              activePageIsPdf
+                ? "bg-amber-500/25 text-amber-600 dark:text-amber-300 border border-amber-500/40"
+                : "bg-violet-500/20 text-violet-600 dark:text-violet-300 border border-violet-500/35"
+            }`}
+          >
+            {activePageIsPdf ? "PDF" : "فارغة"}
+          </span>
+
+          <button
+            type="button"
+            disabled={activeIdx >= pages.length - 1}
+            onClick={() => {
+              const next = pages[activeIdx + 1];
+              if (next) {
+                setSelectedTextBoxId(null);
+                handleJumpToPage(next.id);
+              }
+            }}
+            aria-label="الصفحة التالية"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+          >
+            <NextIcon className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="add-blank-after-button"
+            onClick={() => handleAddBlankSidePage("after")}
+            title="إضافة صفحة فارغة يميناً (بعد الصفحة الحالية)"
+            className="h-7 px-2 rounded-full text-[10px] font-extrabold bg-emerald-600/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-600/30 whitespace-nowrap cursor-pointer shrink-0"
+          >
+            + فارغة يميناً
+          </button>
+
+          <button
+            type="button"
+            data-testid="share-export-pdf-button"
+            disabled={exportState.active}
+            onClick={handleExportAnnotatedPdf}
+            title="تصدير ومشاركة PDF"
+            className="h-7 px-2 rounded-full text-[10px] font-extrabold bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
+          >
+            {exportState.active ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Share2 className="w-3 h-3" />
+            )}
+            <span className="hidden md:inline">تصدير PDF</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Annotated PDF Export Progress Banner */}
+      {exportState.active && (
+        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[75] w-[min(92vw,360px)] zorvia-glass rounded-2xl p-3 border border-sky-400/50 shadow-2xl space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs font-bold text-[var(--text-primary)]">
+            <span className="flex items-center gap-2 truncate">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
+              <span className="truncate">{exportState.label}</span>
+            </span>
+            <span className="font-mono text-sky-400 shrink-0">{exportState.pct}%</span>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
+            <div
+              className="h-full bg-sky-500 transition-all duration-150"
+              style={{ width: `${exportState.pct}%` }}
+            />
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                exportCancelledRef.current = true;
+              }}
+              className="text-[10px] font-bold text-rose-400 hover:underline cursor-pointer"
+            >
+              إلغاء التصدير
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Toast */}
       {statusToast && (
