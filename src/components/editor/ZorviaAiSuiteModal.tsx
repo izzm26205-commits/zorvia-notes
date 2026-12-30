@@ -1,5 +1,6 @@
 "use client";
 import React, { useState } from "react";
+import { runMultiModelEnsemble, speakAsHumanTeacher } from "@/lib/ai/zorviaMultiAiEngine";
 import { Sparkles, BookOpen, Brain, Calculator, Languages, Copy, Check, X, Wand2 } from "lucide-react";
 
 interface ZorviaAiSuiteModalProps {
@@ -70,7 +71,7 @@ export function ZorviaAiSuiteModal({ open, onClose, notebookTitle = "Zorvia Note
           ))}
         </div>
         <textarea value={inputText} onChange={(e) => setInputText(e.target.value)} rows={3} placeholder="اكتب أو الصق نص المحاضرة أو المعادلة هنا..." className="w-full p-3 rounded-2xl bg-black/50 border border-white/15 text-xs text-white" />
-        <button type="button" onClick={() => setOutputText(runLocalSmartEngine(selectedTool, inputText, notebookTitle))} className="w-full py-2.5 rounded-2xl text-xs font-bold bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 flex items-center justify-center gap-1.5 shadow-lg">
+        <button type="button" onClick={() => runMultiModelEnsemble({ topic: inputText || notebookTitle, stage: "secondary", localFallback: runLocalSmartEngine(selectedTool, inputText, notebookTitle) }).then((r) => setOutputText(r.answer + "\n\n⚡ " + r.activeModels.join(" + ")))} className="w-full py-2.5 rounded-2xl text-xs font-bold bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 flex items-center justify-center gap-1.5 shadow-lg">
           <Wand2 className="w-4 h-4" /> تشغيل الأداة الذكية الآن
         </button>
         {outputText && (
@@ -79,6 +80,7 @@ export function ZorviaAiSuiteModal({ open, onClose, notebookTitle = "Zorvia Note
             <button type="button" onClick={() => { navigator.clipboard?.writeText(outputText); setCopied(true); setTimeout(() => setCopied(false), 1500); }} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 flex items-center gap-1.5">
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />} نسخ النتيجة للورقة
             </button>
+            <button type="button" onClick={() => speakAsHumanTeacher(outputText)} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600">🔊 استمع للشرح</button>
           </div>
         )}
       </div>

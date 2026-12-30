@@ -1,4 +1,4 @@
-const CACHE_NAME = "zorvia-notes-shell-v4-live";
+const CACHE_NAME = "zorvia-notes-v1-production";
 const APP_SHELL_ASSETS = [
   "/",
   "/manifest.json",
