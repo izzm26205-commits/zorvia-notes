@@ -168,7 +168,7 @@ export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
           </div>
         </div>
 
-        {/* QA Plan Simulator (FREE / VIP / VIP_UNLIMITED) */}
+        {/*  (FREE / VIP / VIP_UNLIMITED) */}
         <div className="rounded-2xl p-4 bg-[var(--bg-input)] border border-violet-500/25 space-y-3">
           <div>
             <div className="flex items-center gap-2">

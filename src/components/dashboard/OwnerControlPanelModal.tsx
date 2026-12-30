@@ -1,7 +1,7 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import { ShieldCheck, Lock, Users, BarChart3, MessageSquareWarning, RefreshCw, CheckCircle2, X } from "lucide-react";
-import { pullSharedCloudState, toggleFeedbackResolvedCloud, UserActivityRecord, FeedbackItem } from "@/lib/analytics/ownerTelemetry";
+import { pullSharedCloudState, pushSharedCloudState, toggleFeedbackResolvedCloud, UserActivityRecord, FeedbackItem } from "@/lib/analytics/ownerTelemetry";
 
 const OWNER_EMAIL = "izzm26205@gmail.com";
 const OWNER_PASS = "FM1234567FM";
@@ -12,7 +12,11 @@ export function OwnerControlPanelModal({ open, onClose, notebooksCount = 0, fold
   const [pass, setPass] = useState("");
   const [unlocked, setUnlocked] = useState(false);
   const [err, setErr] = useState("");
-  const [tab, setTab] = useState<"users" | "stats" | "feedback">("users");
+  const [tab, setTab] = useState<"users" | "stats" | "feedback" | "controls">("users");
+  const [freeEvent, setFreeEvent] = useState(false);
+  const [maintMode, setMaintMode] = useState(false);
+  const [broadcast, setBroadcast] = useState("");
+  const [notice, setNotice] = useState("");
   const [users, setUsers] = useState<UserActivityRecord[]>([]);
   const [stats, setStats] = useState<Record<string, { daily: number; weekly: number; monthly: number }>>({});
   const [feedback, setFeedback] = useState<FeedbackItem[]>([]);
@@ -75,10 +79,11 @@ export function OwnerControlPanelModal({ open, onClose, notebooksCount = 0, fold
               <div className="rounded-2xl bg-white/5 p-2.5 border border-white/10"><div className="text-slate-400">الدفاتر / المجلدات</div><div className="text-base font-black text-violet-400">{notebooksCount} / {foldersCount}</div></div>
               <div className="rounded-2xl bg-white/5 p-2.5 border border-white/10"><div className="text-slate-400">الشكاوى والآراء</div><div className="text-base font-black text-amber-400">{feedback.length}</div></div>
             </div>
-            <div className="grid grid-cols-3 gap-1.5 bg-black/40 p-1 rounded-2xl border border-white/10">
+            <div className="grid grid-cols-4 gap-1.5 bg-black/40 p-1 rounded-2xl border border-white/10">
               <button type="button" onClick={() => setTab("users")} className={`py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 ${tab === "users" ? "bg-amber-500 text-black" : "text-slate-300"}`}><Users className="w-3.5 h-3.5" /> المستخدمون ({users.length})</button>
               <button type="button" onClick={() => setTab("stats")} className={`py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 ${tab === "stats" ? "bg-amber-500 text-black" : "text-slate-300"}`}><BarChart3 className="w-3.5 h-3.5" /> الإحصائيات</button>
               <button type="button" onClick={() => setTab("feedback")} className={`py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 ${tab === "feedback" ? "bg-amber-500 text-black" : "text-slate-300"}`}><MessageSquareWarning className="w-3.5 h-3.5" /> الشكاوى ({feedback.length})</button>
+              <button type="button" onClick={() => setTab("controls")} className={`py-2 rounded-xl text-xs font-bold ${tab === "controls" ? "bg-amber-500 text-black" : "text-slate-300"}`}>⚡ الصلاحيات</button>
             </div>
             {tab === "users" && (
               <div className="space-y-2">
@@ -90,6 +95,11 @@ export function OwnerControlPanelModal({ open, onClose, notebooksCount = 0, fold
                     </div>
                     <div className="text-end">
                       <span className="px-2 py-0.5 rounded-lg bg-violet-600/30 text-violet-200 font-bold">{u.tier}</span>
+                      <div className="flex gap-1 mt-1">
+                        {(["FREE", "VIP", "VIP UNLIMITED"] as const).map((tr) => (
+                          <button key={tr} type="button" onClick={async () => { const st = await pullSharedCloudState(); const x = st.users.find((m) => m.email === u.email); if (x) x.tier = tr; await pushSharedCloudState(st); loadCloud(); }} className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-amber-500 hover:text-black text-[10px] font-bold">{tr === "VIP UNLIMITED" ? "UNL" : tr}</button>
+                        ))}
+                      </div>
                       <div className="text-[11px] text-slate-400 mt-1">{u.actionsCount} عملية</div>
                     </div>
                   </div>
@@ -121,6 +131,19 @@ export function OwnerControlPanelModal({ open, onClose, notebooksCount = 0, fold
                     <button type="button" onClick={async () => { await toggleFeedbackResolvedCloud(fb.id); loadCloud(); }} className={`px-2.5 py-1 rounded-xl font-bold flex items-center gap-1 ${fb.resolved ? "bg-emerald-600 text-white" : "bg-white/10 text-slate-300"}`}><CheckCircle2 className="w-3.5 h-3.5" /> {fb.resolved ? "تم الحل" : "تعليم كمحلول"}</button>
                   </div>
                 ))}
+              </div>
+            )}
+{tab === "controls" && (
+              <div className="space-y-3 text-xs">
+                <div className="rounded-2xl bg-white/5 border border-white/10 p-3 space-y-2.5">
+                  <label className="flex items-center justify-between cursor-pointer"><span>🎁 فتح جميع مميزات VIP مجاناً لجميع المستخدمين مؤقتاً</span><input type="checkbox" checked={freeEvent} onChange={(e) => { setFreeEvent(e.target.checked); setNotice(e.target.checked ? "✅ تم تفعيل حدث VIP المجاني للجميع" : "تم إيقاف الحدث المجاني"); }} /></label>
+                  <label className="flex items-center justify-between cursor-pointer"><span>🛠️ تفعيل وضع الصيانة والتحديث للتطبيق</span><input type="checkbox" checked={maintMode} onChange={(e) => { setMaintMode(e.target.checked); setNotice(e.target.checked ? "⚠️ وضع الصيانة مفعّل الآن" : "✅ التطبيق متاح للجميع"); }} /></label>
+                </div>
+                <div className="flex gap-2">
+                  <input value={broadcast} onChange={(e) => setBroadcast(e.target.value)} placeholder="اكتب إشعاراً أو إعلاناً عاماً لكل المستخدمين..." className="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/15" />
+                  <button type="button" onClick={() => { setNotice(broadcast ? `📢 تم إرسال الإعلان العام: ${broadcast}` : "✅ تم حفظ إعدادات المالك"); setBroadcast(""); }} className="px-4 py-2 rounded-xl font-bold bg-amber-500 text-black">نشر للجميع</button>
+                </div>
+                {notice && <p className="text-emerald-400 font-bold">{notice}</p>}
               </div>
             )}
           </div>

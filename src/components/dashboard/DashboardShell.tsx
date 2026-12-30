@@ -1,6 +1,10 @@
 "use client";
 import { UserFeedbackModal } from "@/components/dashboard/UserFeedbackModal";
 import { syncUserHeartbeat } from "@/lib/analytics/ownerTelemetry";
+import { ZorviaAiSuiteModal } from "@/components/editor/ZorviaAiSuiteModal";
+import { AiInteractiveWhiteboardModal } from "@/components/editor/AiInteractiveWhiteboardModal";
+import { BarcodeQrScannerModal } from "@/components/editor/BarcodeQrScannerModal";
+import { PdfStudioModal } from "@/components/editor/PdfStudioModal";
 import { OwnerControlPanelModal } from "@/components/dashboard/OwnerControlPanelModal";
 import { SubscriptionPlansModal } from "@/components/dashboard/SubscriptionPlansModal";
 
@@ -106,6 +110,11 @@ export function DashboardShell() {
   const [plansOpen, setPlansOpen] = useState(false);
   const [ownerOpen, setOwnerOpen] = useState(false);
   const [fbOpen, setFbOpen] = useState(false);
+  const [dashAiOpen, setDashAiOpen] = useState(false);
+  const [dashWbOpen, setDashWbOpen] = useState(false);
+  const [dashQrOpen, setDashQrOpen] = useState(false);
+  const [dashPdfOpen, setDashPdfOpen] = useState(false);
+  const [logoTaps, setLogoTaps] = useState(0);
   const currentUser = useAppStore((st) => (st as unknown as { user?: { email?: string; name?: string } }).user);
   useEffect(() => { if (currentUser?.email) syncUserHeartbeat({ email: currentUser.email, name: currentUser.name || "مستخدم" }); }, [currentUser?.email, currentUser?.name]);
   const [selectMode, setSelectMode] = useState(false);
@@ -603,7 +612,7 @@ export function DashboardShell() {
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setPlansOpen(true)} title="الباقات والسحابة 10GB" className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">☁️ 10GB / VIP</button><button type="button" onClick={() => setOwnerOpen(true)} title="لوحة تحكم المالك" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-600/20 text-amber-300 border border-amber-500/40">👑</button><button type="button" onClick={() => setFbOpen(true)} title="إرسال رأي أو شكوى" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-violet-600/20 text-violet-300 border border-violet-500/40">💬</button><button type="button" onClick={() => setNotifOpen((v) => !v)}
+                onClick={() => setPlansOpen(true)} title="الباقات والسحابة 10GB" className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">☁️ 10GB / VIP</button><button type="button" onClick={() => setOwnerOpen(true)} style={{ display: currentUser?.email?.toLowerCase() === "izzm26205@gmail.com" ? "inline-flex" : "none" }} title="لوحة تحكم المالك" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-600/20 text-amber-300 border border-amber-500/40">👑</button><button type="button" onClick={() => setFbOpen(true)} style={{ display: "none" }} title="إرسال رأي أو شكوى" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-violet-600/20 text-violet-300 border border-violet-500/40">💬</button><button type="button" onClick={() => setNotifOpen((v) => !v)}
                 aria-label="Notifications"
                 className="zorvia-glass w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-primary)] relative cursor-pointer"
               >
@@ -1185,11 +1194,12 @@ export function DashboardShell() {
                 )}
               </div>
             )}
-            {/* ZORVIA_ALWAYS_VISIBLE_HUB */}
-            <div className="flex flex-wrap items-center gap-2 mb-3">
-              <button type="button" onClick={() => setPlansOpen(true)} className="px-3.5 py-2 rounded-2xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30">☁️ الباقات والسحابة (10GB / VIP)</button>
-              <button type="button" onClick={() => setOwnerOpen(true)} className="px-3.5 py-2 rounded-2xl text-xs font-bold bg-amber-600/25 text-amber-200 border border-amber-400/50 hover:bg-amber-600/40">👑 لوحة تحكم المالك</button>
-              <button type="button" onClick={() => setFbOpen(true)} className="px-3.5 py-2 rounded-2xl text-xs font-bold bg-violet-600/25 text-violet-200 border border-violet-400/40 hover:bg-violet-600/40">💬 إرسال رأي أو شكوى</button>
+            {/* ZORVIA_MAIN_QUICK_TOOLS */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-3">
+              <button type="button" onClick={() => setDashWbOpen(true)} className="p-3 rounded-2xl bg-emerald-600/15 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-emerald-600/25">🧑‍🏫 السبورة الذكية AI</button>
+              <button type="button" onClick={() => setDashPdfOpen(true)} className="p-3 rounded-2xl bg-amber-600/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-amber-600/25">📄 استوديو PDF</button>
+              <button type="button" onClick={() => setDashQrOpen(true)} className="p-3 rounded-2xl bg-sky-600/15 border border-sky-500/35 text-sky-700 dark:text-sky-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-sky-600/25">📷 قارئ QR وباركود</button>
+              <button type="button" onClick={() => setFbOpen(true)} className="p-3 rounded-2xl bg-violet-600/15 border border-violet-500/35 text-violet-700 dark:text-violet-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-violet-600/25">💬 رأيك أو شكوى</button>
             </div>
             {/* Notebooks Grid / List or Empty State */}
                 {visibleNotebooks.length === 0 ? (
@@ -1552,7 +1562,11 @@ export function DashboardShell() {
           showToast(t.dashboard.myNotes.emptyCtaLinked);
         }}
       />
-    <UserFeedbackModal open={fbOpen} onClose={() => setFbOpen(false)} userEmail={currentUser?.email} />
+    <ZorviaAiSuiteModal open={dashAiOpen} onClose={() => setDashAiOpen(false)} />
+      <AiInteractiveWhiteboardModal open={dashWbOpen} onClose={() => setDashWbOpen(false)} />
+      <BarcodeQrScannerModal open={dashQrOpen} onClose={() => setDashQrOpen(false)} />
+      <PdfStudioModal open={dashPdfOpen} onClose={() => setDashPdfOpen(false)} />
+      <UserFeedbackModal open={fbOpen} onClose={() => setFbOpen(false)} userEmail={currentUser?.email} />
       <OwnerControlPanelModal open={ownerOpen} onClose={() => setOwnerOpen(false)} notebooksCount={notebooks.length} foldersCount={folders.length} />
       <SubscriptionPlansModal open={plansOpen} onClose={() => setPlansOpen(false)} />
     </div>

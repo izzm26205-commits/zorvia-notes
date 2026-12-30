@@ -2555,12 +2555,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       />
 
       {/* Toggleable Draggable Edge-Snapping Floating Multi-Model Calculator Suite */}
-      <button type="button" onClick={() => setQrModalOpen(true)} title="قارئ الباركود و QR" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-violet-400">QR</button>
-              <button type="button" onClick={() => setAudioModalOpen(true)} title="مسجل الصوت" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-rose-400">🎙️</button>
-              <button type="button" onClick={() => setScanModalOpen(true)} title="كاميرا السبورة والكتب" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-sky-400">📷</button>
-              <button type="button" onClick={() => setPdfModalOpen(true)} title="استيراد وتصدير PDF" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--bg-input)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-amber-400">PDF</button>
-              <button type="button" onClick={() => setAiModalOpen(true)} title="أدوات الذكاء الاصطناعي" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-violet-600/25 text-violet-300 border border-violet-500/40 hover:bg-violet-600/40">✨ AI</button>
-              <button type="button" onClick={() => setWbModalOpen(true)} title="السبورة التفاعلية AI" className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600/25 text-emerald-300 border border-emerald-500/40">🧑‍🏫 سبورة</button>
+      
+              
+              
+              
+              
+              
               <ProToolsSuite locale={locale} isVip={true} onActivateTextTool={() => setActiveTool("text")} />
       <FloatingCalculatorWidget
         enabled={floatingCalcEnabled}
