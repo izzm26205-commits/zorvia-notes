@@ -119,6 +119,7 @@ export function AiInteractiveWhiteboardModal({ open, onClose }: { open: boolean;
             <button type="button" onClick={() => { if (isPlaying) { stopTeacherVoice(); setIsPlaying(false); } else playScene(scenes, sceneIdx); }} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 flex items-center gap-1">{isPlaying ? <><Pause className="w-3.5 h-3.5" /> إيقاف</> : <><Play className="w-3.5 h-3.5" /> استئناف</>}</button>
             <button type="button" onClick={() => { stopTeacherVoice(); playScene(scenes, sceneIdx); }} className="p-1.5 rounded-xl bg-white/10" title="إعادة المشهد"><RotateCcw className="w-4 h-4" /></button>
             <button type="button" disabled={sceneIdx + 1 >= scenes.length} onClick={() => { stopTeacherVoice(); playScene(scenes, sceneIdx + 1); }} className="p-1.5 rounded-xl bg-white/10 disabled:opacity-40" title="المشهد التالي"><SkipForward className="w-4 h-4" /></button>
+            <button type="button" onClick={() => setRate((r) => (r === 1 ? 1.25 : r === 1.25 ? 0.8 : 1))} className="px-2 py-1 rounded-xl text-[11px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/35">{rate}x</button>
           </div>
         )}
       </div>

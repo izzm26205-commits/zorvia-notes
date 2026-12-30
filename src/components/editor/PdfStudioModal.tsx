@@ -13,6 +13,7 @@ export function PdfStudioModal({ open, onClose, notebookId, notebookTitle }: { o
   const [curPage, setCurPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [progressText, setProgressText] = useState("");
+  const [importPct, setImportPct] = useState(0);
   const [errMsg, setErrMsg] = useState("");
   const [needPassword, setNeedPassword] = useState(false);
   const [password, setPassword] = useState("");
@@ -59,7 +60,7 @@ export function PdfStudioModal({ open, onClose, notebookId, notebookTitle }: { o
       const { notebook: nb } = await createNotebook({ title: fileName || "دفتر PDF", coverDesignId: "midnight-gold", templateId: "blank" });
       const maxPages = Math.min(numPages, 60);
       for (let i = 1; i <= maxPages; i++) {
-        setProgressText(`تجهيز صفحة ${i}/${maxPages}...`);
+        setProgressText(`تجهيز صفحة ${i}/${maxPages}...`); setImportPct(Math.round((i / maxPages) * 100));
         const page = await pdfDoc.getPage(i);
         const viewport = page.getViewport({ scale: 1.5 });
         const c = document.createElement("canvas"); c.width = viewport.width; c.height = viewport.height;
@@ -72,7 +73,7 @@ export function PdfStudioModal({ open, onClose, notebookId, notebookTitle }: { o
       }
       onClose(); router.push(`/notebook/${nb.id}`);
     } catch { setErrMsg("تعذر إنشاء الدفتر."); }
-    setProgressText("");
+    setProgressText(""); setImportPct(0);
   };
 
   const handleExportFullPdf = async () => {
@@ -114,7 +115,7 @@ export function PdfStudioModal({ open, onClose, notebookId, notebookTitle }: { o
         doc.save(`${(fileName || "Document").replace(/\s+/g, "-")}-Zorvia.pdf`);
       }
     } catch { setErrMsg("تعذر تصدير PDF."); }
-    setProgressText("");
+    setProgressText(""); setImportPct(0);
   };
 
   if (!open) return null;
@@ -135,6 +136,7 @@ export function PdfStudioModal({ open, onClose, notebookId, notebookTitle }: { o
             <Lock className="w-4 h-4 text-amber-400" /><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="كلمة مرور PDF..." className="flex-1 px-3 py-1.5 rounded-xl bg-black/60 border border-white/15 text-xs" /><button type="button" onClick={() => openPdfBuffer(pendingBuffer, fileName, password)} className="px-4 py-1.5 rounded-xl bg-amber-500 text-black text-xs font-bold">فتح</button>
           </div>
         )}
+        {importPct > 0 && (<div className="w-full bg-white/10 rounded-full h-2 overflow-hidden"><div className="bg-emerald-500 h-full transition-all" style={{ width: `${importPct}%` }} /></div>)}
         {errMsg && <div className="p-2.5 rounded-xl bg-rose-500/20 text-rose-200 text-xs font-bold text-center">{errMsg}</div>}
         {pdfDoc ? (
           <>

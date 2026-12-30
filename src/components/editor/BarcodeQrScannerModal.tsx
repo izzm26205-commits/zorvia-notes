@@ -58,6 +58,7 @@ export function BarcodeQrScannerModal({ open, onClose, onInsertToPage, onInsertT
   const [copied, setCopied] = useState(false);
   const [camErr, setCamErr] = useState("");
   const [camTrigger, setCamTrigger] = useState(0);
+  const [facing, setFacing] = useState<"environment" | "user">("environment");
   const [genType, setGenType] = useState<"text" | "wifi" | "tel">("text");
   const [genText, setGenText] = useState("");
   const [wifiSsid, setWifiSsid] = useState("");
@@ -71,7 +72,7 @@ export function BarcodeQrScannerModal({ open, onClose, onInsertToPage, onInsertT
     if (!open || tab !== "camera") return;
     let active = true; let stream: MediaStream | null = null; let raf = 0;
     lastCodeRef.current = "";
-    navigator.mediaDevices?.getUserMedia({ video: { facingMode: "environment" } })
+    navigator.mediaDevices?.getUserMedia({ video: { facingMode: facing } })
       .then((s) => {
         if (!active) { s.getTracks().forEach((t) => t.stop()); return; }
         stream = s;
@@ -99,7 +100,7 @@ export function BarcodeQrScannerModal({ open, onClose, onInsertToPage, onInsertT
       })
       .catch(() => setCamErr("يرجى الموافقة على إذن الكاميرا أو استخدام خيار (من صورة)."));
     return () => { active = false; cancelAnimationFrame(raf); stream?.getTracks().forEach((t) => t.stop()); };
-  }, [open, tab, camTrigger]);
+  }, [open, tab, camTrigger, facing]);
   if (!open) return null;
 
   const handleImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -141,6 +142,7 @@ export function BarcodeQrScannerModal({ open, onClose, onInsertToPage, onInsertT
           <div className="relative rounded-2xl overflow-hidden bg-black aspect-video border border-white/15">
             <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
             <div className="absolute inset-0 pointer-events-none flex items-center justify-center"><div className="w-44 h-44 border-2 border-violet-400 rounded-2xl shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]" /></div>
+            <button type="button" onClick={() => setFacing((f) => (f === "environment" ? "user" : "environment"))} className="absolute bottom-2 right-2 px-2.5 py-1 rounded-xl bg-black/70 border border-white/20 text-[11px] font-bold">🔄 تبديل الكاميرا</button>
             <canvas ref={canvasRef} className="hidden" />
           </div>
         ))}
