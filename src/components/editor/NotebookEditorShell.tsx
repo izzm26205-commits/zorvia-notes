@@ -37,6 +37,7 @@ import {
   PanelLeft,
   PanelTop,
   Plus,
+  Presentation,
   Redo2,
   Share2,
   SlidersHorizontal,
@@ -48,6 +49,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import type { LessonPlan } from "@/lib/ai/zorviaMultiAiEngine";
 import { BackOfHandEraseIcon } from "@/components/editor/BackOfHandEraseIcon";
 import { CanvasDrawingLayer } from "@/components/editor/CanvasDrawingLayer";
 import { CanvasTextBoxItem } from "@/components/editor/CanvasTextBoxItem";
@@ -1481,6 +1483,55 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     [pages, showToast, t.editor.canvas.textBoxDeletedToast]
   );
 
+  const handleSaveWhiteboardSummary = useCallback(
+    async (plan: LessonPlan) => {
+      if (!notebook) return;
+      const now = Date.now();
+      const targetCanReuse =
+        activePage &&
+        !activePageIsPdf &&
+        activePageStrokes.length === 0 &&
+        !(activePage.textBoxes && activePage.textBoxes.length > 0) &&
+        !(activePage.textContent && activePage.textContent.trim().length > 0);
+
+      let targetPage = activePage;
+      if (!targetCanReuse || !targetPage) {
+        targetPage = await createPage({
+          notebookId: notebook.id,
+          pageType: "blank",
+          templateId: "lined",
+          backgroundColor: "#FAF6EE",
+          orientation: activePage?.orientation ?? notebook.orientation ?? "landscape",
+          insertAfterPageNumber: activePage?.pageNumber,
+        });
+      }
+
+      const summaryBox: PageTextBoxRecord = {
+        id: genId("txt"),
+        text: plan.summaryText,
+        x: 48,
+        y: 52,
+        width: Math.max(420, Math.min(720, (targetPage.width || 900) - 96)),
+        fontSize: 16,
+        color: isDarkPaperColor(targetPage.backgroundColor) ? "#F8FAFC" : "#0F172A",
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const existing = targetPage.textBoxes ?? [];
+      await updatePage(targetPage.id, {
+        textBoxes: [...existing, summaryBox],
+        bookmarkLabel: plan.lessonTitle.slice(0, 48),
+      });
+      setSelectedTextBoxId(summaryBox.id);
+      if (!targetCanReuse) {
+        setTimeout(() => handleJumpToPage(targetPage.id), 60);
+      }
+      showToast("تم حفظ ملخص الدرس في الدفتر بنجاح");
+    },
+    [activePage, activePageIsPdf, activePageStrokes.length, handleJumpToPage, notebook, showToast]
+  );
+
   const handleToggleToolbarDock = () => {
     const nextDock = toolbarDockPosition === "top" ? "left" : "top";
     toggleToolbarDockPosition();
@@ -2427,6 +2478,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             />
           </button>
 
+          {/* Open AI Interactive Whiteboard */}
+          <button
+            type="button"
+            data-testid="open-ai-whiteboard-button"
+            onClick={() => setWbModalOpen(true)}
+            title="السبورة التفاعلية بالذكاء الاصطناعي"
+            aria-label="السبورة التفاعلية بالذكاء الاصطناعي"
+            className="h-9 w-9 min-h-[36px] min-w-[36px] rounded-full zorvia-glass flex items-center justify-center text-emerald-500 hover:border-emerald-400/60 cursor-pointer shrink-0"
+          >
+            <Presentation className="w-[18px] h-[18px]" />
+          </button>
+
           {/* Open / Import PDF Studio */}
           <button
             type="button"
@@ -2971,7 +3034,21 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       )}
 
       {/* Paper Settings Popover (Edge-to-Edge Toggle, Color Tint, Spacing, Opacity, Orientation, Current/All Pages) */}
-      <AiInteractiveWhiteboardModal open={wbModalOpen} onClose={() => setWbModalOpen(false)} />
+      <AiInteractiveWhiteboardModal
+        open={wbModalOpen}
+        onClose={() => setWbModalOpen(false)}
+        pageContext={{
+          notebookTitle: notebook.title,
+          subjectTag: notebook.subjectTag,
+          pageNumber: activePage?.pageNumber,
+          textContent: activePage ? (noteDrafts[activePage.id] ?? activePage.textContent ?? "") : "",
+          textBoxesText: (activePage?.textBoxes ?? []).map((b) => b.text).filter(Boolean),
+          stampsText: (activePage?.stamps ?? [])
+            .map((s) => `${s.title}: ${s.expression || ""} ${s.resultText}`.trim())
+            .filter(Boolean),
+        }}
+        onSaveSummaryToNotebook={handleSaveWhiteboardSummary}
+      />
         <ZorviaAiSuiteModal open={aiModalOpen} onClose={() => setAiModalOpen(false)} notebookTitle={notebook?.title} />
         <PdfStudioModal open={pdfModalOpen} onClose={() => setPdfModalOpen(false)} notebookId={notebook.id} notebookTitle={notebook?.title} />
         <SmartDocumentScannerModal open={scanModalOpen} onClose={() => setScanModalOpen(false)} />

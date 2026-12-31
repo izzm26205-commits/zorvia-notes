@@ -60,11 +60,13 @@ import {
   createFolder,
   createNotebook,
   createQuickNote,
+  updatePage,
   deleteFolder,
   deleteNotebookPermanently,
   duplicateNotebook,
   emptyTrash,
   formatStorageBytes,
+  genId,
   getFolderBreadcrumbs,
   moveNotebookToFolder,
   purgeExpiredTrash,
@@ -1572,7 +1574,39 @@ export function DashboardShell() {
         }}
       />
     <ZorviaAiSuiteModal open={dashAiOpen} onClose={() => setDashAiOpen(false)} />
-      <AiInteractiveWhiteboardModal open={dashWbOpen} onClose={() => setDashWbOpen(false)} />
+      <AiInteractiveWhiteboardModal
+        open={dashWbOpen}
+        onClose={() => setDashWbOpen(false)}
+        onSaveSummaryToNotebook={async (plan) => {
+          const now = Date.now();
+          const { firstPage } = await createNotebook({
+            title: `ملخص: ${plan.lessonTitle}`.slice(0, 64),
+            subjectTag: plan.trackLabel,
+            coverDesignId: "emerald-executive",
+            templateId: "lined",
+            paperColor: "#FAF6EE",
+            orientation: "landscape",
+          });
+          await updatePage(firstPage.id, {
+            textBoxes: [
+              {
+                id: genId("txt"),
+                text: plan.summaryText,
+                x: 48,
+                y: 52,
+                width: Math.max(420, Math.min(720, (firstPage.width || 900) - 96)),
+                fontSize: 16,
+                color: "#0F172A",
+                createdAt: now,
+                updatedAt: now,
+              },
+            ],
+            bookmarkLabel: plan.lessonTitle.slice(0, 48),
+          });
+          await refreshUserProfile();
+          showToast("تم حفظ ملخص الدرس في دفتر جديد بنجاح");
+        }}
+      />
       <BarcodeQrScannerModal open={dashQrOpen} onClose={() => setDashQrOpen(false)} />
       <PdfStudioModal open={dashPdfOpen} onClose={() => setDashPdfOpen(false)} />
       <UserFeedbackModal open={fbOpen} onClose={() => setFbOpen(false)} userEmail={(userProfile?.email ?? "")} />
