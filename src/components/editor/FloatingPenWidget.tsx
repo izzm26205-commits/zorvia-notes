@@ -74,42 +74,26 @@ const THICKNESS_PRESETS = [0.8, 1.8, 4.0, 9.0];
 const ERASER_SIZE_PRESETS = [8, 16, 28, 42];
 
 
-const ZORVIA_PEN_POS_V4_KEY = "ZORVIA_PEN_POS_V4";
-const SAFE_TOP = 56;
-const SAFE_SIDE = 10;
-const SAFE_BOTTOM = 16;
+const ZORVIA_PEN_XY_V5_KEY = "ZORVIA_PEN_XY_V5";
 
-function clampViewportPos(
-  pos: { x: number; y: number },
-  size = BUTTON_SIZE
-): { x: number; y: number } {
-  if (typeof window === "undefined") return pos;
-  const vw = window.visualViewport?.width || window.innerWidth || 1024;
-  const vh = window.visualViewport?.height || window.innerHeight || 768;
-  const safeX = Number.isFinite(pos.x) ? pos.x : vw - size - 24;
-  const safeY = Number.isFinite(pos.y) ? pos.y : Math.round(vh * 0.46);
-  const maxX = Math.max(SAFE_SIDE, Math.round(vw - size - SAFE_SIDE));
-  const maxY = Math.max(SAFE_TOP, Math.round(vh - size - SAFE_BOTTOM));
-  return {
-    x: Math.round(Math.min(maxX, Math.max(SAFE_SIDE, safeX))),
-    y: Math.round(Math.min(maxY, Math.max(SAFE_TOP, safeY))),
-  };
+function clamp(value: number, min: number, max: number): number {
+  const safeMax = Math.max(min, max);
+  if (!Number.isFinite(value)) return min;
+  return Math.round(Math.min(safeMax, Math.max(min, value)));
 }
 
 function getDefaultPenPos(): { x: number; y: number } {
-  if (typeof window === "undefined") return { x: 24, y: 240 };
-  const vw = window.visualViewport?.width || window.innerWidth || 1024;
-  const vh = window.visualViewport?.height || window.innerHeight || 768;
-  return clampViewportPos({
-    x: vw - BUTTON_SIZE - 28,
-    y: Math.round(vh * 0.46),
-  });
+  if (typeof window === "undefined") return { x: 20, y: 240 };
+  return {
+    x: Math.max(20, window.innerWidth - 76),
+    y: Math.round(window.innerHeight * 0.42),
+  };
 }
 
 function readStoredPenPos(): { x: number; y: number } | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(ZORVIA_PEN_POS_V4_KEY);
+    const raw = window.localStorage.getItem(ZORVIA_PEN_XY_V5_KEY);
     if (!raw) return null;
     const p = JSON.parse(raw);
     if (
@@ -117,9 +101,14 @@ function readStoredPenPos(): { x: number; y: number } | null {
       typeof p.x === "number" &&
       typeof p.y === "number" &&
       Number.isFinite(p.x) &&
-      Number.isFinite(p.y)
+      Number.isFinite(p.y) &&
+      p.x >= 12 &&
+      p.y >= 56
     ) {
-      return clampViewportPos({ x: p.x, y: p.y });
+      return {
+        x: clamp(p.x, 12, window.innerWidth - 62),
+        y: clamp(p.y, 56, window.innerHeight - 62),
+      };
     }
   } catch {
     // Ignore storage read errors
@@ -130,7 +119,7 @@ function readStoredPenPos(): { x: number; y: number } | null {
 function saveStoredPenPos(pos: { x: number; y: number }) {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(ZORVIA_PEN_POS_V4_KEY, JSON.stringify(pos));
+    window.localStorage.setItem(ZORVIA_PEN_XY_V5_KEY, JSON.stringify(pos));
   } catch {
     // Ignore storage write errors
   }
@@ -138,7 +127,7 @@ function saveStoredPenPos(pos: { x: number; y: number }) {
 
 export function FloatingPenWidget({
   enabled,
-  position,
+  position: _position,
   activeTool,
   activeBrush,
   activeColor,
@@ -166,6 +155,7 @@ export function FloatingPenWidget({
   onOpenFullColorPicker,
   onDisable,
 }: FloatingPenWidgetProps) {
+  void _position;
   const { t, locale } = useTranslation();
   const [mounted, setMounted] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -173,54 +163,48 @@ export function FloatingPenWidget({
     "none" | "pens" | "colors" | "size" | "eraser"
   >("none");
   const [confirmClear, setConfirmClear] = useState(false);
-  const [livePos, setLivePos] = useState<{ x: number; y: number } | null>(null);
-  const posRef = useRef<{ x: number; y: number }>({ x: 24, y: 240 });
-  const initializedRef = useRef(false);
+  const [pos, setPos] = useState<{ x: number; y: number }>(() =>
+    getDefaultPenPos()
+  );
+  const posRef = useRef<{ x: number; y: number }>(pos);
 
   const widgetRef = useRef<HTMLDivElement>(null);
-  const dragStateRef = useRef<{
+  const dragStartRef = useRef<{
     pointerId: number;
-    startClientX: number;
-    startClientY: number;
-    offsetX: number;
-    offsetY: number;
+    pointerX: number;
+    pointerY: number;
+    origX: number;
+    origY: number;
+    nextX: number;
+    nextY: number;
     moved: boolean;
   } | null>(null);
 
-  // Mount flag for SSR-safe createPortal(..., document.body) + initial V4 position restore
+  // Mount flag for SSR-safe createPortal(..., document.body) + initial V5 position restore
   useEffect(() => {
     setMounted(true);
-    const stored = readStoredPenPos();
-    const initial =
-      stored ??
-      (position &&
-      Number.isFinite(position.x) &&
-      Number.isFinite(position.y) &&
-      (position.x !== 0 || position.y !== 0)
-        ? clampViewportPos(position)
-        : getDefaultPenPos());
+    const initial = readStoredPenPos() ?? getDefaultPenPos();
     posRef.current = initial;
-    setLivePos(initial);
-    initializedRef.current = true;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setPos(initial);
   }, []);
 
   // Re-clamp smoothly on tablet rotation / window resize without resetting to (0, 0)
   useEffect(() => {
     if (!mounted) return;
     const handleViewportResize = () => {
-      const clamped = clampViewportPos(posRef.current);
+      const clamped = {
+        x: clamp(posRef.current.x, 12, window.innerWidth - 62),
+        y: clamp(posRef.current.y, 56, window.innerHeight - 62),
+      };
       posRef.current = clamped;
-      setLivePos(clamped);
+      setPos(clamped);
       saveStoredPenPos(clamped);
     };
     window.addEventListener("resize", handleViewportResize);
     window.addEventListener("orientationchange", handleViewportResize);
-    window.visualViewport?.addEventListener("resize", handleViewportResize);
     return () => {
       window.removeEventListener("resize", handleViewportResize);
       window.removeEventListener("orientationchange", handleViewportResize);
-      window.visualViewport?.removeEventListener("resize", handleViewportResize);
     };
   }, [mounted]);
 
@@ -254,7 +238,7 @@ export function FloatingPenWidget({
     };
   }, [expanded]);
 
-  const currentPos = livePos ?? posRef.current;
+  const currentPos = pos;
 
   const quickPens = useMemo(() => {
     const resolved = QUICK_PEN_IDS.map((id) =>
@@ -278,68 +262,64 @@ export function FloatingPenWidget({
   const handleResetPosition = () => {
     const next = getDefaultPenPos();
     posRef.current = next;
-    setLivePos(next);
+    setPos(next);
     saveStoredPenPos(next);
     onMove(next);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    const rect = widgetRef.current?.getBoundingClientRect();
-    const originX = rect ? rect.left : posRef.current.x;
-    const originY = rect ? rect.top : posRef.current.y;
     try {
-      e.currentTarget.setPointerCapture?.(e.pointerId);
+      e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // Ignore synthetic pointer capture errors
     }
-    dragStateRef.current = {
+    dragStartRef.current = {
       pointerId: e.pointerId,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      offsetX: e.clientX - originX,
-      offsetY: e.clientY - originY,
+      pointerX: e.clientX,
+      pointerY: e.clientY,
+      origX: pos.x,
+      origY: pos.y,
+      nextX: pos.x,
+      nextY: pos.y,
       moved: false,
     };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-    const drag = dragStateRef.current;
+    const drag = dragStartRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     e.stopPropagation();
-    const dx = e.clientX - drag.startClientX;
-    const dy = e.clientY - drag.startClientY;
-    if (!drag.moved && Math.hypot(dx, dy) >= 6) {
+    const dx = e.clientX - drag.pointerX;
+    const dy = e.clientY - drag.pointerY;
+    if (!drag.moved && Math.hypot(dx, dy) > 6) {
       drag.moved = true;
     }
     if (drag.moved) {
-      const next = clampViewportPos({
-        x: e.clientX - drag.offsetX,
-        y: e.clientY - drag.offsetY,
-      });
-      posRef.current = next;
-      setLivePos(next);
+      const nextX = clamp(drag.origX + dx, 12, window.innerWidth - 62);
+      const nextY = clamp(drag.origY + dy, 56, window.innerHeight - 62);
+      drag.nextX = nextX;
+      drag.nextY = nextY;
+      posRef.current = { x: nextX, y: nextY };
+      setPos({ x: nextX, y: nextY });
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
-    const drag = dragStateRef.current;
+    const drag = dragStartRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     e.stopPropagation();
-    dragStateRef.current = null;
+    dragStartRef.current = null;
     try {
-      e.currentTarget.releasePointerCapture?.(e.pointerId);
+      e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
       // Ignore if already released
     }
 
     if (drag.moved) {
-      const next = clampViewportPos({
-        x: e.clientX - drag.offsetX,
-        y: e.clientY - drag.offsetY,
-      });
+      const next = { x: drag.nextX, y: drag.nextY };
       posRef.current = next;
-      setLivePos(next);
+      setPos(next);
       saveStoredPenPos(next);
       onMove(next);
     } else if (e.type === "pointerup") {
@@ -432,14 +412,19 @@ export function FloatingPenWidget({
       dir="ltr"
       data-floating-tool-id="zorvia-pen"
       data-testid="floating-pen-widget"
-      className="fixed z-[60] select-none"
+      className="select-none"
       style={{
-        left: `${currentPos.x}px`,
-        top: `${currentPos.y}px`,
+        position: "fixed",
+        left: `${pos.x}px`,
+        top: `${pos.y}px`,
+        right: "auto",
+        bottom: "auto",
         width: `${BUTTON_SIZE}px`,
         height: `${BUTTON_SIZE}px`,
         margin: 0,
+        transform: "none",
         touchAction: "none",
+        zIndex: 9999,
       }}
     >
       {/* Expanded Radial Action Ring (no blocking backdrop — write-through straight to canvas!) */}
