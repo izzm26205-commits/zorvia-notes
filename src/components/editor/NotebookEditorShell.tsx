@@ -63,6 +63,7 @@ import {
   type CalcStampInsertPayload,
 } from "@/components/editor/FloatingCalculatorWidget";
 import { FloatingPenWidget } from "@/components/editor/FloatingPenWidget";
+import { FloatingPdfPageBar } from "@/components/editor/FloatingPdfPageBar";
 import { HandErasePopover } from "@/components/editor/HandErasePopover";
 import { PageStampItem } from "@/components/editor/PageStampItem";
 import { PageStrokeThumbnail } from "@/components/editor/PageStrokeThumbnail";
@@ -320,6 +321,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const paperColorSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
+  const flushPendingStrokeWritesRef = useRef<() => Promise<void>>(async () => {});
+  const prevViewportSizeRef = useRef<{ width: number; height: number } | null>(null);
 
   useEffect(() => {
     optimisticStrokesRef.current = optimisticStrokes;
@@ -719,6 +722,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
   // Continuous Vertical Page Flow: live active page tracking + auto-append new page at bottom
   const handleJumpToPage = useCallback((pageId: string) => {
+    void flushPendingStrokeWritesRef.current();
     setActivePageId(pageId);
     const el = pageRefsMap.current.get(pageId);
     if (el) {
@@ -794,6 +798,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       }
     }
   }, []);
+
+  useEffect(() => {
+    flushPendingStrokeWritesRef.current = flushPendingStrokeWrites;
+  }, [flushPendingStrokeWrites]);
 
   const scheduleDebouncedStrokeFlush = useCallback(() => {
     if (idbFlushTimerRef.current) {
@@ -1059,6 +1067,27 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   useEffect(() => {
     cameraRef.current = { zoom, panX: pan.x, panY: pan.y };
   }, [pan.x, pan.y, zoom]);
+
+  // Preserve the exact PDF document center when rotating the tablet or resizing the viewport
+  useEffect(() => {
+    const prev = prevViewportSizeRef.current;
+    prevViewportSizeRef.current = viewportSize;
+    if (!prev || !didRestoreViewRef.current || !activePageIsPdf) return;
+    if (viewportSize.width < 100 || viewportSize.height < 100) return;
+    const dw = Math.abs(viewportSize.width - prev.width);
+    const dh = Math.abs(viewportSize.height - prev.height);
+    if (dw < 4 && dh < 4) return;
+    const cam = cameraRef.current;
+    if (!Number.isFinite(cam.zoom) || cam.zoom <= 0) return;
+    const docCenterX = (prev.width * 0.5 - cam.panX) / cam.zoom;
+    const docCenterY = (prev.height * 0.5 - cam.panY) / cam.zoom;
+    const nextPanX = Math.round(viewportSize.width * 0.5 - docCenterX * cam.zoom);
+    const nextPanY = Math.round(viewportSize.height * 0.5 - docCenterY * cam.zoom);
+    cameraRef.current = { zoom: cam.zoom, panX: nextPanX, panY: nextPanY };
+    queueMicrotask(() => {
+      setPan({ x: nextPanX, y: nextPanY });
+    });
+  }, [viewportSize, activePageIsPdf]);
 
   const cancelZoomAnimation = useCallback(() => {
     if (zoomAnimRafRef.current !== null) {
@@ -3370,13 +3399,33 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             );
           })()}
 
-          {/* True Vector World-Space Infinite Canvas Drawing Engine */}
+          {/* True Vector World-Space Infinite Canvas Drawing Engine (Single Shared Ink Engine for Notes & PDF) */}
           {activePage && (
             <CanvasDrawingLayer
               pageId={activePage.id}
               notebookId={notebook.id}
-              logicalWidth={viewportSize.width}
-              logicalHeight={viewportSize.height}
+              logicalWidth={
+                activePageIsPdf
+                  ? Math.max(
+                      viewportSize.width,
+                      activePage.width +
+                        (activePdfMarginConfig.enabled
+                          ? activePdfMarginConfig.sideWidth
+                          : 0)
+                    )
+                  : viewportSize.width
+              }
+              logicalHeight={
+                activePageIsPdf
+                  ? Math.max(
+                      viewportSize.height,
+                      activePage.height +
+                        (activePdfMarginConfig.enabled
+                          ? activePdfMarginConfig.bottomHeight
+                          : 0)
+                    )
+                  : viewportSize.height
+              }
               panX={pan.x}
               panY={pan.y}
               zoom={zoom}
@@ -3501,6 +3550,29 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           showToast(`${t.dashboard.settings.simulatorUpdated} VIP`);
         }}
         onDisable={() => setFloatingCalcEnabled(false)}
+      />
+
+      {/* Draggable & Collapsible Floating PDF Page Navigation Bar (isolated from drawing layer) */}
+      <FloatingPdfPageBar
+        visible={activePageIsPdf || pdfPagesCount > 0}
+        currentPage={activePage?.pageNumber ?? 1}
+        totalPages={pages.length}
+        isRTL={isRTL}
+        onPrev={() => {
+          const prev = pages[activeIdx - 1];
+          if (prev) {
+            setSelectedTextBoxId(null);
+            handleJumpToPage(prev.id);
+          }
+        }}
+        onNext={() => {
+          const next = pages[activeIdx + 1];
+          if (next) {
+            setSelectedTextBoxId(null);
+            handleJumpToPage(next.id);
+          }
+        }}
+        onJumpToPage={(pageNumber) => handleJumpToPageNumber(String(pageNumber))}
       />
 
       {/* Quick Hand-Erase Sensitivity Threshold Popover */}

@@ -289,17 +289,60 @@ export function PdfStudioModal({
     }
   };
 
+  const readFileAsArrayBuffer = async (file: File): Promise<ArrayBuffer> => {
+    if (typeof file.arrayBuffer === "function") {
+      try {
+        const direct = await file.arrayBuffer();
+        if (direct && direct.byteLength > 0) return direct;
+      } catch {
+        // Fall through to FileReader (handles older Android WebView content:// URIs)
+      }
+    }
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (reader.result instanceof ArrayBuffer) {
+          resolve(reader.result);
+        } else {
+          reject(new Error("UNREADABLE_BUFFER"));
+        }
+      };
+      reader.onerror = () => {
+        reject(reader.error ?? new Error("FILE_READ_ERROR"));
+      };
+      reader.onabort = () => {
+        reject(new Error("FILE_READ_ABORTED"));
+      };
+      reader.readAsArrayBuffer(file);
+    });
+  };
+
   const handleFileSelected = async (file: File | undefined) => {
     if (!file || isBusy) return;
     resetMessages();
+    const displayName = file.name?.trim() || "مستند PDF";
     setBusyAction("reading");
     setProgressPct(10);
-    setProgressText(`جاري قراءة "${file.name}" محلياً...`);
+    setProgressText(`جاري قراءة "${displayName}" محلياً في الذاكرة...`);
     try {
-      const buf = await file.arrayBuffer();
-      await processPdfBuffer(buf, file.name, { openImmediately: autoOpenNotebook });
-    } catch {
-      setErrMsg("تعذر قراءة الملف المحدد. تأكد أنه ملف PDF غير تالف.");
+      const buf = await readFileAsArrayBuffer(file);
+      if (!buf || buf.byteLength === 0) {
+        setErrMsg("الملف المحدد فارغ (0 بايت) أو تعذر الوصول لمحتواه. اختر ملف PDF آخر من جهازك.");
+        setBusyAction("none");
+        setProgressText("");
+        setProgressPct(0);
+        return;
+      }
+      await processPdfBuffer(buf, displayName, { openImmediately: autoOpenNotebook });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : "";
+      if (detail === "FILE_READ_ABORTED") {
+        setErrMsg("تم إلغاء قراءة الملف. حاول اختيار ملف PDF مرة أخرى.");
+      } else {
+        setErrMsg(
+          "تعذر قراءة الملف المحدد في الذاكرة. تأكد أن الملف متوفر على الجهاز (ليس سحابياً فقط) وأنه ملف PDF صالح وغير تالف."
+        );
+      }
       setBusyAction("none");
       setProgressText("");
       setProgressPct(0);
@@ -854,46 +897,68 @@ export function PdfStudioModal({
           {/* TAB 1: Direct Offline Device Import */}
           {activeTab === "device" && (
             <div className="space-y-3">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="application/pdf,.pdf"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = "";
-                  await handleFileSelected(f);
-                }}
-                className="hidden"
-              />
-
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => fileInputRef.current?.click()}
-                className={`w-full rounded-3xl border-2 border-dashed p-6 sm:p-8 flex flex-col items-center justify-center gap-3 text-center transition-all cursor-pointer disabled:opacity-60 ${
+              <label
+                htmlFor="zorvia-pdf-file-input"
+                className={`relative w-full rounded-3xl border-2 border-dashed p-6 sm:p-8 flex flex-col items-center justify-center gap-3 text-center transition-all select-none focus-within:ring-2 focus-within:ring-amber-400/70 ${
+                  isBusy ? "opacity-60 cursor-wait" : "cursor-pointer"
+                } ${
                   isDragging
                     ? "border-amber-400 bg-amber-500/12 scale-[1.01]"
                     : "border-amber-500/35 hover:border-amber-400/75 bg-gradient-to-b from-amber-500/[0.05] to-transparent"
                 }`}
               >
-                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shadow-lg">
-                  <Upload className="w-7 h-7 sm:w-8 sm:h-8" />
+                {/* Standard directly-clickable file input (never display:none) so Android WebView preserves User Gesture */}
+                <input
+                  ref={fileInputRef}
+                  id="zorvia-pdf-file-input"
+                  data-testid="pdf-file-input"
+                  type="file"
+                  accept=".pdf,application/pdf,*/*"
+                  disabled={isBusy}
+                  onClick={(e) => {
+                    if (isBusy) {
+                      e.preventDefault();
+                      return;
+                    }
+                    // Synchronous reset lets the user re-select the exact same PDF immediately
+                    e.currentTarget.value = "";
+                  }}
+                  onChange={(e) => {
+                    const selected = e.currentTarget.files?.[0];
+                    if (selected) {
+                      void handleFileSelected(selected);
+                    }
+                  }}
+                  className="absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
+                  aria-label="اختيار ملف PDF من الجهاز"
+                />
+
+                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shadow-lg pointer-events-none">
+                  {busyAction === "reading" || busyAction === "importing" ? (
+                    <Loader2 className="w-7 h-7 sm:w-8 sm:h-8 animate-spin" />
+                  ) : (
+                    <Upload className="w-7 h-7 sm:w-8 sm:h-8" />
+                  )}
                 </div>
 
-                <div className="space-y-1 max-w-md">
+                <div className="space-y-1 max-w-md pointer-events-none">
                   <p className="text-sm sm:text-base font-extrabold text-white">
-                    اضغط لاختيار ملف PDF من جهازك
+                    {busyAction === "reading"
+                      ? "جاري قراءة ملف PDF..."
+                      : busyAction === "importing"
+                        ? "جاري فتح المستند داخل الدفتر..."
+                        : "اضغط لاختيار ملف PDF من جهازك"}
                   </p>
                   <p className="text-xs text-slate-300 leading-relaxed">
                     أو اسحب الملف وأفلته هنا مباشرة. يعمل محلياً أوفلاين 100% دون رفع ملفاتك لأي خادم.
                   </p>
                 </div>
 
-                <div className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-lg shadow-amber-500/20">
+                <span className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-amber-500 text-slate-950 text-xs font-black shadow-lg shadow-amber-500/20 pointer-events-none">
                   <FolderOpen className="w-4 h-4" />
                   <span>تصفح الملفات (PDF)</span>
-                </div>
-              </button>
+                </span>
+              </label>
 
               {/* Trust Badges */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -901,7 +966,7 @@ export function PdfStudioModal({
                   <WifiOff className="w-4 h-4 text-emerald-400 shrink-0" />
                   <div className="min-w-0">
                     <div className="text-[11px] font-extrabold text-white">أوفلاين 100%</div>
-                    <div className="text-[10px] text-slate-400 truncate">محرك محلي /pdf.worker.min.mjs</div>
+                    <div className="text-[10px] text-slate-400 truncate">قراءة محلية فورية في الذاكرة</div>
                   </div>
                 </div>
                 <div className="rounded-2xl bg-white/[0.03] border border-white/8 px-3 py-2.5 flex items-center gap-2.5">

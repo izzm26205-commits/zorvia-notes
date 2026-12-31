@@ -39,8 +39,12 @@ export class PdfEngineError extends Error {
 }
 
 type PdfJsModule = typeof import("pdfjs-dist");
+type GlobalWithPdfWorker = typeof globalThis & {
+  pdfjsWorker?: { WorkerMessageHandler?: unknown };
+};
 
 let pdfjsModulePromise: Promise<PdfJsModule> | null = null;
+let inMemoryWorkerPromise: Promise<boolean> | null = null;
 
 // Cache live PDFDocumentProxy objects in memory keyed by pdfDocId
 const pdfDocCache = new Map<string, PDFDocumentProxy>();
@@ -58,6 +62,35 @@ export async function loadPdfJs(): Promise<PdfJsModule> {
     });
   }
   return pdfjsModulePromise;
+}
+
+function isWorkerLoadError(err: unknown): boolean {
+  const e = err as { name?: string; message?: string } | null;
+  const msg = `${e?.name ?? ""} ${e?.message ?? ""}`;
+  return /fake worker|workerSrc|failed to fetch dynamically imported module|importScripts|error loading dynamically imported|networkerror|module script|worker/i.test(
+    msg
+  );
+}
+
+async function enableInMemoryPdfWorker(): Promise<boolean> {
+  if (typeof globalThis === "undefined") return false;
+  const g = globalThis as GlobalWithPdfWorker;
+  if (g.pdfjsWorker?.WorkerMessageHandler) return true;
+  if (!inMemoryWorkerPromise) {
+    inMemoryWorkerPromise = import(
+      // @ts-expect-error pdfjs-dist ships minified ESM worker without .d.ts
+      "pdfjs-dist/build/pdf.worker.min.mjs"
+    )
+      .then((workerMod: { WorkerMessageHandler?: unknown }) => {
+        if (workerMod?.WorkerMessageHandler) {
+          g.pdfjsWorker = workerMod;
+          return true;
+        }
+        return false;
+      })
+      .catch(() => false);
+  }
+  return inMemoryWorkerPromise;
 }
 
 export function isLikelyValidPdfBytes(bytes: Uint8Array): boolean {
@@ -361,8 +394,8 @@ export async function openPdfDocumentFromBuffer(
     throw new PdfEngineError("empty", "ملف PDF فارغ (0 بايت).");
   }
   // Always clone before handing to PDF.js worker because workers transfer/detach buffers!
-  const copy = new Uint8Array(rawBuffer.slice(0));
-  if (!isLikelyValidPdfBytes(copy)) {
+  const headerBytes = new Uint8Array(rawBuffer.slice(0));
+  if (!isLikelyValidPdfBytes(headerBytes)) {
     throw new PdfEngineError(
       "corrupted",
       "الملف المحدد ليس مستند PDF صالحاً أو أن محتواه تالف."
@@ -370,24 +403,50 @@ export async function openPdfDocumentFromBuffer(
   }
 
   const pdfjs = await loadPdfJs();
-  const loadingTask = pdfjs.getDocument({
-    data: copy,
-    password: password || undefined,
-    useSystemFonts: true,
-    stopAtErrors: false,
-  });
+
+  // If the environment lacks Web Worker support (older WebView), go directly in-memory.
+  if (typeof Worker === "undefined") {
+    await enableInMemoryPdfWorker();
+  }
+
+  const attemptOpen = async (): Promise<PDFDocumentProxy> => {
+    const copy = new Uint8Array(rawBuffer.slice(0));
+    const loadingTask = pdfjs.getDocument({
+      data: copy,
+      password: password || undefined,
+      useSystemFonts: true,
+      stopAtErrors: false,
+    });
+    try {
+      const doc = await loadingTask.promise;
+      if (!doc || doc.numPages < 1) {
+        throw new PdfEngineError("corrupted", "المستند لا يحتوي على أي صفحات قابلة للعرض.");
+      }
+      return doc;
+    } catch (err) {
+      try {
+        await loadingTask.destroy();
+      } catch {
+        // ignore destroy errors
+      }
+      throw err;
+    }
+  };
 
   try {
-    const doc = await loadingTask.promise;
-    if (!doc || doc.numPages < 1) {
-      throw new PdfEngineError("corrupted", "المستند لا يحتوي على أي صفحات قابلة للعرض.");
-    }
-    return doc;
+    return await attemptOpen();
   } catch (err) {
-    try {
-      await loadingTask.destroy();
-    } catch {
-      // ignore destroy errors
+    // If external /pdf.worker.min.mjs failed in Android WebView / offline cache,
+    // transparently retry in-memory using the bundled WorkerMessageHandler.
+    if (isWorkerLoadError(err)) {
+      const enabled = await enableInMemoryPdfWorker();
+      if (enabled) {
+        try {
+          return await attemptOpen();
+        } catch (retryErr) {
+          throw classifyPdfError(retryErr);
+        }
+      }
     }
     throw classifyPdfError(err);
   }
