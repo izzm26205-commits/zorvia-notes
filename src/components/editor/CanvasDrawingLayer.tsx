@@ -82,6 +82,9 @@ const PINCH_ZOOM_DELTA_THRESHOLD_PX = 18;
 const STYLUS_RECENCY_MS = 15000;
 const TWO_FINGER_MIN_SEP_PX = 24;
 const HAND_CLUSTER_MIN_CONTACTS = 3;
+const PALM_REJECTION_WINDOW_MS = 600;
+const MAX_STEP_DISTANCE_PX = 95;
+const MAX_CONSECUTIVE_JUMPS = 2;
 
 interface TrackedTouchContact {
   x: number;
@@ -239,9 +242,13 @@ export function CanvasDrawingLayer({
   const liveSpeedRef = useRef<number>(0);
 
   // Independent multi-pointer tracking & strict gesture disambiguation
+  const isDrawingRef = useRef<boolean>(false);
+  const activePointerIdRef = useRef<number | null>(null);
   const activeDrawPointerIdRef = useRef<number | null>(null);
   const activeErasePointerIdRef = useRef<number | null>(null);
   const activePanPointerIdRef = useRef<number | null>(null);
+  const currentPointsRef = useRef<StrokePoint[]>([]);
+  const consecutiveJumpCountRef = useRef<number>(0);
   const activeEraseKindRef = useRef<ActiveEraseKind>("none");
   const handClusterEraseActiveRef = useRef<boolean>(false);
   const eraseSnapshotRef = useRef<StrokeRecord[] | null>(null);
@@ -249,6 +256,7 @@ export function CanvasDrawingLayer({
   const eraseDeletedIdsRef = useRef<Set<string>>(new Set());
   const eraseUpsertedMapRef = useRef<Map<string, StrokeRecord>>(new Map());
   const lastStylusTimeRef = useRef<number>(0);
+  const lastPenTimestampRef = useRef<number>(0);
   const stylusDownRef = useRef<boolean>(false);
   const rafCommittedRef = useRef<number | null>(null);
   const rafLiveRef = useRef<number | null>(null);
@@ -547,6 +555,8 @@ export function CanvasDrawingLayer({
         dpr * p.panX,
         dpr * p.panY
       );
+      liveCtx.beginPath();
+      liveCtx.moveTo(firstPt.x, firstPt.y);
       renderLiveDot(liveCtx, stroke, firstPt);
       liveMidRef.current = firstPt;
     },
@@ -682,7 +692,31 @@ export function CanvasDrawingLayer({
     };
   }, [cancelScheduledLiveClear, onEraseActiveChange]);
 
-  // Unbounded 360° world-space coordinate conversion (supports negative & arbitrarily large X/Y!)
+  // Unbounded 360° world-space coordinate conversion with strict bounds & zero-coord guard
+  const isValidCanvasClientEvent = useCallback(
+    (e: { clientX: number; clientY: number }): boolean => {
+      return (
+        Number.isFinite(e.clientX) &&
+        Number.isFinite(e.clientY) &&
+        e.clientX > 0 &&
+        e.clientY > 0
+      );
+    },
+    []
+  );
+
+  const isInsideLogicalCanvas = useCallback((x: number, y: number): boolean => {
+    const p = propsRef.current;
+    return (
+      Number.isFinite(x) &&
+      Number.isFinite(y) &&
+      x >= 0 &&
+      y >= 0 &&
+      x <= p.logicalWidth &&
+      y <= p.logicalHeight
+    );
+  }, []);
+
   const toWorldPointFast = useCallback(
     (e: {
       clientX: number;
@@ -691,39 +725,45 @@ export function CanvasDrawingLayer({
       pointerType?: string;
       tiltX?: number;
       tiltY?: number;
-    }): StrokePoint => {
+    }): StrokePoint | null => {
+      if (!isValidCanvasClientEvent(e)) {
+        return null;
+      }
       const rect = cachedRectRef.current;
       const p = propsRef.current;
       const screenX = e.clientX - rect.left;
       const screenY = e.clientY - rect.top;
       const x = (screenX - p.panX) / p.zoom;
       const y = (screenY - p.panY) / p.zoom;
+      if (!isInsideLogicalCanvas(x, y)) {
+        return null;
+      }
       const isPen = e.pointerType === "pen";
       const prevPt = activeStrokeRef.current?.points[activeStrokeRef.current.points.length - 1];
-    let sx = x;
-    let sy = y;
-    if (prevPt) {
-      const d = Math.hypot(x - prevPt.x, y - prevPt.y);
-      if (d < 0.08 && Math.abs(performance.now() - prevPt.timestamp) < 1.5) return null as unknown as StrokePoint;
-      if (d < 0.85) {
-        sx = prevPt.x + (x - prevPt.x) * 0.72;
-        sy = prevPt.y + (y - prevPt.y) * 0.72;
+      let sx = x;
+      let sy = y;
+      if (prevPt) {
+        const d = Math.hypot(x - prevPt.x, y - prevPt.y);
+        if (d < 0.08 && Math.abs(performance.now() - prevPt.timestamp) < 1.5) return null;
+        if (d < 0.85) {
+          sx = prevPt.x + (x - prevPt.x) * 0.72;
+          sy = prevPt.y + (y - prevPt.y) * 0.72;
+        }
       }
-    }
-    const rawPressure =
-      isPen && typeof e.pressure === "number" && e.pressure > 0
-        ? Math.pow(e.pressure, 0.92)
-        : 0.52;
-    return {
-      x: sx,
-      y: sy,
-      pressure: Math.max(0.06, Math.min(1, rawPressure)),
+      const rawPressure =
+        isPen && typeof e.pressure === "number" && e.pressure > 0
+          ? Math.pow(e.pressure, 0.92)
+          : 0.52;
+      return {
+        x: sx,
+        y: sy,
+        pressure: Math.max(0.06, Math.min(1, rawPressure)),
         tiltX: isPen ? (e.tiltX ?? 0) : 0,
         tiltY: isPen ? (e.tiltY ?? 0) : 0,
         timestamp: performance.now(),
       };
     },
-    []
+    [isInsideLogicalCanvas, isValidCanvasClientEvent]
   );
 
   // Render ultra-low-latency predicted lookahead tail using quadratic midpoint curves
@@ -737,9 +777,9 @@ export function CanvasDrawingLayer({
       predCtx.clearRect(0, 0, predCanvas.width, predCanvas.height);
 
       const predicted =
-      typeof native.getPredictedEvents === "function"
-        ? native.getPredictedEvents() || []
-        : [];
+        typeof native.getPredictedEvents === "function"
+          ? native.getPredictedEvents() || []
+          : [];
 
       const pts = stroke.points;
       if (pts.length === 0) return;
@@ -760,7 +800,12 @@ export function CanvasDrawingLayer({
       const maxPred = Math.min(4, predicted.length);
       for (let i = 0; i < maxPred; i++) {
         const predPt = toWorldPointFast(predicted[i]);
-        if (Math.hypot(predPt.x - prevPt.x, predPt.y - prevPt.y) < 0.4 / Math.max(0.5, p.zoom)) {
+        if (!predPt) continue;
+        const predDist = Math.hypot(predPt.x - prevPt.x, predPt.y - prevPt.y);
+        if (
+          predDist > MAX_STEP_DISTANCE_PX ||
+          predDist < 0.4 / Math.max(0.5, p.zoom)
+        ) {
           continue;
         }
         const mid: StrokePoint = {
@@ -773,43 +818,56 @@ export function CanvasDrawingLayer({
         prevPt = predPt;
       }
       if (predicted.length === 0 && stroke.points.length >= 3) {
-      const p0 = stroke.points[stroke.points.length - 3];
-      const p1 = stroke.points[stroke.points.length - 2];
-      const p2 = stroke.points[stroke.points.length - 1];
-      const v1x = p1.x - p0.x, v1y = p1.y - p0.y;
-      const v2x = p2.x - p1.x, v2y = p2.y - p1.y;
-      const dx = v2x + (v2x - v1x) * 0.35;
-      const dy = v2y + (v2y - v1y) * 0.35;
-      if (dx * dx + dy * dy > 0.2) {
-        const extPt = { ...p2, x: p2.x + dx * 0.65, y: p2.y + dy * 0.65 };
-        const midExt = { ...extPt, x: (prevPt.x + extPt.x) * 0.5, y: (prevPt.y + extPt.y) * 0.5 };
-        renderLiveSegment(predCtx, stroke, lastMid, prevPt, midExt);
-        lastMid = midExt;
-        prevPt = extPt;
+        const p0 = stroke.points[stroke.points.length - 3];
+        const p1 = stroke.points[stroke.points.length - 2];
+        const p2 = stroke.points[stroke.points.length - 1];
+        const v1x = p1.x - p0.x, v1y = p1.y - p0.y;
+        const v2x = p2.x - p1.x, v2y = p2.y - p1.y;
+        const dx = v2x + (v2x - v1x) * 0.35;
+        const dy = v2y + (v2y - v1y) * 0.35;
+        const extX = p2.x + dx * 0.65;
+        const extY = p2.y + dy * 0.65;
+        if (
+          dx * dx + dy * dy > 0.2 &&
+          Math.hypot(extX - prevPt.x, extY - prevPt.y) <= MAX_STEP_DISTANCE_PX &&
+          isInsideLogicalCanvas(extX, extY)
+        ) {
+          const extPt = { ...p2, x: extX, y: extY };
+          const midExt = { ...extPt, x: (prevPt.x + extPt.x) * 0.5, y: (prevPt.y + extPt.y) * 0.5 };
+          renderLiveSegment(predCtx, stroke, lastMid, prevPt, midExt);
+          lastMid = midExt;
+          prevPt = extPt;
+        }
       }
-    }
-    const ptsArr = stroke.points;
-    if (ptsArr.length >= 3) {
-      const p0 = ptsArr[ptsArr.length - 3];
-      const p1 = ptsArr[ptsArr.length - 2];
-      const p2 = ptsArr[ptsArr.length - 1];
-      const v1x = p1.x - p0.x, v1y = p1.y - p0.y;
-      const v2x = p2.x - p1.x, v2y = p2.y - p1.y;
-      const m1 = Math.hypot(v1x, v1y), m2 = Math.hypot(v2x, v2y);
-      if (m1 > 0.4 && m2 > 0.4) {
-        const cosTurn = (v1x * v2x + v1y * v2y) / (m1 * m2);
-        const lead = cosTurn > 0.7 ? 0.65 : cosTurn > 0.2 ? 0.35 : 0.12;
-        const extPt = { ...p2, x: p2.x + v2x * lead, y: p2.y + v2y * lead };
-        const midExt = { ...extPt, x: (prevPt.x + extPt.x) * 0.5, y: (prevPt.y + extPt.y) * 0.5 };
-        renderLiveSegment(predCtx, stroke, lastMid, prevPt, midExt);
-        lastMid = midExt;
-        prevPt = extPt;
+      const ptsArr = stroke.points;
+      if (ptsArr.length >= 3) {
+        const p0 = ptsArr[ptsArr.length - 3];
+        const p1 = ptsArr[ptsArr.length - 2];
+        const p2 = ptsArr[ptsArr.length - 1];
+        const v1x = p1.x - p0.x, v1y = p1.y - p0.y;
+        const v2x = p2.x - p1.x, v2y = p2.y - p1.y;
+        const m1 = Math.hypot(v1x, v1y), m2 = Math.hypot(v2x, v2y);
+        if (m1 > 0.4 && m2 > 0.4) {
+          const cosTurn = (v1x * v2x + v1y * v2y) / (m1 * m2);
+          const lead = cosTurn > 0.7 ? 0.65 : cosTurn > 0.2 ? 0.35 : 0.12;
+          const extX = p2.x + v2x * lead;
+          const extY = p2.y + v2y * lead;
+          if (
+            Math.hypot(extX - prevPt.x, extY - prevPt.y) <= MAX_STEP_DISTANCE_PX &&
+            isInsideLogicalCanvas(extX, extY)
+          ) {
+            const extPt = { ...p2, x: extX, y: extY };
+            const midExt = { ...extPt, x: (prevPt.x + extPt.x) * 0.5, y: (prevPt.y + extPt.y) * 0.5 };
+            renderLiveSegment(predCtx, stroke, lastMid, prevPt, midExt);
+            lastMid = midExt;
+            prevPt = extPt;
+          }
+        }
       }
-    }
-    // Cap off to final predicted tip
+      // Cap off to final predicted tip
       renderLiveSegment(predCtx, stroke, lastMid, prevPt, prevPt);
     },
-    [toWorldPointFast]
+    [isInsideLogicalCanvas, toWorldPointFast]
   );
 
   // Direct DOM update for circular eraser cursor in screen pixels — ZERO React re-renders!
@@ -817,7 +875,12 @@ export function CanvasDrawingLayer({
     const el = containerRef.current;
     if (!el) return;
     const onRaw = (ev: Event) => {
-      if (activeStrokeRef.current) {
+      const pe = ev as PointerEvent;
+      if (
+        isDrawingRef.current &&
+        activePointerIdRef.current !== null &&
+        pe.pointerId === activePointerIdRef.current
+      ) {
         handlePointerMove(ev as unknown as React.PointerEvent<HTMLDivElement>);
       }
     };
@@ -1097,15 +1160,30 @@ export function CanvasDrawingLayer({
   }, [hideCursorRingDirect, onEraseActiveChange, redrawCommittedLayers]);
 
   const cancelActiveDrawForGesture = useCallback(() => {
-    if (activeDrawPointerIdRef.current === null && !activeStrokeRef.current) return;
-    activeStrokeRef.current = null;
+    if (
+      !isDrawingRef.current &&
+      activePointerIdRef.current === null &&
+      activeDrawPointerIdRef.current === null &&
+      !activeStrokeRef.current
+    ) {
+      return;
+    }
+    isDrawingRef.current = false;
+    activePointerIdRef.current = null;
     activeDrawPointerIdRef.current = null;
+    consecutiveJumpCountRef.current = 0;
+    currentPointsRef.current = [];
+    activeStrokeRef.current = null;
     clearLiveCanvasSync();
   }, [clearLiveCanvasSync]);
 
   const finalizeActiveDrawStroke = useCallback(() => {
-    activeDrawPointerIdRef.current = null;
     const finished = activeStrokeRef.current;
+    isDrawingRef.current = false;
+    activePointerIdRef.current = null;
+    activeDrawPointerIdRef.current = null;
+    consecutiveJumpCountRef.current = 0;
+    currentPointsRef.current = [];
     activeStrokeRef.current = null;
     if (rafLiveRef.current !== null) {
       cancelAnimationFrame(rafLiveRef.current);
@@ -1142,12 +1220,22 @@ export function CanvasDrawingLayer({
   }, [clearLiveCanvasSync, clearPredictedCanvasSync, onStrokeComplete]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Smart Palm Rejection: ignore touch events during an active pen stroke or within 450ms of last pen touch
-    if (
+    // 1. Strict Single-Pointer Lock: ignore ANY new pointerdown while a stroke is active
+    if (isDrawingRef.current) {
+      return;
+    }
+
+    // 2. Palm Rejection: record pen timestamp and reject any touch during a pen stroke or within 600ms after pen lift
+    if (e.pointerType === "pen") {
+      const now = Date.now();
+      lastPenTimestampRef.current = now;
+      lastStylusTimeRef.current = now;
+      stylusDownRef.current = true;
+    } else if (
       e.pointerType === "touch" &&
       (stylusDownRef.current ||
-        (lastStylusTimeRef.current > 0 &&
-          Date.now() - lastStylusTimeRef.current < 450))
+        (lastPenTimestampRef.current > 0 &&
+          Date.now() - lastPenTimestampRef.current < PALM_REJECTION_WINDOW_MS))
     ) {
       return;
     }
@@ -1167,11 +1255,6 @@ export function CanvasDrawingLayer({
     getOrInitContexts();
 
     onFocusPage?.(p.pageId);
-
-    if (e.pointerType === "pen") {
-      lastStylusTimeRef.current = Date.now();
-      stylusDownRef.current = true;
-    }
 
     // Track touch pointers for exact 1-tip vs 2-finger pinch/pan vs 3+ back-of-hand erase
     if (e.pointerType === "touch") {
@@ -1195,8 +1278,10 @@ export function CanvasDrawingLayer({
         );
         const radiusScreenPx = computeHandClusterRadiusPx(spread, maxContactSize);
         const pt = toWorldPointFast({ clientX: cx, clientY: cy, pointerType: "touch" });
-        showCursorRingDirect(cx, cy, radiusScreenPx, "hand");
-        applyEraseAt(pt, radiusScreenPx / p.zoom, "hand");
+        if (pt) {
+          showCursorRingDirect(cx, cy, radiusScreenPx, "hand");
+          applyEraseAt(pt, radiusScreenPx / p.zoom, "hand");
+        }
         return;
       }
 
@@ -1208,8 +1293,10 @@ export function CanvasDrawingLayer({
         );
         const radiusScreenPx = computeHandClusterRadiusPx(spread, maxContactSize);
         const pt = toWorldPointFast({ clientX: cx, clientY: cy, pointerType: "touch" });
-        showCursorRingDirect(cx, cy, radiusScreenPx, "hand");
-        applyEraseAt(pt, radiusScreenPx / p.zoom, "hand");
+        if (pt) {
+          showCursorRingDirect(cx, cy, radiusScreenPx, "hand");
+          applyEraseAt(pt, radiusScreenPx / p.zoom, "hand");
+        }
         return;
       }
 
@@ -1249,6 +1336,7 @@ export function CanvasDrawingLayer({
       e.preventDefault();
       e.currentTarget.setPointerCapture?.(e.pointerId);
       const pt = toWorldPointFast(e);
+      if (!pt) return;
       const radiusWorld = radiusScreenPx / p.zoom;
       beginEraseSession(e.pointerId, kind);
       showCursorRingDirect(e.clientX, e.clientY, radiusScreenPx, kind);
@@ -1278,10 +1366,24 @@ export function CanvasDrawingLayer({
 
     if (shouldDraw) {
       e.preventDefault();
+      const firstPoint = toWorldPointFast(e);
+      if (!firstPoint) {
+        if (e.pointerType === "pen") {
+          stylusDownRef.current = false;
+        }
+        return;
+      }
       cancelScheduledLiveClear();
       e.currentTarget.setPointerCapture?.(e.pointerId);
-      const pt = toWorldPointFast(e);
+
+      // Strict Clean Stroke Lifecycle & Single-Pointer Lock
+      isDrawingRef.current = true;
+      activePointerIdRef.current = e.pointerId;
       activeDrawPointerIdRef.current = e.pointerId;
+      consecutiveJumpCountRef.current = 0;
+      const freshPoints: StrokePoint[] = [firstPoint];
+      currentPointsRef.current = freshPoints;
+
       const stroke: StrokeRecord = {
         id: genId("str"),
         pageId: p.pageId,
@@ -1290,7 +1392,7 @@ export function CanvasDrawingLayer({
         color: p.activeColor,
         width: mmToLogicalPx(p.brushWidthMm),
         opacity: p.brushOpacity,
-        points: [pt],
+        points: freshPoints,
         blendMode: p.activeBrush.blendMode,
         layer: p.activeBrush.layer,
         stabilization: p.brushStabilization,
@@ -1306,17 +1408,26 @@ export function CanvasDrawingLayer({
         createdAt: Date.now(),
       };
       activeStrokeRef.current = stroke;
-      initLiveLayerForStroke(stroke, pt);
+      initLiveLayerForStroke(stroke, firstPoint);
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Smart Palm Rejection: ignore touch events during an active pen stroke or within 450ms of last pen touch
+    // 1. Palm Rejection: ignore touch events during an active pen stroke or within 600ms after pen lift
     if (
       e.pointerType === "touch" &&
       (stylusDownRef.current ||
-        (lastStylusTimeRef.current > 0 &&
-          Date.now() - lastStylusTimeRef.current < 450))
+        (lastPenTimestampRef.current > 0 &&
+          Date.now() - lastPenTimestampRef.current < PALM_REJECTION_WINDOW_MS))
+    ) {
+      return;
+    }
+
+    // 2. Strict Single-Pointer Lock during active stroke: immediately reject any non-matching pointerId
+    if (
+      isDrawingRef.current &&
+      activePointerIdRef.current !== null &&
+      e.pointerId !== activePointerIdRef.current
     ) {
       return;
     }
@@ -1345,8 +1456,10 @@ export function CanvasDrawingLayer({
         );
         const radiusScreenPx = computeHandClusterRadiusPx(spread, maxContactSize);
         const pt = toWorldPointFast({ clientX: cx, clientY: cy, pointerType: "touch" });
-        showCursorRingDirect(cx, cy, radiusScreenPx, "hand");
-        applyEraseAt(pt, radiusScreenPx / p.zoom, "hand");
+        if (pt) {
+          showCursorRingDirect(cx, cy, radiusScreenPx, "hand");
+          applyEraseAt(pt, radiusScreenPx / p.zoom, "hand");
+        }
         return;
       }
 
@@ -1426,12 +1539,22 @@ export function CanvasDrawingLayer({
       return;
     }
 
-    const native = e.nativeEvent as PointerEventWithPredictions;
+    const native = (e.nativeEvent ?? e) as PointerEventWithPredictions;
     const coalesced =
       typeof native.getCoalescedEvents === "function"
         ? native.getCoalescedEvents()
-        : [native];
-    const events = coalesced.length > 0 ? coalesced : [native];
+        : [];
+    const events = coalesced.length > 0 ? [...coalesced] : [native];
+    if (coalesced.length > 0 && native) {
+      const lastCoalesced = coalesced[coalesced.length - 1];
+      if (
+        !lastCoalesced ||
+        lastCoalesced.clientX !== native.clientX ||
+        lastCoalesced.clientY !== native.clientY
+      ) {
+        events.push(native);
+      }
+    }
 
     // 2. Handle active standard / single-palm Erase pointer (panning X/Y stays locked!)
     if (
@@ -1457,23 +1580,18 @@ export function CanvasDrawingLayer({
       const radiusWorld = radiusScreenPx / p.zoom;
       showCursorRingDirect(e.clientX, e.clientY, radiusScreenPx, kind);
       for (let i = 0; i < events.length; i++) {
-        applyEraseAt(toWorldPointFast(events[i]), radiusWorld, kind);
+        const pt = toWorldPointFast(events[i]);
+        if (pt) {
+          applyEraseAt(pt, radiusWorld, kind);
+        }
       }
       return;
     }
 
-    // 3. Handle active Draw pointer: O(1) quadratic midpoint smoothing + coalesced + predicted lookahead tail!
+    // 3. Handle active Draw pointer: strict single-pointer match + outlier/spike filter + O(1) quadratic midpoint smoothing
     if (
-      activeStrokeRef.current &&
-      activeDrawPointerIdRef.current !== null &&
-      e.pointerId !== activeDrawPointerIdRef.current &&
-      e.buttons > 0
-    ) {
-      finalizeActiveDrawStroke();
-      return;
-    }
-
-    if (
+      isDrawingRef.current &&
+      activePointerIdRef.current === e.pointerId &&
       activeDrawPointerIdRef.current === e.pointerId &&
       activeStrokeRef.current
     ) {
@@ -1484,19 +1602,31 @@ export function CanvasDrawingLayer({
       const minStepWorld = 0.55 / Math.max(0.5, p.zoom);
 
       for (let i = 0; i < events.length; i++) {
-        const rawPt = toWorldPointFast(events[i]);
+        const ev = events[i];
+        // Reject zero / invalid client coords and out-of-bounds logical canvas coords
+        const rawPt = toWorldPointFast(ev);
         if (!rawPt) continue;
-        const prev = stroke.points[stroke.points.length - 1];
+
+        const pts = currentPointsRef.current;
+        if (pts.length === 0) continue;
+        const prev = pts[pts.length - 1];
         const dist = Math.hypot(rawPt.x - prev.x, rawPt.y - prev.y);
-        const dt = rawPt.timestamp - prev.timestamp;
-        if (dist > 140 && dt < 25) {
-          finalizeActiveDrawStroke();
-          return;
+
+        // Max Step Distance Guard (95px per event): drop single spike; finish stroke on 2 consecutive spikes
+        if (dist > MAX_STEP_DISTANCE_PX) {
+          consecutiveJumpCountRef.current += 1;
+          if (consecutiveJumpCountRef.current >= MAX_CONSECUTIVE_JUMPS) {
+            finalizeActiveDrawStroke();
+            return;
+          }
+          continue;
         }
+
+        consecutiveJumpCountRef.current = 0;
         if (dist < minStepWorld) continue;
 
         const nextPt = smoothNextPoint(prev, rawPt, stab);
-        stroke.points.push(nextPt);
+        pts.push(nextPt);
 
         if (liveCtx) {
           const fromPt = liveMidRef.current ?? prev;
@@ -1548,8 +1678,13 @@ export function CanvasDrawingLayer({
 
   const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "pen") {
-      stylusDownRef.current = false;
-      lastStylusTimeRef.current = Date.now();
+      // Only update pen-lift state when there is no active pen stroke or it matches the active pointerId
+      if (activePointerIdRef.current === null || e.pointerId === activePointerIdRef.current) {
+        stylusDownRef.current = false;
+        const now = Date.now();
+        lastPenTimestampRef.current = now;
+        lastStylusTimeRef.current = now;
+      }
     }
 
     if (e.pointerType === "touch") {
@@ -1587,12 +1722,24 @@ export function CanvasDrawingLayer({
       return;
     }
 
-    if (activeDrawPointerIdRef.current === e.pointerId) {
+    // Strict Single-Pointer Lock: only finish active drawing stroke if pointerId matches
+    if (
+      activePointerIdRef.current !== null &&
+      e.pointerId !== activePointerIdRef.current
+    ) {
+      return;
+    }
+
+    if (isDrawingRef.current || activeDrawPointerIdRef.current === e.pointerId) {
       finalizeActiveDrawStroke();
     }
   };
 
   const handlePointerLeave = () => {
+    if (isDrawingRef.current || activeStrokeRef.current) {
+      stylusDownRef.current = false;
+      finalizeActiveDrawStroke();
+    }
     if (activeErasePointerIdRef.current === null && !handClusterEraseActiveRef.current) {
       hideCursorRingDirect();
     }
@@ -1608,6 +1755,25 @@ export function CanvasDrawingLayer({
         : activeTool === "pen" || activeTool === "highlighter"
           ? "cursor-crosshair"
           : "cursor-text";
+
+  useEffect(() => {
+    const onWindowBlur = () => {
+      stylusDownRef.current = false;
+      if (isDrawingRef.current || activeStrokeRef.current) {
+        finalizeActiveDrawStroke();
+      } else {
+        activePointerIdRef.current = null;
+        activeDrawPointerIdRef.current = null;
+        isDrawingRef.current = false;
+        consecutiveJumpCountRef.current = 0;
+        currentPointsRef.current = [];
+      }
+    };
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [finalizeActiveDrawStroke]);
 
   useEffect(() => {
     const onContextRestored = () => {
