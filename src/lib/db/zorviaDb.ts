@@ -4,6 +4,9 @@ export type PlanType = "FREE" | "VIP" | "VIP_UNLIMITED";
 export type AuthMode = "guest" | "google" | "email";
 export type PageOrientation = "portrait" | "landscape";
 export type PageType = "pdf" | "blank";
+export type PdfWorkspaceMode = "pdf-only" | "surround" | "split";
+export type StrokeCoordSpace = "page" | "workspace";
+export type PdfMarginPatternType = "blank" | "lined" | "grid" | "dots";
 
 export interface PdfDocumentRecord {
   id: string;
@@ -51,6 +54,12 @@ export interface NotebookRecord {
   lastZoom?: number;
   lastPanX?: number;
   lastPanY?: number;
+  lastPdfWorkspaceMode?: PdfWorkspaceMode;
+  lastSplitZoom?: number;
+  lastSplitPanX?: number;
+  lastSplitPanY?: number;
+  lastSplitRatio?: number;
+  lastSplitSwapped?: boolean;
   pageCount: number;
   previewThumbnail?: string;
   createdAt: number;
@@ -91,9 +100,10 @@ export interface PageRecord {
   pdfDocId?: string;
   pdfSourcePageNumber?: number;
   pdfRotation?: number;
+  pdfWorkspaceMode?: PdfWorkspaceMode;
   pdfMarginEnabled?: boolean;
   pdfMarginColor?: string;
-  pdfMarginPattern?: "blank" | "lined" | "grid";
+  pdfMarginPattern?: PdfMarginPatternType;
   pdfMarginSideWidth?: number;
   pdfMarginBottomHeight?: number;
   templateId: string;
@@ -126,6 +136,10 @@ export interface StrokeRecord {
   id: string;
   pageId: string;
   notebookId: string;
+  /** Coordinate space separation: "page" = PDF page-relative; "workspace" = infinite surround/split space */
+  coordSpace?: StrokeCoordSpace;
+  /** Linked logical page number for workspace strokes */
+  workspacePageNumber?: number;
   brushId: string;
   color: string;
   width: number;

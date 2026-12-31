@@ -66,10 +66,10 @@ export function PdfMarginPopover({
           </span>
           <div className="min-w-0">
             <h3 className="text-xs font-extrabold text-[var(--text-primary)] truncate">
-              مساحة الشرح الجانبية
+              خلفية السبورة المحيطة / الجانبية
             </h3>
             <p className="text-[10px] text-[var(--text-muted)] truncate">
-              هوامش يميناً ويساراً وأسفله دون تصغير الـ PDF
+              مساحة لا نهائية في جميع الجهات دون تصغير الـ PDF
             </p>
           </div>
         </div>
@@ -85,7 +85,7 @@ export function PdfMarginPopover({
 
       {/* Live Preview Mini Card */}
       <div
-        className="h-14 rounded-xl border border-black/15 dark:border-white/15 relative overflow-hidden flex items-end justify-center p-1.5"
+        className="h-14 rounded-xl border border-black/15 dark:border-white/15 relative overflow-hidden flex items-center justify-center p-1.5"
         style={{
           backgroundColor: config.color,
           backgroundImage:
@@ -101,20 +101,27 @@ export function PdfMarginPopover({
                   } 1px, transparent 1px), linear-gradient(to bottom, ${
                     isDark ? "rgba(196,181,253,0.24)" : "rgba(51,65,85,0.16)"
                   } 1px, transparent 1px)`
-                : undefined,
-          backgroundSize: config.pattern === "grid" ? "10px 10px" : undefined,
+                : config.pattern === "dots"
+                  ? `radial-gradient(${
+                      isDark ? "rgba(216,180,254,0.4)" : "rgba(51,65,85,0.34)"
+                    } 1px, transparent 1px)`
+                  : undefined,
+          backgroundSize:
+            config.pattern === "grid" || config.pattern === "dots"
+              ? "10px 10px"
+              : undefined,
         }}
       >
-        <div className="w-12 h-full bg-white rounded-t border border-slate-300/80 shadow-sm flex items-center justify-center text-[8px] font-black text-slate-600 -mb-0.5">
+        <div className="w-10 h-10 bg-white rounded border border-slate-300/80 shadow-sm flex items-center justify-center text-[8px] font-black text-slate-600">
           PDF
         </div>
       </div>
 
-      {/* 6 One-Tap Presets: أبيض، كريمي، رمادي فاتح، داكن/ليلي، مسطر، مربعات */}
+      {/* One-Tap Presets */}
       <div className="space-y-1.5">
         <div className="flex items-center gap-1.5 text-[10.5px] font-bold text-[var(--text-secondary)]">
           <Palette className="w-3 h-3 text-emerald-500" />
-          <span>خلفية مساحة الشرح</span>
+          <span>خلفية مساحة الكتابة</span>
         </div>
         <div className="grid grid-cols-3 gap-1.5">
           {PDF_MARGIN_PRESETS.map((preset) => {
@@ -143,8 +150,13 @@ export function PdfMarginPopover({
                         ? "repeating-linear-gradient(to bottom, transparent 0, transparent 4px, rgba(51,65,85,0.35) 4px, rgba(51,65,85,0.35) 5px)"
                         : preset.pattern === "grid"
                           ? "linear-gradient(to right, rgba(51,65,85,0.28) 1px, transparent 1px), linear-gradient(to bottom, rgba(51,65,85,0.28) 1px, transparent 1px)"
-                          : undefined,
-                    backgroundSize: preset.pattern === "grid" ? "5px 5px" : undefined,
+                          : preset.pattern === "dots"
+                            ? "radial-gradient(rgba(51,65,85,0.45) 0.9px, transparent 0.9px)"
+                            : undefined,
+                    backgroundSize:
+                      preset.pattern === "grid" || preset.pattern === "dots"
+                        ? "5px 5px"
+                        : undefined,
                   }}
                 >
                   {selected && (
@@ -163,7 +175,7 @@ export function PdfMarginPopover({
       </div>
 
       {/* Combine Color + Pattern freely */}
-      <div className="grid grid-cols-2 gap-2 pt-0.5">
+      <div className="space-y-2 pt-0.5">
         <div className="space-y-1">
           <div className="text-[9.5px] font-bold text-[var(--text-muted)]">اللون</div>
           <div className="flex items-center gap-1.5">
@@ -175,7 +187,7 @@ export function PdfMarginPopover({
                   type="button"
                   title={c.labelAr}
                   onClick={() => onChange({ enabled: true, color: c.hex.toUpperCase() })}
-                  className={`w-5 h-5 rounded-full border cursor-pointer transition-transform hover:scale-110 ${
+                  className={`w-6 h-6 rounded-full border cursor-pointer transition-transform hover:scale-110 ${
                     active
                       ? "ring-2 ring-emerald-400 border-white scale-110"
                       : "border-black/25 dark:border-white/30"
@@ -188,13 +200,13 @@ export function PdfMarginPopover({
         </div>
         <div className="space-y-1">
           <div className="text-[9.5px] font-bold text-[var(--text-muted)]">النمط</div>
-          <div className="flex items-center gap-1">
+          <div className="grid grid-cols-4 gap-1">
             {PDF_MARGIN_PATTERNS.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => onChange({ enabled: true, pattern: p.id })}
-                className={`flex-1 h-6 rounded-lg text-[9.5px] font-extrabold border cursor-pointer ${
+                className={`h-6 rounded-lg text-[9.5px] font-extrabold border cursor-pointer ${
                   config.pattern === p.id
                     ? "bg-emerald-500/22 border-emerald-400 text-emerald-600 dark:text-emerald-200"
                     : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-emerald-400/40"

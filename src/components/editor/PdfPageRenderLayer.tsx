@@ -15,8 +15,9 @@ import {
   storePdfPageBitmap,
 } from "@/lib/pdf/pdfEngine";
 import {
-  buildMarginBackdropStyle,
+  buildInfiniteSurroundStyle,
   type PdfMarginConfig,
+  type PdfWorkspaceMode,
 } from "@/lib/pdf/pdfMarginConfig";
 import { isDarkPaperColor } from "@/lib/templates/paperTemplates";
 
@@ -27,6 +28,7 @@ export interface PdfPageRenderLayerProps {
   zoom: number;
   adjacentSourcePages?: number[];
   marginConfig?: PdfMarginConfig;
+  workspaceMode?: PdfWorkspaceMode;
   onPageDimensionsDetected?: (
     pageId: string,
     width: number,
@@ -54,6 +56,7 @@ export function PdfPageRenderLayer({
   zoom,
   adjacentSourcePages = [],
   marginConfig,
+  workspaceMode,
   onPageDimensionsDetected,
   onUnlockSuccess,
   onOpenPdfImport,
@@ -345,118 +348,63 @@ export function PdfPageRenderLayer({
     }
   };
 
-  const marginEnabled = Boolean(marginConfig?.enabled);
-  const marginSide = marginEnabled ? marginConfig!.sideWidth : 0;
-  const marginBottom = marginEnabled ? marginConfig!.bottomHeight : 0;
+  const effectiveMode: PdfWorkspaceMode =
+    workspaceMode ?? (marginConfig?.enabled ? "surround" : "pdf-only");
+  const showInfiniteSurround = effectiveMode === "surround";
   const marginColor = marginConfig?.color ?? "#FDF6E3";
   const marginPattern = marginConfig?.pattern ?? "blank";
   const isDarkMargin = isDarkPaperColor(marginColor);
-  const marginStyle = marginEnabled
-    ? buildMarginBackdropStyle(marginColor, marginPattern)
+  const infiniteSurroundStyle = showInfiniteSurround
+    ? buildInfiniteSurroundStyle(marginColor, marginPattern, panX, panY, zoom)
     : undefined;
 
   return (
     <>
-      {/* Layer 1A: Expanded Annotation Margin ("مساحة شرح") behind PDF page — ZERO shrinking of original PDF */}
-      {marginEnabled && (
+      {/* Layer 1A: True Infinite Surround Canvas (NO finite white borders — spans all 4 directions infinitely!) */}
+      {showInfiniteSurround && (
         <div
           data-testid="pdf-expanded-margin-layer"
+          data-workspace-mode="surround"
           aria-hidden="true"
-          className="absolute top-0 left-0 origin-top-left pointer-events-none z-[1]"
-          style={{
-            width: `${page.width}px`,
-            height: `${page.height}px`,
-            transform: `translate(${panX}px, ${panY}px) scale(${zoom})`,
-          }}
+          className="absolute inset-0 pointer-events-none z-[1]"
+          style={infiniteSurroundStyle}
         >
+          {/* Subtle floating directional hint pill locked outside top edge of PDF sheet in world space */}
           <div
-            className="absolute rounded-b-2xl rounded-t-xl shadow-[0_18px_60px_rgba(0,0,0,0.45)] border"
+            className="absolute top-0 left-0 origin-top-left pointer-events-none"
             style={{
-              left: `${-marginSide}px`,
-              top: "0px",
-              width: `${page.width + marginSide * 2}px`,
-              height: `${page.height + marginBottom}px`,
-              borderColor: isDarkMargin
-                ? "rgba(148,163,184,0.28)"
-                : "rgba(15,23,42,0.16)",
-              ...marginStyle,
+              width: `${page.width}px`,
+              height: `${page.height}px`,
+              transform: `translate(${panX}px, ${panY}px) scale(${zoom})`,
             }}
           >
-            {/* Subtle side & bottom writing guide labels in world space */}
+            {/* Soft hairline outline marking the PDF document boundary inside the infinite space */}
             <div
-              className="h-full border-e border-dashed pointer-events-none flex items-start justify-center pt-5"
+              className="absolute -inset-px rounded-[3px] border border-dashed pointer-events-none"
               style={{
-                position: "absolute",
-                left: 0,
-                top: 0,
-                width: `${marginSide}px`,
                 borderColor: isDarkMargin
-                  ? "rgba(148,163,184,0.26)"
-                  : "rgba(71,85,105,0.2)",
+                  ? "rgba(196,181,253,0.34)"
+                  : "rgba(51,65,85,0.22)",
+              }}
+            />
+            <span
+              className="absolute -top-7 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wide select-none whitespace-nowrap"
+              style={{
+                color: isDarkMargin
+                  ? "rgba(226,232,240,0.58)"
+                  : "rgba(51,65,85,0.55)",
+                backgroundColor: isDarkMargin
+                  ? "rgba(15,23,42,0.45)"
+                  : "rgba(255,255,255,0.58)",
+                border: `1px solid ${
+                  isDarkMargin
+                    ? "rgba(148,163,184,0.25)"
+                    : "rgba(15,23,42,0.1)"
+                }`,
               }}
             >
-              <span
-                className="text-[11px] font-bold tracking-wide px-2.5 py-0.5 rounded-full select-none"
-                style={{
-                  color: isDarkMargin ? "rgba(226,232,240,0.4)" : "rgba(51,65,85,0.42)",
-                  backgroundColor: isDarkMargin
-                    ? "rgba(255,255,255,0.05)"
-                    : "rgba(15,23,42,0.04)",
-                }}
-              >
-                مساحة شرح
-              </span>
-            </div>
-
-            <div
-              className="h-full border-s border-dashed pointer-events-none flex items-start justify-center pt-5"
-              style={{
-                position: "absolute",
-                right: 0,
-                top: 0,
-                width: `${marginSide}px`,
-                borderColor: isDarkMargin
-                  ? "rgba(148,163,184,0.26)"
-                  : "rgba(71,85,105,0.2)",
-              }}
-            >
-              <span
-                className="text-[11px] font-bold tracking-wide px-2.5 py-0.5 rounded-full select-none"
-                style={{
-                  color: isDarkMargin ? "rgba(226,232,240,0.4)" : "rgba(51,65,85,0.42)",
-                  backgroundColor: isDarkMargin
-                    ? "rgba(255,255,255,0.05)"
-                    : "rgba(15,23,42,0.04)",
-                }}
-              >
-                مساحة شرح
-              </span>
-            </div>
-
-            <div
-              className="w-full border-t border-dashed pointer-events-none flex items-start justify-center pt-4"
-              style={{
-                position: "absolute",
-                left: 0,
-                top: `${page.height}px`,
-                height: `${marginBottom}px`,
-                borderColor: isDarkMargin
-                  ? "rgba(148,163,184,0.26)"
-                  : "rgba(71,85,105,0.2)",
-              }}
-            >
-              <span
-                className="text-[11px] font-bold tracking-wide px-2.5 py-0.5 rounded-full select-none"
-                style={{
-                  color: isDarkMargin ? "rgba(226,232,240,0.36)" : "rgba(51,65,85,0.38)",
-                  backgroundColor: isDarkMargin
-                    ? "rgba(255,255,255,0.05)"
-                    : "rgba(15,23,42,0.04)",
-                }}
-              >
-                هامش شرح سفلي
-              </span>
-            </div>
+              مساحة كتابة لا نهائية في جميع الجهات
+            </span>
           </div>
         </div>
       )}

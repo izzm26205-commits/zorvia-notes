@@ -15,12 +15,14 @@ import { useLiveQuery } from "dexie-react-hooks";
 import {
   ArrowDown,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUp,
   Bookmark,
   Calculator,
   Check,
   ChevronDown,
+  Columns2,
   Copy,
   Eraser,
   Expand,
@@ -41,6 +43,7 @@ import {
   Plus,
   Presentation,
   Redo2,
+  RotateCcw,
   Share2,
   SlidersHorizontal,
   Sparkles,
@@ -70,6 +73,7 @@ import { PageStrokeThumbnail } from "@/components/editor/PageStrokeThumbnail";
 import { PageTemplateModal } from "@/components/editor/PageTemplateModal";
 import { PaperSettingsPopover } from "@/components/editor/PaperSettingsPopover";
 import { PdfMarginPopover } from "@/components/editor/PdfMarginPopover";
+import { PdfModeSwitcher } from "@/components/editor/PdfModeSwitcher";
 import {
   PdfPageRenderLayer,
   PdfPageThumbnailBg,
@@ -117,6 +121,9 @@ import {
   type PageRecord,
   type PageStampRecord,
   type PageTextBoxRecord,
+  type PdfWorkspaceMode,
+  type StrokeCoordSpace,
+  type StrokePoint,
   type StrokeRecord,
 } from "@/lib/db/zorviaDb";
 import {
@@ -124,8 +131,14 @@ import {
   shareOrDownloadPdfBlob,
 } from "@/lib/pdf/pdfExporter";
 import {
+  buildInfiniteSurroundStyle,
+  classifyStrokeCoordSpace,
+  computeWorkspaceSplitOrigin,
+  isPointOnPdfPage,
+  partitionPageStrokes,
   readDefaultPdfMarginPrefs,
   resolvePdfMarginConfig,
+  resolvePdfWorkspaceMode,
   saveDefaultPdfMarginPrefs,
   type PdfMarginConfig,
 } from "@/lib/pdf/pdfMarginConfig";
@@ -253,9 +266,20 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const [saveState, setSaveState] = useState<"saved" | "saving" | "drawing">(
     "saved"
   );
-  // True vector world-space camera state (zoom: 0.15..6.0, completely unbounded pan in 360°)
+  // True vector world-space camera state (zoom: 0.1..6.0, completely unbounded pan in 360°)
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  // Unified PDF Workspace Mode override (for instant 0ms switching with zero reload)
+  const [pdfWorkspaceModeOverride, setPdfWorkspaceModeOverride] =
+    useState<PdfWorkspaceMode | null>(null);
+  // Independent Split Side-by-Side infinite whiteboard camera & divider state
+  const [splitZoom, setSplitZoom] = useState(1);
+  const [splitPan, setSplitPan] = useState<{ x: number; y: number }>({
+    x: 0,
+    y: 0,
+  });
+  const [splitRatio, setSplitRatio] = useState(0.5);
+  const [splitSwapped, setSplitSwapped] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
   const [dragOverPageId, setDragOverPageId] = useState<string | null>(null);
@@ -295,6 +319,27 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const idbFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didRestoreViewRef = useRef(false);
+  const didInitSplitCamRef = useRef<string | null>(null);
+  const splitCameraRef = useRef({ zoom: 1, panX: 0, panY: 0 });
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const splitBoardRef = useRef<HTMLDivElement>(null);
+  const splitDividerDragRef = useRef<{
+    pointerId: number;
+    axis: "x" | "y";
+  } | null>(null);
+  const lastViewStateRef = useRef<{
+    notebookId: string;
+    pageId: string;
+    zoom: number;
+    panX: number;
+    panY: number;
+    pdfMode: PdfWorkspaceMode;
+    splitZoom: number;
+    splitPanX: number;
+    splitPanY: number;
+    splitRatio: number;
+    splitSwapped: boolean;
+  } | null>(null);
   const exportCancelledRef = useRef(false);
   const pendingWritesRef = useRef<
     Map<
@@ -518,6 +563,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         activePage.pdfBackgroundDataUrl)
   );
 
+  const activePdfWorkspaceMode = useMemo<PdfWorkspaceMode>(() => {
+    if (!activePage || !activePageIsPdf) return "pdf-only";
+    if (pdfWorkspaceModeOverride) return pdfWorkspaceModeOverride;
+    return resolvePdfWorkspaceMode(activePage, notebook);
+  }, [activePage, activePageIsPdf, notebook, pdfWorkspaceModeOverride]);
+
   const activePdfMarginConfig = useMemo<PdfMarginConfig>(
     () =>
       activePage
@@ -563,9 +614,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     return neighbors;
   }, [activePage, pages]);
 
-  // Restore last active page & zoom/pan (or fit PDF page cleanly on first open)
+  // Restore last active page, PDF workspace mode & zoom/pan (both PDF and split whiteboard)
   useEffect(() => {
     didRestoreViewRef.current = false;
+    didInitSplitCamRef.current = null;
+    queueMicrotask(() => {
+      setPdfWorkspaceModeOverride(null);
+    });
   }, [notebookId]);
 
   useEffect(() => {
@@ -590,11 +645,62 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           targetPage.pdfDocId ||
           targetPage.pdfBackgroundDataUrl)
     );
+    const restoredMode = isTargetPdf
+      ? resolvePdfWorkspaceMode(targetPage, notebook)
+      : "pdf-only";
+
+    const hasSavedSplit =
+      typeof notebook.lastSplitZoom === "number" &&
+      Number.isFinite(notebook.lastSplitZoom) &&
+      notebook.lastSplitZoom >= MIN_ZOOM &&
+      notebook.lastSplitZoom <= MAX_ZOOM;
+
+    const restoredSplitRatio =
+      typeof notebook.lastSplitRatio === "number" &&
+      Number.isFinite(notebook.lastSplitRatio) &&
+      notebook.lastSplitRatio >= 0.25 &&
+      notebook.lastSplitRatio <= 0.75
+        ? notebook.lastSplitRatio
+        : 0.5;
+    const restoredSplitSwapped = Boolean(notebook.lastSplitSwapped);
 
     queueMicrotask(() => {
       if (targetPage) {
         setActivePageId(targetPage.id);
         setPageJumpDraft(String(targetPage.pageNumber));
+      }
+      if (isTargetPdf) {
+        setPdfWorkspaceModeOverride(restoredMode);
+        setSplitRatio(restoredSplitRatio);
+        setSplitSwapped(restoredSplitSwapped);
+        if (hasSavedSplit && typeof notebook.lastSplitZoom === "number") {
+          const sx =
+            typeof notebook.lastSplitPanX === "number" &&
+            Number.isFinite(notebook.lastSplitPanX)
+              ? notebook.lastSplitPanX
+              : 0;
+          const sy =
+            typeof notebook.lastSplitPanY === "number" &&
+            Number.isFinite(notebook.lastSplitPanY)
+              ? notebook.lastSplitPanY
+              : 0;
+          splitCameraRef.current = {
+            zoom: notebook.lastSplitZoom,
+            panX: sx,
+            panY: sy,
+          };
+          setSplitZoom(notebook.lastSplitZoom);
+          setSplitPan({ x: sx, y: sy });
+          if (targetPage) didInitSplitCamRef.current = targetPage.id;
+        } else if (targetPage) {
+          const origin = computeWorkspaceSplitOrigin(targetPage.width);
+          const initPanX = Math.round(36 - origin.x);
+          const initPanY = 72;
+          splitCameraRef.current = { zoom: 1, panX: initPanX, panY: initPanY };
+          setSplitZoom(1);
+          setSplitPan({ x: initPanX, y: initPanY });
+          didInitSplitCamRef.current = targetPage.id;
+        }
       }
 
       if (hasSavedZoom && typeof notebook.lastZoom === "number") {
@@ -621,6 +727,11 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     });
   }, [notebook, pages, requestedPageId, viewportSize.width, viewportSize.height]);
 
+  // Keep split camera ref synchronized
+  useEffect(() => {
+    splitCameraRef.current = { zoom: splitZoom, panX: splitPan.x, panY: splitPan.y };
+  }, [splitPan.x, splitPan.y, splitZoom]);
+
   // Keep direct page-jump input synchronized with current page number
   const activePageNumber = activePage?.pageNumber;
   useEffect(() => {
@@ -630,27 +741,100 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     });
   }, [activePageNumber]);
 
-  // Debounced IndexedDB autosave of last active page & zoom/pan
+  // Clear local mode override when navigating between pages so each page honors its saved mode if set
+  const activePageIdForSync = activePage?.id;
+  useEffect(() => {
+    if (!activePageIdForSync || !activePageIsPdf || !didRestoreViewRef.current) return;
+    if (didInitSplitCamRef.current === activePageIdForSync) return;
+    const origin = computeWorkspaceSplitOrigin(activePage?.width ?? 794);
+    const nextPanX = Math.round(36 - origin.x);
+    const nextPanY = 72;
+    didInitSplitCamRef.current = activePageIdForSync;
+    splitCameraRef.current = { zoom: 1, panX: nextPanX, panY: nextPanY };
+    queueMicrotask(() => {
+      setSplitZoom(1);
+      setSplitPan({ x: nextPanX, y: nextPanY });
+    });
+  }, [activePage?.width, activePageIdForSync, activePageIsPdf]);
+
+  const flushPendingViewState = useCallback(() => {
+    if (viewSaveTimerRef.current) {
+      clearTimeout(viewSaveTimerRef.current);
+      viewSaveTimerRef.current = null;
+    }
+    const snap = lastViewStateRef.current;
+    if (!snap) return;
+    saveNotebookViewState(snap.notebookId, {
+      lastActivePageId: snap.pageId,
+      lastZoom: Number(snap.zoom.toFixed(4)),
+      lastPanX: Math.round(snap.panX),
+      lastPanY: Math.round(snap.panY),
+      lastPdfWorkspaceMode: snap.pdfMode,
+      lastSplitZoom: Number(snap.splitZoom.toFixed(4)),
+      lastSplitPanX: Math.round(snap.splitPanX),
+      lastSplitPanY: Math.round(snap.splitPanY),
+      lastSplitRatio: Number(snap.splitRatio.toFixed(3)),
+      lastSplitSwapped: snap.splitSwapped,
+    }).catch(() => {});
+  }, []);
+
+  // Debounced IndexedDB autosave of active page, mode, PDF camera, and split whiteboard camera
   useEffect(() => {
     if (!didRestoreViewRef.current || !notebook || !activePage) return;
+    lastViewStateRef.current = {
+      notebookId: notebook.id,
+      pageId: activePage.id,
+      zoom,
+      panX: pan.x,
+      panY: pan.y,
+      pdfMode: activePdfWorkspaceMode,
+      splitZoom,
+      splitPanX: splitPan.x,
+      splitPanY: splitPan.y,
+      splitRatio,
+      splitSwapped,
+    };
     if (viewSaveTimerRef.current) clearTimeout(viewSaveTimerRef.current);
     viewSaveTimerRef.current = setTimeout(() => {
-      saveNotebookViewState(notebook.id, {
-        lastActivePageId: activePage.id,
-        lastZoom: Number(zoom.toFixed(4)),
-        lastPanX: Math.round(pan.x),
-        lastPanY: Math.round(pan.y),
-      }).catch(() => {});
+      flushPendingViewState();
     }, 450);
     return () => {
       if (viewSaveTimerRef.current) clearTimeout(viewSaveTimerRef.current);
     };
-  }, [notebook, activePage, zoom, pan.x, pan.y]);
+  }, [
+    notebook,
+    activePage,
+    zoom,
+    pan.x,
+    pan.y,
+    activePdfWorkspaceMode,
+    splitZoom,
+    splitPan.x,
+    splitPan.y,
+    splitRatio,
+    splitSwapped,
+    flushPendingViewState,
+  ]);
 
   const activePageStrokes = useMemo(() => {
     if (!activePage) return [];
     return optimisticStrokes[activePage.id] ?? strokesByPage[activePage.id] ?? [];
   }, [activePage, optimisticStrokes, strokesByPage]);
+
+  // Separate PDF page-relative strokes from infinite surround/split workspace strokes
+  const {
+    pageStrokes: activePageSpaceStrokes,
+    workspaceStrokes: activeWorkspaceSpaceStrokes,
+  } = useMemo(() => {
+    if (!activePage || !activePageIsPdf) {
+      return { pageStrokes: activePageStrokes, workspaceStrokes: [] as StrokeRecord[] };
+    }
+    return partitionPageStrokes(
+      activePageStrokes,
+      activePage.width,
+      activePage.height
+    );
+  }, [activePage, activePageIsPdf, activePageStrokes]);
 
   const userPlan = normalizePlanType(userProfile?.plan_type);
 
@@ -813,15 +997,17 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     }, IDB_DEBOUNCE_MS);
   }, [flushPendingStrokeWrites]);
 
-  // Flush pending debounced IndexedDB writes if user leaves tab or unmounts editor
+  // Flush pending debounced IndexedDB writes & view state if user leaves tab or unmounts editor
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
         flushPendingStrokeWrites().catch(() => {});
+        flushPendingViewState();
       }
     };
     const onBeforeUnload = () => {
       flushPendingStrokeWrites().catch(() => {});
+      flushPendingViewState();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("beforeunload", onBeforeUnload);
@@ -833,8 +1019,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         zoomAnimRafRef.current = null;
       }
       flushPendingStrokeWrites().catch(() => {});
+      flushPendingViewState();
     };
-  }, [flushPendingStrokeWrites]);
+  }, [flushPendingStrokeWrites, flushPendingViewState]);
 
   const handleStrokeComplete = useCallback(
     (pageId: string, stroke: StrokeRecord) => {
@@ -877,23 +1064,44 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       deletedIds: string[],
       upsertedStrokes: StrokeRecord[],
       recordHistory: boolean,
-      historySnapshot?: StrokeRecord[]
+      historySnapshot?: StrokeRecord[],
+      scope: "all" | StrokeCoordSpace = "all"
     ) => {
       if (!notebook) return;
-      const prev =
-        historySnapshot ??
+      const fullCurrent =
         optimisticStrokesRef.current[pageId] ??
         strokesByPageRef.current[pageId] ??
         [];
+      const targetPage = pages.find((p) => p.id === pageId);
+      const pw = targetPage?.width ?? 794;
+      const ph = targetPage?.height ?? 1123;
+
+      let mergedNext = nextStrokes;
+      let mergedSnapshot = historySnapshot ?? fullCurrent;
+
+      if (scope !== "all" && targetPage) {
+        const untouchedOther = fullCurrent.filter(
+          (s) => classifyStrokeCoordSpace(s, pw, ph) !== scope
+        );
+        mergedNext = [...untouchedOther, ...nextStrokes].sort(
+          (a, b) => a.createdAt - b.createdAt
+        );
+        if (historySnapshot) {
+          mergedSnapshot = [...untouchedOther, ...historySnapshot].sort(
+            (a, b) => a.createdAt - b.createdAt
+          );
+        }
+      }
+
       if (recordHistory) {
-        pushUndoSnapshot(pageId, prev);
+        pushUndoSnapshot(pageId, mergedSnapshot);
       }
 
       optimisticStrokesRef.current = {
         ...optimisticStrokesRef.current,
-        [pageId]: nextStrokes,
+        [pageId]: mergedNext,
       };
-      setOptimisticStrokes((map) => ({ ...map, [pageId]: nextStrokes }));
+      setOptimisticStrokes((map) => ({ ...map, [pageId]: mergedNext }));
 
       let batch = pendingWritesRef.current.get(pageId);
       if (!batch) {
@@ -916,7 +1124,51 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       setSaveState("saving");
       scheduleDebouncedStrokeFlush();
     },
-    [notebook, pushUndoSnapshot, scheduleDebouncedStrokeFlush]
+    [notebook, pages, pushUndoSnapshot, scheduleDebouncedStrokeFlush]
+  );
+
+  const handlePageSpaceStrokesMutated = useCallback(
+    (
+      pageId: string,
+      nextStrokes: StrokeRecord[],
+      deletedIds: string[],
+      upsertedStrokes: StrokeRecord[],
+      recordHistory: boolean,
+      historySnapshot?: StrokeRecord[]
+    ) => {
+      handleStrokesMutated(
+        pageId,
+        nextStrokes,
+        deletedIds,
+        upsertedStrokes,
+        recordHistory,
+        historySnapshot,
+        "page"
+      );
+    },
+    [handleStrokesMutated]
+  );
+
+  const handleWorkspaceSpaceStrokesMutated = useCallback(
+    (
+      pageId: string,
+      nextStrokes: StrokeRecord[],
+      deletedIds: string[],
+      upsertedStrokes: StrokeRecord[],
+      recordHistory: boolean,
+      historySnapshot?: StrokeRecord[]
+    ) => {
+      handleStrokesMutated(
+        pageId,
+        nextStrokes,
+        deletedIds,
+        upsertedStrokes,
+        recordHistory,
+        historySnapshot,
+        "workspace"
+      );
+    },
+    [handleStrokesMutated]
   );
 
   const handleUndo = useCallback(async () => {
@@ -1158,6 +1410,39 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         e.preventDefault();
         return;
       }
+      const target = e.target as HTMLElement | null;
+      const inSplitBoard =
+        splitBoardRef.current && target && splitBoardRef.current.contains(target);
+
+      if (inSplitBoard && splitBoardRef.current) {
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          if (!canvasLocked) {
+            const rect = splitBoardRef.current.getBoundingClientRect();
+            const ax = e.clientX - rect.left;
+            const ay = e.clientY - rect.top;
+            const factor = Math.exp(-e.deltaY * 0.0022);
+            const prev = splitCameraRef.current;
+            const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, prev.zoom * factor));
+            const wx = (ax - prev.panX) / prev.zoom;
+            const wy = (ay - prev.panY) / prev.zoom;
+            const nextPanX = ax - wx * nextZoom;
+            const nextPanY = ay - wy * nextZoom;
+            splitCameraRef.current = { zoom: nextZoom, panX: nextPanX, panY: nextPanY };
+            setSplitZoom(nextZoom);
+            setSplitPan({ x: nextPanX, y: nextPanY });
+          }
+        } else {
+          e.preventDefault();
+          const prev = splitCameraRef.current;
+          const nextPanX = prev.panX - e.deltaX;
+          const nextPanY = prev.panY - e.deltaY;
+          splitCameraRef.current = { ...prev, panX: nextPanX, panY: nextPanY };
+          setSplitPan({ x: nextPanX, y: nextPanY });
+        }
+        return;
+      }
+
       cancelZoomAnimation();
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
@@ -1208,6 +1493,44 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       }
     },
     [applyCameraZoomAt, cancelZoomAnimation, canvasLocked, viewportSize.height, viewportSize.width]
+  );
+
+  // Independent pinch/pan handler for the Split Side-by-Side Infinite Whiteboard pane
+  const handleSplitPinchTransform = useCallback(
+    (delta: {
+      scaleFactor?: number;
+      dx?: number;
+      dy?: number;
+      anchorX?: number;
+      anchorY?: number;
+    }) => {
+      if (isErasingRef.current) return;
+      const dx = delta.dx ?? 0;
+      const dy = delta.dy ?? 0;
+      const prev = splitCameraRef.current;
+      if (delta.scaleFactor && !canvasLocked) {
+        const rect = splitBoardRef.current?.getBoundingClientRect();
+        const ax = delta.anchorX ?? (rect?.width ?? 400) * 0.5;
+        const ay = delta.anchorY ?? (rect?.height ?? 400) * 0.5;
+        const nextZoom = Math.max(
+          MIN_ZOOM,
+          Math.min(MAX_ZOOM, prev.zoom * delta.scaleFactor)
+        );
+        const wx = (ax - prev.panX) / prev.zoom;
+        const wy = (ay - prev.panY) / prev.zoom;
+        const nextPanX = ax - wx * nextZoom + dx;
+        const nextPanY = ay - wy * nextZoom + dy;
+        splitCameraRef.current = { zoom: nextZoom, panX: nextPanX, panY: nextPanY };
+        setSplitZoom(nextZoom);
+        setSplitPan({ x: nextPanX, y: nextPanY });
+      } else if (dx || dy) {
+        const nextPanX = prev.panX + dx;
+        const nextPanY = prev.panY + dy;
+        splitCameraRef.current = { ...prev, panX: nextPanX, panY: nextPanY };
+        setSplitPan({ x: nextPanX, y: nextPanY });
+      }
+    },
+    [canvasLocked]
   );
 
   const handleNoteChange = (pageId: string, value: string) => {
@@ -1399,6 +1722,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     setExportState({ active: true, pct: 2, label: "جاري تجهيز ملف PDF المدمج..." });
     try {
       await flushPendingStrokeWrites();
+      flushPendingViewState();
       const result = await exportNotebookToAnnotatedPdf({
         notebookId: notebook.id,
         notebookTitle: notebook.title,
@@ -1784,50 +2108,137 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     []
   );
 
-  const handleTogglePdfMargin = useCallback(async () => {
-    if (!activePage || !activePageIsPdf) return;
-    const nextEnabled = !activePdfMarginConfig.enabled;
-    if (nextEnabled) {
+  const handleSwitchPdfWorkspaceMode = useCallback(
+    (nextMode: PdfWorkspaceMode) => {
+      if (!activePage || !activePageIsPdf) return;
+      // 0ms instant switch: NEVER closes the document, resets PDF zoom, or loses ink!
+      setPdfWorkspaceModeOverride(nextMode);
       const defaults = readDefaultPdfMarginPrefs();
       const resolvedColor = activePage.pdfMarginColor ?? defaults.color;
       const resolvedPattern = activePage.pdfMarginPattern ?? defaults.pattern;
       const resolvedSide = activePage.pdfMarginSideWidth ?? defaults.sideWidth;
       const resolvedBottom =
         activePage.pdfMarginBottomHeight ?? defaults.bottomHeight;
-      await updatePage(activePage.id, {
-        pdfMarginEnabled: true,
-        pdfMarginColor: resolvedColor,
-        pdfMarginPattern: resolvedPattern,
-        pdfMarginSideWidth: resolvedSide,
-        pdfMarginBottomHeight: resolvedBottom,
-      });
-      // Center viewport gently without shrinking original PDF page resolution or size
-      const nextZoom = cameraRef.current.zoom;
-      const centeredX = Math.round(
-        (viewportSize.width - activePage.width * nextZoom) * 0.5
-      );
-      const nextPanY = Math.max(58, Math.min(cameraRef.current.panY, 108));
-      cameraRef.current = { zoom: nextZoom, panX: centeredX, panY: nextPanY };
-      setPan({ x: centeredX, y: nextPanY });
-      showToast("تم تفعيل مساحة الشرح الجانبية (يميناً ويساراً وأسفل الصفحة)");
-    } else {
-      await updatePage(activePage.id, { pdfMarginEnabled: false });
-      setPdfMarginPopoverOpen(false);
-      showToast("تم إخفاء مساحة الشرح الجانبية مع حفظ رسوماتك");
-    }
-  }, [
-    activePage,
-    activePageIsPdf,
-    activePdfMarginConfig.enabled,
-    showToast,
-    viewportSize.width,
-  ]);
+
+      if (nextMode === "split" && didInitSplitCamRef.current !== activePage.id) {
+        const origin = computeWorkspaceSplitOrigin(activePage.width);
+        const initPanX = Math.round(36 - origin.x);
+        const initPanY = 72;
+        didInitSplitCamRef.current = activePage.id;
+        splitCameraRef.current = { zoom: 1, panX: initPanX, panY: initPanY };
+        setSplitZoom(1);
+        setSplitPan({ x: initPanX, y: initPanY });
+      }
+
+      // Persist asynchronously in background (zero blocking on drawing or UI!)
+      updatePage(activePage.id, {
+        pdfWorkspaceMode: nextMode,
+        pdfMarginEnabled: nextMode !== "pdf-only",
+        ...(nextMode !== "pdf-only"
+          ? {
+              pdfMarginColor: resolvedColor,
+              pdfMarginPattern: resolvedPattern,
+              pdfMarginSideWidth: resolvedSide,
+              pdfMarginBottomHeight: resolvedBottom,
+            }
+          : {}),
+      }).catch(() => {});
+
+      if (notebook) {
+        saveNotebookViewState(notebook.id, {
+          lastPdfWorkspaceMode: nextMode,
+        }).catch(() => {});
+      }
+
+      if (nextMode === "pdf-only") {
+        setPdfMarginPopoverOpen(false);
+        showToast("وضع PDF فقط (تم حفظ كتابات السبورة في الخلفية)");
+      } else if (nextMode === "surround") {
+        showToast("وضع PDF + السبورة المحيطة اللانهائية في جميع الجهات");
+      } else {
+        showToast("وضع PDF جانبي + السبورة الحرة");
+      }
+    },
+    [activePage, activePageIsPdf, notebook, showToast]
+  );
+
+  const handleResetSplitWhiteboardView = useCallback(() => {
+    if (!activePage) return;
+    const origin = computeWorkspaceSplitOrigin(activePage.width);
+    const nextPanX = Math.round(36 - origin.x);
+    const nextPanY = 72;
+    splitCameraRef.current = { zoom: 1, panX: nextPanX, panY: nextPanY };
+    setSplitZoom(1);
+    setSplitPan({ x: nextPanX, y: nextPanY });
+    showToast("تمت إعادة تمركز السبورة الجانبية");
+  }, [activePage, showToast]);
+
+  const handleSplitDividerPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const isVerticalStack =
+        typeof window !== "undefined" && window.innerWidth < 768;
+      splitDividerDragRef.current = {
+        pointerId: e.pointerId,
+        axis: isVerticalStack ? "y" : "x",
+      };
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    },
+    []
+  );
+
+  const handleSplitDividerPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = splitDividerDragRef.current;
+      const container = splitContainerRef.current;
+      if (!drag || drag.pointerId !== e.pointerId || !container) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = container.getBoundingClientRect();
+      if (drag.axis === "y") {
+        const raw = (e.clientY - rect.top) / Math.max(1, rect.height);
+        setSplitRatio(Math.max(0.28, Math.min(0.72, raw)));
+      } else {
+        const raw = (e.clientX - rect.left) / Math.max(1, rect.width);
+        // Respect RTL direction so dragging divider tracks the finger naturally
+        const logical = isRTL ? 1 - raw : raw;
+        setSplitRatio(Math.max(0.28, Math.min(0.72, logical)));
+      }
+    },
+    [isRTL]
+  );
+
+  const handleSplitDividerPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = splitDividerDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      e.stopPropagation();
+      splitDividerDragRef.current = null;
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    },
+    []
+  );
+
+  const handleTogglePdfMargin = useCallback(async () => {
+    if (!activePage || !activePageIsPdf) return;
+    const nextMode: PdfWorkspaceMode =
+      activePdfWorkspaceMode === "pdf-only" ? "surround" : "pdf-only";
+    handleSwitchPdfWorkspaceMode(nextMode);
+  }, [activePage, activePageIsPdf, activePdfWorkspaceMode, handleSwitchPdfWorkspaceMode]);
 
   const handleUpdatePdfMargin = useCallback(
     async (patch: Partial<PdfMarginConfig>) => {
       if (!activePage || !activePageIsPdf) return;
       const updates: Partial<PageRecord> = {};
-      if (patch.enabled !== undefined) updates.pdfMarginEnabled = patch.enabled;
+      if (patch.enabled !== undefined) {
+        updates.pdfMarginEnabled = patch.enabled;
+        if (patch.enabled && activePdfWorkspaceMode === "pdf-only") {
+          setPdfWorkspaceModeOverride("surround");
+          updates.pdfWorkspaceMode = "surround";
+        }
+      }
       if (patch.color !== undefined) updates.pdfMarginColor = patch.color.toUpperCase();
       if (patch.pattern !== undefined) updates.pdfMarginPattern = patch.pattern;
       if (patch.sideWidth !== undefined) updates.pdfMarginSideWidth = patch.sideWidth;
@@ -1841,20 +2252,21 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       });
       await updatePage(activePage.id, updates);
     },
-    [activePage, activePageIsPdf]
+    [activePage, activePageIsPdf, activePdfWorkspaceMode]
   );
 
   const handleApplyPdfMarginAll = useCallback(async () => {
     if (!notebook || !activePage) return;
     const count = await applyPdfMarginSettingsToAllPdfPages(notebook.id, {
-      pdfMarginEnabled: activePdfMarginConfig.enabled,
+      pdfWorkspaceMode: activePdfWorkspaceMode,
+      pdfMarginEnabled: activePdfWorkspaceMode !== "pdf-only",
       pdfMarginColor: activePdfMarginConfig.color,
       pdfMarginPattern: activePdfMarginConfig.pattern,
       pdfMarginSideWidth: activePdfMarginConfig.sideWidth,
       pdfMarginBottomHeight: activePdfMarginConfig.bottomHeight,
     });
-    showToast(`تم تطبيق إعدادات مساحة الشرح على ${count} صفحة PDF`);
-  }, [activePage, activePdfMarginConfig, notebook, showToast]);
+    showToast(`تم تطبيق نمط العرض والخلفية على ${count} صفحة PDF`);
+  }, [activePage, activePdfMarginConfig, activePdfWorkspaceMode, notebook, showToast]);
 
   const handleFitPdfWithMargins = useCallback(() => {
     if (!activePage || !activePageIsPdf) return;
@@ -2403,56 +2815,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         <Zap className="w-[18px] h-[18px]" />
       </button>
 
-      {/* Expanded Margin ("مساحة شرح") toggle + color picker trigger for PDF pages */}
+      {/* Unified 3-Mode PDF Workspace Switcher (PDF Only / Infinite Surround / Split Side-by-Side) */}
       {activePageIsPdf && (
-        <div
-          className={`inline-flex items-center shrink-0 rounded-full overflow-hidden border transition-all ${
-            activePdfMarginConfig.enabled
-              ? "border-emerald-400/70 bg-emerald-500/20 shadow-[0_0_12px_rgba(16,185,129,0.28)]"
-              : "border-[var(--border-subtle)] bg-[var(--bg-input)]"
-          } ${vertical ? "flex-col rounded-2xl w-9" : "h-8"}`}
-        >
-          <button
-            type="button"
-            data-testid="pdf-margin-toggle"
-            aria-pressed={activePdfMarginConfig.enabled}
-            onClick={handleTogglePdfMargin}
-            title="تفعيل أو إخفاء مساحة الشرح الجانبية حول صفحة PDF"
-            className={`flex items-center justify-center gap-1 font-extrabold cursor-pointer transition-colors ${
-              vertical
-                ? "w-9 h-8"
-                : "h-full px-2.5 text-[10.5px] whitespace-nowrap"
-            } ${
-              activePdfMarginConfig.enabled
-                ? "text-emerald-700 dark:text-emerald-200"
-                : "text-[var(--text-primary)] hover:text-emerald-500"
-            }`}
-          >
-            <Expand className="w-3.5 h-3.5 shrink-0" />
-            {!vertical && <span>مساحة شرح</span>}
-          </button>
-
-          <button
-            type="button"
-            data-testid="pdf-margin-picker-trigger"
-            onClick={() => {
-              setOpenPopover("none");
-              setPdfMarginPopoverOpen((v) => !v);
-            }}
-            title="تغيير لون ونمط خلفية مساحة الشرح الجانبية"
-            aria-label="لون خلفية مساحة الشرح"
-            className={`flex items-center justify-center cursor-pointer transition-colors ${
-              vertical
-                ? "w-9 h-6 border-t border-emerald-400/30"
-                : "h-full px-1.5 border-s border-black/10 dark:border-white/15 hover:bg-emerald-500/15"
-            }`}
-          >
-            <span
-              className="w-3.5 h-3.5 rounded-full border border-black/25 dark:border-white/60 shadow-sm shrink-0"
-              style={{ backgroundColor: activePdfMarginConfig.color }}
-            />
-          </button>
-        </div>
+        <PdfModeSwitcher
+          mode={activePdfWorkspaceMode}
+          surroundColor={activePdfMarginConfig.color}
+          vertical={vertical}
+          onChangeMode={handleSwitchPdfWorkspaceMode}
+          onOpenBackgroundPicker={() => {
+            setOpenPopover("none");
+            setPdfMarginPopoverOpen((v) => !v);
+          }}
+        />
       )}
 
       {/* Thickness Quick Pill */}
@@ -3179,6 +3553,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         <main
           ref={viewportRef}
           data-testid="infinite-canvas-viewport"
+          data-pdf-workspace-mode={activePageIsPdf ? activePdfWorkspaceMode : "notebook"}
           onContextMenu={(e) => e.preventDefault()}
           className="flex-1 min-w-0 relative overflow-hidden p-0 zorvia-ink-viewport"
           style={{
@@ -3187,37 +3562,16 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             WebkitUserSelect: "none",
             WebkitTouchCallout: "none",
             backgroundColor: activePageIsPdf
-              ? theme === "dark"
-                ? "#141824"
-                : "#dce3ec"
+              ? activePdfWorkspaceMode === "surround"
+                ? activePdfMarginConfig.color
+                : theme === "dark"
+                  ? "#141824"
+                  : "#dce3ec"
               : (effectivePaperBg ??
                 getTemplateById(activePage?.templateId ?? notebook.templateId).defaultBg ??
                 "#FFFFFF"),
           }}
         >
-          {/* Layer 1: PDF Page Rendering Layer OR Seamless Infinite 360° Vector Paper Pattern */}
-          {activePage &&
-            (activePageIsPdf ? (
-              <PdfPageRenderLayer
-                page={activePage}
-                panX={pan.x}
-                panY={pan.y}
-                zoom={zoom}
-                adjacentSourcePages={adjacentPdfSourcePages}
-                marginConfig={activePdfMarginConfig}
-                onPageDimensionsDetected={handlePageDimensionsDetected}
-                onOpenPdfImport={() => setPdfModalOpen(true)}
-              />
-            ) : (
-              <PaperBackgroundLayer
-                templateId={activePage.templateId}
-                backgroundColor={effectivePaperBg}
-                spacingMm={activePage.paperSpacingMm}
-                lineOpacity={activePage.paperLineOpacity}
-                patternTransform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}
-              />
-            ))}
-
           {/* Top Horizontal Docked Toolbar (GPU-locked zero-jitter chrome, above Floating Pen z-60) */}
           {!isLeftDock && (
             <div
@@ -3229,238 +3583,526 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             </div>
           )}
 
-
-          {/* Active Text Tool Hint Chip */}
-          {activeTool === "text" && (
+          {/* MODE 3: SPLIT SIDE-BY-SIDE (PDF on one half + Infinite Whiteboard on the other half) */}
+          {activePage && activePageIsPdf && activePdfWorkspaceMode === "split" ? (
             <div
-              data-testid="text-tool-hint"
-              className="fixed top-[102px] left-1/2 -translate-x-1/2 z-[41] px-3 py-1 rounded-full bg-violet-500/20 border border-violet-400/50 text-violet-700 dark:text-violet-200 text-[10.5px] font-bold flex items-center gap-1.5 shadow-sm backdrop-blur-md pointer-events-none"
+              ref={splitContainerRef}
+              data-testid="pdf-split-workspace"
+              className={`absolute inset-0 flex flex-col ${
+                splitSwapped ? "md:flex-row-reverse" : "md:flex-row"
+              } overflow-hidden`}
             >
-              <Type className="w-3.5 h-3.5" />
-              <span>{t.editor.canvas.textToolHint}</span>
-            </div>
-          )}
-
-          {/* Bookmark Label Inline Popover */}
-          {bookmarkEditorOpen && activePage?.isBookmarked && (
-            <div
-              data-testid="bookmark-editor-popover"
-              className="zorvia-glass rounded-2xl px-3 py-2 flex items-center gap-2 border border-amber-400/45 shadow-lg max-w-md w-full shrink-0 fixed top-[104px] left-1/2 -translate-x-1/2 z-[42]"
-            >
-              <Bookmark className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0" />
-              <input
-                type="text"
-                autoFocus
-                value={bookmarkDraft}
-                onChange={(e) => setBookmarkDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleSaveBookmarkLabel();
-                  if (e.key === "Escape") setBookmarkEditorOpen(false);
-                }}
-                placeholder={t.editor.bookmarkLabelPrompt}
-                className="flex-1 bg-transparent outline-none text-xs font-medium text-[var(--text-primary)]"
-              />
-              <button
-                type="button"
-                onClick={handleSaveBookmarkLabel}
-                className="w-7 h-7 rounded-full bg-amber-500 text-white flex items-center justify-center cursor-pointer"
-              >
-                <Check className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setBookmarkEditorOpen(false)}
-                className="w-7 h-7 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Active Page Bookmark Ribbon */}
-          {activePage?.isBookmarked && (
-            <button
-              type="button"
-              onClick={() => {
-                setBookmarkDraft(
-                  activePage.bookmarkLabel ??
-                    `${t.editor.pageLabel} ${activePage.pageNumber}`
-                );
-                setBookmarkEditorOpen(true);
-              }}
-              title={activePage.bookmarkLabel || t.editor.bookmarked}
-              className="absolute top-0 end-6 z-30 px-2.5 pt-2 pb-3 rounded-b-xl bg-amber-500 text-white shadow-lg flex items-center gap-1 text-[10px] font-bold cursor-pointer"
-            >
-              <Bookmark className="w-3 h-3 fill-white" />
-              {activePage.bookmarkLabel && (
-                <span className="max-w-[120px] truncate">
-                  {activePage.bookmarkLabel}
-                </span>
-              )}
-            </button>
-          )}
-
-          {/* Full-Viewport Tap-to-Place Text Overlay when Text Tool (T) is active */}
-          {activePage && activeTool === "text" && !spacePressed && (
-            <div
-              data-testid="text-placement-overlay"
-              onClick={(e) => {
-                const target = e.target as HTMLElement | null;
-                if (target?.closest('[data-canvas-textbox="true"]')) return;
-                handlePlaceTextBox(e.clientX, e.clientY);
-              }}
-              className="absolute inset-0 z-[19] cursor-text pointer-events-auto"
-            />
-          )}
-
-          {/* Layer 3: Selection & Interaction Layer (Stamps, Text Boxes & Legacy Text) */}
-          {activePage && (() => {
-            const fallbackDims = getPageDimensions(
-              (activePage.orientation ?? notebook.orientation ?? "landscape") === "portrait"
-                ? "portrait"
-                : "landscape"
-            );
-            const pgDims = {
-              width: activePage.width || fallbackDims.width,
-              height: activePage.height || fallbackDims.height,
-            };
-            const pgNoteDraft = noteDrafts[activePage.id] ?? activePage.textContent ?? "";
-            const textBoxes = activePage.textBoxes ?? [];
-            const showLegacyNote = pgNoteDraft.length > 0;
-
-            return (
+              {/* Half A: Interactive PDF Document Pane (page-relative coordinates only) */}
               <div
-                aria-hidden={
-                  !showLegacyNote &&
-                  textBoxes.length === 0 &&
-                  (activePage.stamps ?? []).length === 0
-                }
-                className="absolute top-0 left-0 origin-top-left pointer-events-none z-[20]"
+                data-testid="pdf-split-pdf-pane"
+                className="relative min-w-0 min-h-0 overflow-hidden"
                 style={{
-                  width: `${pgDims.width}px`,
-                  height: `${pgDims.height}px`,
-                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                  flexBasis: `${Math.round(splitRatio * 100)}%`,
+                  flexGrow: 0,
+                  flexShrink: 0,
+                  backgroundColor: theme === "dark" ? "#141824" : "#dce3ec",
                 }}
               >
-                {(activePage.stamps ?? []).map((stamp) => (
-                  <div
-                    key={stamp.id}
-                    className="pointer-events-auto"
-                    style={{ touchAction: "none" }}
-                  >
-                    <PageStampItem
-                      stamp={stamp}
-                      logicalWidth={pgDims.width}
-                      logicalHeight={pgDims.height}
-                      isDarkPaper={darkPaper}
-                      onMove={(id, x, y) => handleMoveStamp(activePage.id, id, x, y)}
-                      onResize={(id, w, h) => handleResizeStamp(activePage.id, id, w, h)}
-                      onDelete={(id) => handleDeleteStamp(activePage.id, id)}
-                    />
-                  </div>
-                ))}
+                <PdfPageRenderLayer
+                  page={activePage}
+                  panX={pan.x}
+                  panY={pan.y}
+                  zoom={zoom}
+                  adjacentSourcePages={adjacentPdfSourcePages}
+                  marginConfig={activePdfMarginConfig}
+                  workspaceMode="pdf-only"
+                  onPageDimensionsDetected={handlePageDimensionsDetected}
+                  onOpenPdfImport={() => setPdfModalOpen(true)}
+                />
 
-                {/* Interactive Editable Draggable World-Space Text Boxes */}
-                {textBoxes.map((box) => (
-                  <CanvasTextBoxItem
-                    key={box.id}
-                    box={box}
-                    isSelected={selectedTextBoxId === box.id}
-                    isDarkPaper={darkPaper}
+                {/* Stamps, text boxes & legacy text pinned to PDF page coords */}
+                {(() => {
+                  const textBoxes = activePage.textBoxes ?? [];
+                  const pgNoteDraft = noteDrafts[activePage.id] ?? activePage.textContent ?? "";
+                  const showLegacyNote = pgNoteDraft.length > 0;
+                  return (
+                    <div
+                      aria-hidden={
+                        !showLegacyNote &&
+                        textBoxes.length === 0 &&
+                        (activePage.stamps ?? []).length === 0
+                      }
+                      className="absolute top-0 left-0 origin-top-left pointer-events-none z-[20]"
+                      style={{
+                        width: `${activePage.width}px`,
+                        height: `${activePage.height}px`,
+                        transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                      }}
+                    >
+                      {(activePage.stamps ?? []).map((stamp) => (
+                        <div
+                          key={stamp.id}
+                          className="pointer-events-auto"
+                          style={{ touchAction: "none" }}
+                        >
+                          <PageStampItem
+                            stamp={stamp}
+                            logicalWidth={activePage.width}
+                            logicalHeight={activePage.height}
+                            isDarkPaper={false}
+                            onMove={(id, x, y) => handleMoveStamp(activePage.id, id, x, y)}
+                            onResize={(id, w, h) => handleResizeStamp(activePage.id, id, w, h)}
+                            onDelete={(id) => handleDeleteStamp(activePage.id, id)}
+                          />
+                        </div>
+                      ))}
+                      {textBoxes.map((box) => (
+                        <CanvasTextBoxItem
+                          key={box.id}
+                          box={box}
+                          isSelected={selectedTextBoxId === box.id}
+                          isDarkPaper={false}
+                          zoom={zoom}
+                          onSelect={(id) => setSelectedTextBoxId(id)}
+                          onChange={(id, patch) =>
+                            handleUpdateTextBox(activePage.id, id, patch)
+                          }
+                          onDelete={(id) => handleDeleteTextBox(activePage.id, id)}
+                        />
+                      ))}
+                    </div>
+                  );
+                })()}
+
+                <CanvasDrawingLayer
+                  pageId={activePage.id}
+                  notebookId={notebook.id}
+                  logicalWidth={activePage.width}
+                  logicalHeight={activePage.height}
+                  unbounded={false}
+                  resolveStrokeCoordSpace={() => "page"}
+                  workspacePageNumber={activePage.pageNumber}
+                  panX={pan.x}
+                  panY={pan.y}
+                  zoom={zoom}
+                  isDarkPaper={false}
+                  strokes={activePageSpaceStrokes}
+                  activeTool={activeTool}
+                  activeBrush={activeBrush}
+                  activeColor={activeDrawColor}
+                  brushWidthMm={activeWidthMm}
+                  brushOpacity={activeOpacity}
+                  brushStabilization={activeStabilization}
+                  brushPressureCurve={activePressureCurve}
+                  brushPressureSensitivity={activePressureSensitivity}
+                  brushNibAngleDeg={activeNibAngleDeg}
+                  brushGrainStrength={activeGrainStrength}
+                  brushGlowBlur={activeGlowBlur}
+                  eraserMode={eraserMode}
+                  eraserSizeMm={eraserSizeMm}
+                  handEraseMode={handEraseMode}
+                  handEraseThresholdPx={handEraseThresholdPx}
+                  canvasLocked={canvasLocked}
+                  spacePressed={spacePressed}
+                  palmLabel={t.editor.canvas.palmEraseActive}
+                  handLabel={t.editor.canvas.handEraseActive}
+                  onStrokeStart={dismissAllPopovers}
+                  onEraseActiveChange={(active) => {
+                    isErasingRef.current = active;
+                  }}
+                  onFocusPage={(id) => {
+                    if (activePageId !== id) setActivePageId(id);
+                  }}
+                  onStrokeComplete={handleStrokeComplete}
+                  onStrokesMutated={handlePageSpaceStrokesMutated}
+                  onPinchTransform={handlePinchTransform}
+                />
+
+                {/* Subtle floating pane badge */}
+                <div className="pointer-events-none fixed md:absolute bottom-14 md:bottom-auto md:top-16 start-3 z-[32] px-2 py-0.5 rounded-full bg-slate-900/75 text-amber-200 border border-amber-400/35 text-[9.5px] font-extrabold backdrop-blur-md">
+                  صفحة PDF {activePage.pageNumber}
+                </div>
+              </div>
+
+              {/* Draggable Split Divider + 1-Tap Swap Sides */}
+              <div
+                role="separator"
+                aria-label="اسحب لتعديل حجم العرض الجانبي"
+                data-testid="pdf-split-divider"
+                onPointerDown={handleSplitDividerPointerDown}
+                onPointerMove={handleSplitDividerPointerMove}
+                onPointerUp={handleSplitDividerPointerUp}
+                onPointerCancel={handleSplitDividerPointerUp}
+                onDoubleClick={() => setSplitRatio(0.5)}
+                className="relative z-[38] shrink-0 h-2.5 md:h-auto md:w-2.5 bg-slate-900/40 dark:bg-black/55 hover:bg-sky-500/45 active:bg-sky-500/65 border-y md:border-y-0 md:border-x border-white/15 cursor-row-resize md:cursor-col-resize flex items-center justify-center transition-colors select-none"
+                style={{ touchAction: "none" }}
+              >
+                <div className="w-10 h-1 md:w-1 md:h-10 rounded-full bg-white/45 pointer-events-none" />
+                <button
+                  type="button"
+                  data-testid="pdf-split-swap-button"
+                  title="تبديل جهة الـ PDF والسبورة"
+                  aria-label="تبديل جهة الـ PDF والسبورة"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSplitSwapped((v) => !v);
+                  }}
+                  className="absolute w-6 h-6 rounded-full bg-slate-900/90 hover:bg-sky-600 text-white border border-white/30 shadow-lg flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <ArrowLeftRight className="w-3 h-3" />
+                </button>
+              </div>
+
+              {/* Half B: Infinite Freehand Whiteboard Pane (workspace coordinates linked to current page) */}
+              <div
+                ref={splitBoardRef}
+                data-testid="pdf-split-whiteboard-pane"
+                className="relative flex-1 min-w-0 min-h-0 overflow-hidden"
+                style={buildInfiniteSurroundStyle(
+                  activePdfMarginConfig.color,
+                  activePdfMarginConfig.pattern,
+                  splitPan.x,
+                  splitPan.y,
+                  splitZoom
+                )}
+              >
+                <CanvasDrawingLayer
+                  pageId={activePage.id}
+                  notebookId={notebook.id}
+                  logicalWidth={Math.max(1024, activePage.width)}
+                  logicalHeight={Math.max(768, activePage.height)}
+                  unbounded={true}
+                  resolveStrokeCoordSpace={() => "workspace"}
+                  workspacePageNumber={activePage.pageNumber}
+                  panX={splitPan.x}
+                  panY={splitPan.y}
+                  zoom={splitZoom}
+                  isDarkPaper={isDarkPaperColor(activePdfMarginConfig.color)}
+                  strokes={activeWorkspaceSpaceStrokes}
+                  activeTool={activeTool}
+                  activeBrush={activeBrush}
+                  activeColor={activeDrawColor}
+                  brushWidthMm={activeWidthMm}
+                  brushOpacity={activeOpacity}
+                  brushStabilization={activeStabilization}
+                  brushPressureCurve={activePressureCurve}
+                  brushPressureSensitivity={activePressureSensitivity}
+                  brushNibAngleDeg={activeNibAngleDeg}
+                  brushGrainStrength={activeGrainStrength}
+                  brushGlowBlur={activeGlowBlur}
+                  eraserMode={eraserMode}
+                  eraserSizeMm={eraserSizeMm}
+                  handEraseMode={handEraseMode}
+                  handEraseThresholdPx={handEraseThresholdPx}
+                  canvasLocked={canvasLocked}
+                  spacePressed={spacePressed}
+                  palmLabel={t.editor.canvas.palmEraseActive}
+                  handLabel={t.editor.canvas.handEraseActive}
+                  onStrokeStart={dismissAllPopovers}
+                  onEraseActiveChange={(active) => {
+                    isErasingRef.current = active;
+                  }}
+                  onFocusPage={(id) => {
+                    if (activePageId !== id) setActivePageId(id);
+                  }}
+                  onStrokeComplete={handleStrokeComplete}
+                  onStrokesMutated={handleWorkspaceSpaceStrokesMutated}
+                  onPinchTransform={handleSplitPinchTransform}
+                />
+
+                {/* Compact Floating Whiteboard Controls */}
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute top-3 md:top-16 end-3 z-[32] flex items-center gap-1"
+                >
+                  <span className="px-2 py-0.5 rounded-full bg-slate-900/75 text-emerald-200 border border-emerald-400/35 text-[9.5px] font-extrabold backdrop-blur-md select-none">
+                    سبورة لا نهائية · صفحة {activePage.pageNumber}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="pdf-split-board-reset"
+                    title="إعادة تمركز السبورة الجانبية"
+                    onClick={handleResetSplitWhiteboardView}
+                    className="w-6 h-6 rounded-full bg-slate-900/75 hover:bg-emerald-600/80 text-white border border-white/20 flex items-center justify-center cursor-pointer backdrop-blur-md"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title="تغيير لون ونمط خلفية السبورة"
+                    onClick={() => {
+                      setOpenPopover("none");
+                      setPdfMarginPopoverOpen((v) => !v);
+                    }}
+                    className="w-6 h-6 rounded-full bg-slate-900/75 hover:bg-slate-800 border border-white/25 flex items-center justify-center cursor-pointer backdrop-blur-md"
+                  >
+                    <span
+                      className="w-3.5 h-3.5 rounded-full border border-white/75"
+                      style={{ backgroundColor: activePdfMarginConfig.color }}
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Layer 1: PDF Page Rendering Layer (PDF Only or Infinite Surround) OR Seamless Infinite 360° Paper Pattern */}
+              {activePage &&
+                (activePageIsPdf ? (
+                  <PdfPageRenderLayer
+                    page={activePage}
+                    panX={pan.x}
+                    panY={pan.y}
                     zoom={zoom}
-                    onSelect={(id) => setSelectedTextBoxId(id)}
-                    onChange={(id, patch) =>
-                      handleUpdateTextBox(activePage.id, id, patch)
-                    }
-                    onDelete={(id) => handleDeleteTextBox(activePage.id, id)}
+                    adjacentSourcePages={adjacentPdfSourcePages}
+                    marginConfig={activePdfMarginConfig}
+                    workspaceMode={activePdfWorkspaceMode}
+                    onPageDimensionsDetected={handlePageDimensionsDetected}
+                    onOpenPdfImport={() => setPdfModalOpen(true)}
+                  />
+                ) : (
+                  <PaperBackgroundLayer
+                    templateId={activePage.templateId}
+                    backgroundColor={effectivePaperBg}
+                    spacingMm={activePage.paperSpacingMm}
+                    lineOpacity={activePage.paperLineOpacity}
+                    patternTransform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}
                   />
                 ))}
 
-                {showLegacyNote && (
-                  <div
-                    className={`absolute inset-0 flex flex-col p-6 sm:p-10 ${
-                      activeTool === "text" && !spacePressed
-                        ? "pointer-events-auto"
-                        : "pointer-events-none"
-                    }`}
-                  >
-                    <textarea
-                      value={pgNoteDraft}
-                      onChange={(e) => handleNoteChange(activePage.id, e.target.value)}
-                      placeholder=""
-                      readOnly={activeTool !== "text"}
-                      className={`flex-1 w-full bg-transparent border-none outline-none resize-none text-sm sm:text-base leading-relaxed font-medium ${
-                        darkPaper ? "text-slate-100" : "text-slate-800"
-                      }`}
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })()}
+              {/* Active Text Tool Hint Chip */}
+              {activeTool === "text" && (
+                <div
+                  data-testid="text-tool-hint"
+                  className="fixed top-[102px] left-1/2 -translate-x-1/2 z-[41] px-3 py-1 rounded-full bg-violet-500/20 border border-violet-400/50 text-violet-700 dark:text-violet-200 text-[10.5px] font-bold flex items-center gap-1.5 shadow-sm backdrop-blur-md pointer-events-none"
+                >
+                  <Type className="w-3.5 h-3.5" />
+                  <span>{t.editor.canvas.textToolHint}</span>
+                </div>
+              )}
 
-          {/* True Vector World-Space Infinite Canvas Drawing Engine (Single Shared Ink Engine for Notes & PDF) */}
-          {activePage && (
-            <CanvasDrawingLayer
-              pageId={activePage.id}
-              notebookId={notebook.id}
-              logicalWidth={
-                activePageIsPdf
-                  ? Math.max(
-                      viewportSize.width,
-                      activePage.width +
-                        (activePdfMarginConfig.enabled
-                          ? activePdfMarginConfig.sideWidth
-                          : 0)
-                    )
-                  : viewportSize.width
-              }
-              logicalHeight={
-                activePageIsPdf
-                  ? Math.max(
-                      viewportSize.height,
-                      activePage.height +
-                        (activePdfMarginConfig.enabled
-                          ? activePdfMarginConfig.bottomHeight
-                          : 0)
-                    )
-                  : viewportSize.height
-              }
-              panX={pan.x}
-              panY={pan.y}
-              zoom={zoom}
-              isDarkPaper={darkPaper}
-              strokes={activePageStrokes}
-              activeTool={activeTool}
-              activeBrush={activeBrush}
-              activeColor={activeDrawColor}
-              brushWidthMm={activeWidthMm}
-              brushOpacity={activeOpacity}
-              brushStabilization={activeStabilization}
-              brushPressureCurve={activePressureCurve}
-              brushPressureSensitivity={activePressureSensitivity}
-              brushNibAngleDeg={activeNibAngleDeg}
-              brushGrainStrength={activeGrainStrength}
-              brushGlowBlur={activeGlowBlur}
-              eraserMode={eraserMode}
-              eraserSizeMm={eraserSizeMm}
-              handEraseMode={handEraseMode}
-              handEraseThresholdPx={handEraseThresholdPx}
-              canvasLocked={canvasLocked}
-              spacePressed={spacePressed}
-              palmLabel={t.editor.canvas.palmEraseActive}
-              handLabel={t.editor.canvas.handEraseActive}
-              onStrokeStart={dismissAllPopovers}
-              onEraseActiveChange={(active) => {
-                isErasingRef.current = active;
-              }}
-              onFocusPage={(id) => {
-                if (activePageId !== id) setActivePageId(id);
-              }}
-              onStrokeComplete={handleStrokeComplete}
-              onStrokesMutated={handleStrokesMutated}
-              onPinchTransform={handlePinchTransform}
-            />
+              {/* Bookmark Label Inline Popover */}
+              {bookmarkEditorOpen && activePage?.isBookmarked && (
+                <div
+                  data-testid="bookmark-editor-popover"
+                  className="zorvia-glass rounded-2xl px-3 py-2 flex items-center gap-2 border border-amber-400/45 shadow-lg max-w-md w-full shrink-0 fixed top-[104px] left-1/2 -translate-x-1/2 z-[42]"
+                >
+                  <Bookmark className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={bookmarkDraft}
+                    onChange={(e) => setBookmarkDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleSaveBookmarkLabel();
+                      if (e.key === "Escape") setBookmarkEditorOpen(false);
+                    }}
+                    placeholder={t.editor.bookmarkLabelPrompt}
+                    className="flex-1 bg-transparent outline-none text-xs font-medium text-[var(--text-primary)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveBookmarkLabel}
+                    className="w-7 h-7 rounded-full bg-amber-500 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBookmarkEditorOpen(false)}
+                    className="w-7 h-7 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Active Page Bookmark Ribbon */}
+              {activePage?.isBookmarked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBookmarkDraft(
+                      activePage.bookmarkLabel ??
+                        `${t.editor.pageLabel} ${activePage.pageNumber}`
+                    );
+                    setBookmarkEditorOpen(true);
+                  }}
+                  title={activePage.bookmarkLabel || t.editor.bookmarked}
+                  className="absolute top-0 end-6 z-30 px-2.5 pt-2 pb-3 rounded-b-xl bg-amber-500 text-white shadow-lg flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+                >
+                  <Bookmark className="w-3 h-3 fill-white" />
+                  {activePage.bookmarkLabel && (
+                    <span className="max-w-[120px] truncate">
+                      {activePage.bookmarkLabel}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {/* Full-Viewport Tap-to-Place Text Overlay when Text Tool (T) is active */}
+              {activePage && activeTool === "text" && !spacePressed && (
+                <div
+                  data-testid="text-placement-overlay"
+                  onClick={(e) => {
+                    const target = e.target as HTMLElement | null;
+                    if (target?.closest('[data-canvas-textbox="true"]')) return;
+                    handlePlaceTextBox(e.clientX, e.clientY);
+                  }}
+                  className="absolute inset-0 z-[19] cursor-text pointer-events-auto"
+                />
+              )}
+
+              {/* Layer 3: Selection & Interaction Layer (Stamps, Text Boxes & Legacy Text) */}
+              {activePage && (() => {
+                const fallbackDims = getPageDimensions(
+                  (activePage.orientation ?? notebook.orientation ?? "landscape") === "portrait"
+                    ? "portrait"
+                    : "landscape"
+                );
+                const pgDims = {
+                  width: activePage.width || fallbackDims.width,
+                  height: activePage.height || fallbackDims.height,
+                };
+                const pgNoteDraft = noteDrafts[activePage.id] ?? activePage.textContent ?? "";
+                const textBoxes = activePage.textBoxes ?? [];
+                const showLegacyNote = pgNoteDraft.length > 0;
+
+                return (
+                  <div
+                    aria-hidden={
+                      !showLegacyNote &&
+                      textBoxes.length === 0 &&
+                      (activePage.stamps ?? []).length === 0
+                    }
+                    className="absolute top-0 left-0 origin-top-left pointer-events-none z-[20]"
+                    style={{
+                      width: `${pgDims.width}px`,
+                      height: `${pgDims.height}px`,
+                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                    }}
+                  >
+                    {(activePage.stamps ?? []).map((stamp) => (
+                      <div
+                        key={stamp.id}
+                        className="pointer-events-auto"
+                        style={{ touchAction: "none" }}
+                      >
+                        <PageStampItem
+                          stamp={stamp}
+                          logicalWidth={pgDims.width}
+                          logicalHeight={pgDims.height}
+                          isDarkPaper={darkPaper}
+                          onMove={(id, x, y) => handleMoveStamp(activePage.id, id, x, y)}
+                          onResize={(id, w, h) => handleResizeStamp(activePage.id, id, w, h)}
+                          onDelete={(id) => handleDeleteStamp(activePage.id, id)}
+                        />
+                      </div>
+                    ))}
+
+                    {/* Interactive Editable Draggable World-Space Text Boxes */}
+                    {textBoxes.map((box) => (
+                      <CanvasTextBoxItem
+                        key={box.id}
+                        box={box}
+                        isSelected={selectedTextBoxId === box.id}
+                        isDarkPaper={darkPaper}
+                        zoom={zoom}
+                        onSelect={(id) => setSelectedTextBoxId(id)}
+                        onChange={(id, patch) =>
+                          handleUpdateTextBox(activePage.id, id, patch)
+                        }
+                        onDelete={(id) => handleDeleteTextBox(activePage.id, id)}
+                      />
+                    ))}
+
+                    {showLegacyNote && (
+                      <div
+                        className={`absolute inset-0 flex flex-col p-6 sm:p-10 ${
+                          activeTool === "text" && !spacePressed
+                            ? "pointer-events-auto"
+                            : "pointer-events-none"
+                        }`}
+                      >
+                        <textarea
+                          value={pgNoteDraft}
+                          onChange={(e) => handleNoteChange(activePage.id, e.target.value)}
+                          placeholder=""
+                          readOnly={activeTool !== "text"}
+                          className={`flex-1 w-full bg-transparent border-none outline-none resize-none text-sm sm:text-base leading-relaxed font-medium ${
+                            darkPaper ? "text-slate-100" : "text-slate-800"
+                          }`}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* True Vector World-Space Infinite Canvas Drawing Engine (Single Shared Ink Engine for Notes & PDF) */}
+              {activePage && (
+                <CanvasDrawingLayer
+                  pageId={activePage.id}
+                  notebookId={notebook.id}
+                  logicalWidth={
+                    activePageIsPdf ? activePage.width : viewportSize.width
+                  }
+                  logicalHeight={
+                    activePageIsPdf ? activePage.height : viewportSize.height
+                  }
+                  unbounded={activePageIsPdf && activePdfWorkspaceMode === "surround"}
+                  resolveStrokeCoordSpace={
+                    activePageIsPdf
+                      ? activePdfWorkspaceMode === "surround"
+                        ? (pt: StrokePoint) =>
+                            isPointOnPdfPage(pt.x, pt.y, activePage.width, activePage.height)
+                              ? "page"
+                              : "workspace"
+                        : () => "page"
+                      : undefined
+                  }
+                  workspacePageNumber={activePageIsPdf ? activePage.pageNumber : undefined}
+                  panX={pan.x}
+                  panY={pan.y}
+                  zoom={zoom}
+                  isDarkPaper={darkPaper}
+                  strokes={
+                    activePageIsPdf && activePdfWorkspaceMode === "pdf-only"
+                      ? activePageSpaceStrokes
+                      : activePageStrokes
+                  }
+                  activeTool={activeTool}
+                  activeBrush={activeBrush}
+                  activeColor={activeDrawColor}
+                  brushWidthMm={activeWidthMm}
+                  brushOpacity={activeOpacity}
+                  brushStabilization={activeStabilization}
+                  brushPressureCurve={activePressureCurve}
+                  brushPressureSensitivity={activePressureSensitivity}
+                  brushNibAngleDeg={activeNibAngleDeg}
+                  brushGrainStrength={activeGrainStrength}
+                  brushGlowBlur={activeGlowBlur}
+                  eraserMode={eraserMode}
+                  eraserSizeMm={eraserSizeMm}
+                  handEraseMode={handEraseMode}
+                  handEraseThresholdPx={handEraseThresholdPx}
+                  canvasLocked={canvasLocked}
+                  spacePressed={spacePressed}
+                  palmLabel={t.editor.canvas.palmEraseActive}
+                  handLabel={t.editor.canvas.handEraseActive}
+                  onStrokeStart={dismissAllPopovers}
+                  onEraseActiveChange={(active) => {
+                    isErasingRef.current = active;
+                  }}
+                  onFocusPage={(id) => {
+                    if (activePageId !== id) setActivePageId(id);
+                  }}
+                  onStrokeComplete={handleStrokeComplete}
+                  onStrokesMutated={
+                    activePageIsPdf && activePdfWorkspaceMode === "pdf-only"
+                      ? handlePageSpaceStrokesMutated
+                      : handleStrokesMutated
+                  }
+                  onPinchTransform={handlePinchTransform}
+                />
+              )}
+            </>
           )}
         </main>
       </div>
@@ -3822,17 +4464,37 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             <button
               type="button"
               data-testid="bottom-pdf-margin-toggle"
-              aria-pressed={activePdfMarginConfig.enabled}
-              onClick={handleTogglePdfMargin}
-              title="تفعيل أو إخفاء مساحة الشرح الجانبية"
+              aria-pressed={activePdfWorkspaceMode !== "pdf-only"}
+              onClick={() => {
+                const next: PdfWorkspaceMode =
+                  activePdfWorkspaceMode === "pdf-only"
+                    ? "surround"
+                    : activePdfWorkspaceMode === "surround"
+                      ? "split"
+                      : "pdf-only";
+                handleSwitchPdfWorkspaceMode(next);
+              }}
+              title="التبديل بين: PDF فقط / PDF + السبورة المحيطة / PDF جانبي"
               className={`h-6 px-2 rounded-full text-[9.5px] font-black shrink-0 border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                activePdfMarginConfig.enabled
+                activePdfWorkspaceMode === "surround"
                   ? "bg-emerald-500/25 text-emerald-700 dark:text-emerald-200 border-emerald-400/60"
-                  : "bg-amber-500/20 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-emerald-500/18 hover:text-emerald-600"
+                  : activePdfWorkspaceMode === "split"
+                    ? "bg-sky-500/25 text-sky-700 dark:text-sky-200 border-sky-400/60"
+                    : "bg-amber-500/20 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-emerald-500/18 hover:text-emerald-600"
               }`}
             >
-              <Expand className="w-2.5 h-2.5 shrink-0" />
-              <span>مساحة شرح</span>
+              {activePdfWorkspaceMode === "split" ? (
+                <Columns2 className="w-2.5 h-2.5 shrink-0" />
+              ) : (
+                <Expand className="w-2.5 h-2.5 shrink-0" />
+              )}
+              <span>
+                {activePdfWorkspaceMode === "pdf-only"
+                  ? "PDF فقط"
+                  : activePdfWorkspaceMode === "surround"
+                    ? "PDF + سبورة"
+                    : "PDF جانبي"}
+              </span>
             </button>
           ) : (
             <button

@@ -293,6 +293,12 @@ export async function updateNotebook(
       | "lastZoom"
       | "lastPanX"
       | "lastPanY"
+      | "lastPdfWorkspaceMode"
+      | "lastSplitZoom"
+      | "lastSplitPanX"
+      | "lastSplitPanY"
+      | "lastSplitRatio"
+      | "lastSplitSwapped"
     >
   >
 ): Promise<void> {
@@ -337,6 +343,12 @@ export async function saveNotebookViewState(
     lastZoom?: number;
     lastPanX?: number;
     lastPanY?: number;
+    lastPdfWorkspaceMode?: NotebookRecord["lastPdfWorkspaceMode"];
+    lastSplitZoom?: number;
+    lastSplitPanX?: number;
+    lastSplitPanY?: number;
+    lastSplitRatio?: number;
+    lastSplitSwapped?: boolean;
   }
 ): Promise<void> {
   const db = getZorviaDb();
@@ -673,6 +685,7 @@ export async function updatePage(
       | "pdfDocId"
       | "pdfSourcePageNumber"
       | "pdfRotation"
+      | "pdfWorkspaceMode"
       | "pdfMarginEnabled"
       | "pdfMarginColor"
       | "pdfMarginPattern"
@@ -765,6 +778,7 @@ export async function applyPdfMarginSettingsToAllPdfPages(
   patch: Partial<
     Pick<
       PageRecord,
+      | "pdfWorkspaceMode"
       | "pdfMarginEnabled"
       | "pdfMarginColor"
       | "pdfMarginPattern"

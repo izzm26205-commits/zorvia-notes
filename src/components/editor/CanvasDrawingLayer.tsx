@@ -18,7 +18,7 @@ import {
   splitStrokeByEraserCircle,
 } from "@/lib/brushes/strokeRenderer";
 import { genId } from "@/lib/db/workspaceService";
-import type { StrokePoint, StrokeRecord } from "@/lib/db/zorviaDb";
+import type { StrokeCoordSpace, StrokePoint, StrokeRecord } from "@/lib/db/zorviaDb";
 import type { EditorTool, EraserMode } from "@/store/useAppStore";
 
 export type ActiveEraseKind = "none" | "standard" | "palm" | "hand";
@@ -28,6 +28,12 @@ export interface CanvasDrawingLayerProps {
   notebookId: string;
   logicalWidth: number
   logicalHeight: number;
+  /** When true, allows writing at any finite world coordinate including negative x/y (infinite surround / split whiteboard) */
+  unbounded?: boolean;
+  /** Optional classifier tagging newly created strokes as "page" (PDF page-relative) or "workspace" (infinite surround/split) */
+  resolveStrokeCoordSpace?: (firstPoint: StrokePoint) => StrokeCoordSpace;
+  /** Linked logical page number stored on strokes for workspace coordinate tracking */
+  workspacePageNumber?: number;
   panX?: number;
   panY?: number;
   zoom?: number;
@@ -178,6 +184,9 @@ export function CanvasDrawingLayer({
   notebookId,
   logicalWidth,
   logicalHeight,
+  unbounded = false,
+  resolveStrokeCoordSpace,
+  workspacePageNumber,
   panX = 0,
   panY = 0,
   zoom = 1,
@@ -287,6 +296,9 @@ export function CanvasDrawingLayer({
     notebookId,
     logicalWidth,
     logicalHeight,
+    unbounded,
+    resolveStrokeCoordSpace,
+    workspacePageNumber,
     panX,
     panY,
     zoom,
@@ -318,6 +330,9 @@ export function CanvasDrawingLayer({
       notebookId,
       logicalWidth,
       logicalHeight,
+      unbounded,
+      resolveStrokeCoordSpace,
+      workspacePageNumber,
       panX,
       panY,
       zoom,
@@ -707,6 +722,9 @@ export function CanvasDrawingLayer({
 
   const isInsideLogicalCanvas = useCallback((x: number, y: number): boolean => {
     const p = propsRef.current;
+    if (p.unbounded) {
+      return Number.isFinite(x) && Number.isFinite(y);
+    }
     return (
       Number.isFinite(x) &&
       Number.isFinite(y) &&
@@ -1388,6 +1406,12 @@ export function CanvasDrawingLayer({
         id: genId("str"),
         pageId: p.pageId,
         notebookId: p.notebookId,
+        ...(p.resolveStrokeCoordSpace
+          ? { coordSpace: p.resolveStrokeCoordSpace(firstPoint) }
+          : {}),
+        ...(typeof p.workspacePageNumber === "number"
+          ? { workspacePageNumber: p.workspacePageNumber }
+          : {}),
         brushId: p.activeBrush.id,
         color: p.activeColor,
         width: mmToLogicalPx(p.brushWidthMm),
