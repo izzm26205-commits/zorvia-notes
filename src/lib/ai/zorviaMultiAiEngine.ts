@@ -147,7 +147,19 @@ export async function generateWhiteboardLesson(opts: {
   pageContextText?: string;
   onProgress?: (stepMessage: string) => void;
 }): Promise<LessonPlan> {
-  const language = detectLessonLanguage(`${opts.topic} ${opts.pageContextText || ""}`);
+  const topic = (opts.topic || "").trim();
+  const pageContextText = (opts.pageContextText || "").trim();
+  const imageDataUrl =
+    typeof opts.imageDataUrl === "string" && opts.imageDataUrl.startsWith("data:image/")
+      ? opts.imageDataUrl
+      : undefined;
+
+  if (!topic && !imageDataUrl && !pageContextText) {
+    throw new Error("يرجى كتابة السؤال أو اسم الدرس أو إرفاق صورة أو استيراد سياق الصفحة.");
+  }
+
+  const languageHintText = `${topic} ${pageContextText}`.trim();
+  const language = languageHintText ? detectLessonLanguage(languageHintText) : "ar";
   const isAr = language === "ar";
   const stageObj = STAGE_LEVELS.find((s) => s.id === opts.stageLevel) || STAGE_LEVELS[2];
   const trackObj = ACADEMIC_TRACKS.find((t) => t.id === opts.track) || ACADEMIC_TRACKS[0];
@@ -158,83 +170,57 @@ export async function generateWhiteboardLesson(opts: {
       : "Analyzing question and academic context..."
   );
 
-  let serverErrorMessage = "";
+  const wikiSnippet = topic ? await queryWikiCurriculum(topic.replace(/[؟?!.]/g, " ").trim(), isAr) : "";
 
-  // 1) Primary path: Next.js API route (/api/ai-lesson)
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 24000);
-    opts.onProgress?.(
-      isAr
-        ? "جاري تجهيز مشاهد السبورة التفاعلية والرسوم والمعادلات..."
-        : "Designing interactive whiteboard scenes, formulas, and diagrams..."
-    );
-    const res = await fetch("/api/ai-lesson", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        topic: opts.topic,
-        stageLevel: opts.stageLevel,
-        track: opts.track,
-        imageDataUrl: opts.imageDataUrl,
-        pageContextText: opts.pageContextText,
-      }),
-    });
-    clearTimeout(timer);
-
-    if (res.ok) {
-      const json = await res.json();
-      if (json?.plan?.scenes?.length >= 2) {
-        return json.plan as LessonPlan;
-      }
-    } else {
-      const errJson = await res.json().catch(() => null);
-      if (res.status === 400) {
-        throw new Error(errJson?.error || "المدخلات غير مكتملة.");
-      }
-      if (errJson?.error) {
-        serverErrorMessage = String(errJson.error);
-      }
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message === "المدخلات غير مكتملة.") {
-      throw err;
-    }
-  }
-
-  // 2) Direct client fallback using the student's own network/IP
   opts.onProgress?.(
     isAr
-      ? "جاري الاتصال بالمحرك السحابي المباشر لبناء المشاهد..."
-      : "Connecting directly to AI planner to build lesson scenes..."
+      ? "جاري تجهيز مشاهد السبورة التفاعلية والرسوم والمعادلات..."
+      : "Designing interactive whiteboard scenes, formulas, and diagrams..."
   );
 
   const systemPrompt = buildLessonSystemPrompt(language);
-  const userPrompt = [
+  const userParts: string[] = [
     `Academic Stage: ${isAr ? stageObj.labelAr : stageObj.labelEn}`,
     `Track / Major: ${isAr ? trackObj.labelAr : trackObj.labelEn}`,
-    opts.topic ? `Question / Topic: ${opts.topic}` : "",
-    opts.pageContextText ? `Page Context: ${opts.pageContextText.slice(0, 1200)}` : "",
-    opts.imageDataUrl && !opts.topic
-      ? isAr
-        ? "قم بتحليل الصورة المرفقة وشرحها خطوة بخطوة في مشاهد السبورة."
-        : "Analyze the attached image and explain it step-by-step."
-      : "",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  ];
+  if (topic) userParts.push(`Student Question / Lesson Topic:\n${topic}`);
+  if (pageContextText) {
+    userParts.push(`Imported Notebook Page Context:\n${pageContextText.slice(0, 1400)}`);
+  }
+  if (imageDataUrl && !topic) {
+    userParts.push(
+      isAr
+        ? "قم بتحليل صورة صفحة الكتاب أو المسألة المرفقة وشرحها بالكامل في مشاهد سبورة متتابعة."
+        : "Analyze the attached textbook/whiteboard image and explain it step-by-step in progressive whiteboard scenes."
+    );
+  } else if (imageDataUrl) {
+    userParts.push(
+      "An image of the textbook page / problem is also attached. Inspect it carefully and incorporate its content."
+    );
+  }
+  if (wikiSnippet) {
+    userParts.push(`Curriculum Reference Fact:\n${wikiSnippet.slice(0, 500)}`);
+  }
 
-  const directRes = await queryFreeModel(userPrompt, "openai", systemPrompt, opts.imageDataUrl);
+  const directRes = await queryFreeModel(
+    userParts.join("\n\n"),
+    "openai",
+    systemPrompt,
+    imageDataUrl
+  );
+
   if (directRes.text) {
     try {
       const parsed = extractJsonFromAiText(directRes.text);
       return normalizeLessonPlan(parsed, {
-        topicFallback: opts.topic || (isAr ? "شرح الدرس" : "Lesson"),
+        topicFallback:
+          topic || (isAr ? "شرح الصورة المرفقة" : "Textbook Visual Lesson"),
         language,
         stageLabel: isAr ? stageObj.labelAr : stageObj.labelEn,
         trackLabel: isAr ? trackObj.labelAr : trackObj.labelEn,
-        activeModels: ["Pollinations-Direct"],
+        activeModels: wikiSnippet
+          ? ["Pollinations-Direct", "Wiki-Curriculum"]
+          : ["Pollinations-Direct"],
       });
     } catch {
       // Fall through to explicit error
@@ -250,9 +236,8 @@ export async function generateWhiteboardLesson(opts: {
   }
 
   throw new Error(
-    serverErrorMessage ||
-      (isAr
-        ? "تعذر الاتصال بمحرك الذكاء الاصطناعي حالياً. تحقق من اتصال الإنترنت ثم اضغط «إعادة المحاولة»."
-        : "Unable to reach the AI lesson engine right now. Please check your connection and tap Retry.")
+    isAr
+      ? "تعذر الاتصال بمحرك الذكاء الاصطناعي حالياً. تحقق من اتصال الإنترنت ثم اضغط «إعادة المحاولة»."
+      : "Unable to reach the AI lesson engine right now. Please check your connection and tap Retry."
   );
 }

@@ -24,7 +24,6 @@ interface CloudPayload {
 }
 
 const KEY_LOCAL = "zorvia_cloud_telemetry_cache_v2";
-const CLOUD_BUCKET_URL = "/api/cloud-sync";
 
 const DEFAULT_STATE: CloudPayload = {
   users: [
@@ -67,42 +66,13 @@ export function readLocalCloudState(): CloudPayload {
 }
 
 export async function pullSharedCloudState(): Promise<CloudPayload> {
-  const local = readLocalCloudState();
-  try {
-    const res = await fetch(CLOUD_BUCKET_URL, { cache: "no-store" });
-    if (!res.ok) return local;
-    const remote: CloudPayload = await res.json();
-    if (!remote || !Array.isArray(remote.users)) return local;
-    const userMap = new Map<string, UserActivityRecord>();
-    [...local.users, ...remote.users].forEach((u) => {
-      const prev = userMap.get(u.email);
-      if (!prev || u.lastActiveTs >= prev.lastActiveTs) userMap.set(u.email, u);
-    });
-    const fbMap = new Map<string, FeedbackItem>();
-    [...local.feedback, ...(remote.feedback || [])].forEach((f) => fbMap.set(f.id, f));
-    const merged: CloudPayload = {
-      users: Array.from(userMap.values()).sort((a, b) => b.actionsCount - a.actionsCount),
-      stats: { ...local.stats, ...(remote.stats || {}) },
-      feedback: Array.from(fbMap.values()).sort((a, b) => Number(b.id) - Number(a.id)),
-    };
-    localStorage.setItem(KEY_LOCAL, JSON.stringify(merged));
-    return merged;
-  } catch {
-    return local;
-  }
+  return readLocalCloudState();
 }
 
 export async function pushSharedCloudState(next: CloudPayload): Promise<void> {
   if (typeof window !== "undefined") {
     localStorage.setItem(KEY_LOCAL, JSON.stringify(next));
   }
-  try {
-    await fetch(CLOUD_BUCKET_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(next),
-    });
-  } catch {}
 }
 
 export async function syncUserHeartbeat(user: { email: string; name: string; tier?: "FREE" | "VIP" | "VIP UNLIMITED"; feature?: string }) {

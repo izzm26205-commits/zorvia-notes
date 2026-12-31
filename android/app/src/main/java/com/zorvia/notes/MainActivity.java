@@ -6,6 +6,8 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -22,8 +24,13 @@ public class MainActivity extends BridgeActivity {
     super.onCreate(savedInstanceState);
     getWindow().getDecorView().setBackgroundColor(Color.parseColor("#090D16"));
     if (this.bridge != null && this.bridge.getWebView() != null) {
-      this.bridge.getWebView().setBackgroundColor(Color.parseColor("#090D16"));
-      this.bridge.getWebView().setWebChromeClient(new WebChromeClient() {
+      WebView webView = this.bridge.getWebView();
+      // Clear only WebView page/resource cache on startup so new Vercel deployments load immediately
+      // without touching IndexedDB or localStorage (user notebooks remain safe).
+      webView.clearCache(true);
+      webView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
+      webView.setBackgroundColor(Color.parseColor("#090D16"));
+      webView.setWebChromeClient(new WebChromeClient() {
         @Override
         public void onPermissionRequest(final PermissionRequest request) {
           runOnUiThread(() -> {

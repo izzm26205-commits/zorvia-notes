@@ -482,7 +482,7 @@ export class TeacherSpeechController {
       }
     }
 
-    // 2) Network TTS Audio fallback (/api/tts)
+    // 2) Direct network TTS Audio fallback (client-side)
     const networkResult = await this.speakNetworkAudioChunk(text, lang, token);
     if (networkResult === "played" || this.stopped || this.paused || token !== this.runToken) {
       return;
@@ -569,7 +569,7 @@ export class TeacherSpeechController {
           utter.pitch = 1.02;
           utter.volume = 1;
 
-          // If onstart never fires in 2.8s (silent/broken Android WebView TTS), fall back to /api/tts
+          // If onstart never fires in 2.8s (silent/broken Android WebView TTS), fall back to direct network TTS
           this.startWatchdogTimer = setTimeout(() => {
             if (!started && !done) {
               try {
@@ -641,8 +641,9 @@ export class TeacherSpeechController {
         resolve("failed");
         return;
       }
-      const tl = lang.slice(0, 2).toLowerCase();
-      const url = `/api/tts?tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(text)}`;
+      const tl = (lang || "ar").toLowerCase().replace(/[^a-z-]/g, "").slice(0, 5) || "ar";
+      const q = text.trim().slice(0, 200);
+      const url = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(q)}`;
       const audio = new Audio(url);
       audio.preload = "auto";
       audio.playbackRate = Math.max(0.75, Math.min(1.5, this.rate));

@@ -1,4 +1,4 @@
-const CACHE_NAME = "zorvia-notes-v3-smartboard";
+const CACHE_NAME = "zorvia-notes-v4-network-first";
 const APP_SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -39,36 +39,25 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/")) return;
 
-  // Navigation requests: network-first with cached app shell fallback
-  if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
+  // Network-First strategy for all same-origin requests (HTML, JS, CSS, assets):
+  // Fetch the latest deployment from Vercel immediately when online; fall back to cache offline.
+  event.respondWith(
+    fetch(request, { cache: request.mode === "navigate" ? "no-store" : "default" })
+      .then((response) => {
+        if (response && (response.status === 200 || response.type === "opaque")) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          return response;
-        })
-        .catch(() => caches.match("/") || caches.match(request))
-    );
-    return;
-  }
-
-  // Static assets: stale-while-revalidate
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached);
-
-      return cached || networkFetch;
-    })
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cached = await caches.match(request);
+        if (cached) return cached;
+        if (request.mode === "navigate") {
+          return (await caches.match("/")) || Response.error();
+        }
+        return Response.error();
+      })
   );
 });

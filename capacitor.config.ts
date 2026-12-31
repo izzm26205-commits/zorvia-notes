@@ -7,7 +7,7 @@ const config = {
   bundledWebRuntime: false,
   server: {
     url: "https://zorvia-notes.vercel.app",
-    cleartext: false,
+    cleartext: true,
     androidScheme: "https",
   },
   plugins: {

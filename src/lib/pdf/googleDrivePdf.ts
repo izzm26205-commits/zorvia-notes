@@ -146,6 +146,232 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const MAX_PDF_BYTES = 100 * 1024 * 1024; // 100 MB safety ceiling
+const ALLOWED_GOOGLE_HOSTS = [
+  "drive.google.com",
+  "drive.usercontent.google.com",
+  "docs.google.com",
+  "accounts.google.com",
+];
+
+function isAllowedGoogleHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (ALLOWED_GOOGLE_HOSTS.includes(host)) return true;
+  return (
+    host.endsWith(".googleusercontent.com") ||
+    host.endsWith(".drive.google.com")
+  );
+}
+
+function buildDownloadCandidates(
+  fileId: string,
+  sourceType: GoogleDriveSourceType
+): string[] {
+  const id = encodeURIComponent(fileId);
+  if (sourceType === "document") {
+    return [`https://docs.google.com/document/d/${id}/export?format=pdf`];
+  }
+  if (sourceType === "presentation") {
+    return [`https://docs.google.com/presentation/d/${id}/export/pdf`];
+  }
+  if (sourceType === "spreadsheets") {
+    return [`https://docs.google.com/spreadsheets/d/${id}/export?format=pdf`];
+  }
+  return [
+    `https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t`,
+    `https://drive.google.com/uc?export=download&id=${id}&confirm=t`,
+  ];
+}
+
+function hasPdfMagicHeader(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 8) return false;
+  const limit = Math.min(bytes.byteLength - 5, 1024);
+  for (let i = 0; i <= limit; i++) {
+    if (
+      bytes[i] === 0x25 && // %
+      bytes[i + 1] === 0x50 && // P
+      bytes[i + 2] === 0x44 && // D
+      bytes[i + 3] === 0x46 && // F
+      bytes[i + 4] === 0x2d // -
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractFilenameFromDisposition(disposition: string | null): string | null {
+  if (!disposition) return null;
+  const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ""));
+    } catch {
+      return utf8Match[1].trim();
+    }
+  }
+  const basicMatch = disposition.match(/filename\s*=\s*"?([^";]+)"?/i);
+  if (basicMatch?.[1]) {
+    return basicMatch[1].trim();
+  }
+  return null;
+}
+
+function extractVirusScanConfirmUrl(html: string, baseUrl: string): string | null {
+  const formActionMatch = html.match(/<form[^>]+action="([^"]+)"/i);
+  if (formActionMatch?.[1]) {
+    const rawAction = formActionMatch[1].replace(/&amp;/g, "&");
+    try {
+      const target = new URL(rawAction, baseUrl);
+      if (isAllowedGoogleHost(target.hostname)) {
+        const inputRe = /<input[^>]+type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/gi;
+        let match: RegExpExecArray | null;
+        while ((match = inputRe.exec(html)) !== null) {
+          target.searchParams.set(match[1], match[2]);
+        }
+        if (target.searchParams.has("confirm") || target.searchParams.has("uuid")) {
+          return target.toString();
+        }
+      }
+    } catch {
+      // ignore malformed action
+    }
+  }
+
+  const confirmHref = html.match(/href="(\/uc\?export=download[^"]*confirm=[^"]+)"/i);
+  if (confirmHref?.[1]) {
+    try {
+      const url = new URL(confirmHref[1].replace(/&amp;/g, "&"), "https://drive.google.com");
+      if (isAllowedGoogleHost(url.hostname)) return url.toString();
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function classifyHtmlFailure(html: string, finalUrl: string): {
+  code: GoogleDriveImportErrorCode;
+  error: string;
+} {
+  const lower = html.toLowerCase();
+  const urlLower = finalUrl.toLowerCase();
+
+  if (
+    urlLower.includes("accounts.google.com") ||
+    lower.includes("servicelogin") ||
+    lower.includes("you need access") ||
+    lower.includes("request access") ||
+    lower.includes("sign in to continue") ||
+    lower.includes("تسجيل الدخول") ||
+    lower.includes("طلب الوصول") ||
+    lower.includes("تحتاج إلى إذن")
+  ) {
+    return {
+      code: "PRIVATE_FILE",
+      error:
+        "هذا الملف خاص وغير مشارك للعامة. افتح الملف في Google Drive واضغط (مشاركة ← وصول عام ← أي شخص لديه الرابط ← عارض) ثم أعد المحاولة.",
+    };
+  }
+
+  if (
+    lower.includes("quota exceeded") ||
+    lower.includes("too many users have viewed or downloaded") ||
+    lower.includes("download quota")
+  ) {
+    return {
+      code: "QUOTA_EXCEEDED",
+      error:
+        "تم تجاوز حد التحميل المؤقت من Google Drive لهذا الملف. حاول لاحقاً أو حمّل الملف على جهازك ثم استورده أوفلاين.",
+    };
+  }
+
+  if (
+    lower.includes("file not found") ||
+    lower.includes("sorry, the file you have requested does not exist")
+  ) {
+    return {
+      code: "NOT_FOUND",
+      error: "تعذر العثور على الملف في Google Drive. تأكد من صحة الرابط وأن الملف لم يُحذف.",
+    };
+  }
+
+  return {
+    code: "NOT_PDF",
+    error:
+      "الملف المرتبط ليس PDF عاماً جاهزاً للتحميل المباشر. تأكد أنه ملف PDF وأن صلاحية المشاركة (أي شخص لديه الرابط).",
+  };
+}
+
+async function readResponseBytesWithProgress(
+  res: Response,
+  maxBytes: number,
+  onProgress?: (progress: DriveDownloadProgress) => void
+): Promise<Uint8Array> {
+  const contentLengthHeader = res.headers.get("Content-Length");
+  const totalBytes = contentLengthHeader ? parseInt(contentLengthHeader, 10) : null;
+  const hasKnownTotal = Boolean(totalBytes && Number.isFinite(totalBytes) && totalBytes > 0);
+  if (hasKnownTotal && totalBytes! > maxBytes) {
+    throw new GoogleDriveImportError(
+      "TOO_LARGE",
+      "حجم ملف PDF يتجاوز الحد المسموح للاستيراد عبر الرابط (100 ميجابايت). حمّله على جهازك ثم استورده أوفلاين."
+    );
+  }
+
+  if (!res.body) {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > maxBytes) {
+      throw new GoogleDriveImportError(
+        "TOO_LARGE",
+        "حجم ملف PDF يتجاوز الحد المسموح للاستيراد عبر الرابط (100 ميجابايت). حمّله على جهازك ثم استورده أوفلاين."
+      );
+    }
+    return new Uint8Array(ab);
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loadedBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    loadedBytes += value.byteLength;
+    if (loadedBytes > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore
+      }
+      throw new GoogleDriveImportError(
+        "TOO_LARGE",
+        "حجم ملف PDF يتجاوز الحد المسموح للاستيراد عبر الرابط (100 ميجابايت). حمّله على جهازك ثم استورده أوفلاين."
+      );
+    }
+    chunks.push(value);
+    const pct = hasKnownTotal
+      ? Math.min(96, Math.max(12, Math.round((loadedBytes / totalBytes!) * 92)))
+      : Math.min(90, 15 + Math.round(loadedBytes / (512 * 1024)) * 4);
+    onProgress?.({
+      loadedBytes,
+      totalBytes: hasKnownTotal ? totalBytes : null,
+      percent: pct,
+      label: hasKnownTotal
+        ? `جاري تنزيل الملف (${formatMb(loadedBytes)} / ${formatMb(totalBytes!)})...`
+        : `جاري تنزيل الملف (${formatMb(loadedBytes)})...`,
+    });
+  }
+
+  const merged = new Uint8Array(loadedBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
 export async function fetchGoogleDrivePdfByLink(
   rawUrlOrId: string,
   onProgress?: (progress: DriveDownloadProgress) => void,
@@ -171,121 +397,115 @@ export async function fetchGoogleDrivePdfByLink(
     label: "جاري الاتصال بـ Google Drive والتحقق من صلاحية الرابط...",
   });
 
-  const proxyUrl = `/api/pdf-proxy?fileId=${encodeURIComponent(
-    parsed.fileId
-  )}&type=${encodeURIComponent(parsed.sourceType)}`;
+  const candidates = buildDownloadCandidates(parsed.fileId, parsed.sourceType);
+  let lastError: GoogleDriveImportError = new GoogleDriveImportError(
+    "UPSTREAM_ERROR",
+    "تعذر تحميل الملف من Google Drive. تأكد أن الرابط عام ومتاح للجميع أو استورد الملف مباشرة من الجهاز."
+  );
 
-  let res: Response;
-  try {
-    res = await fetch(proxyUrl, {
-      method: "GET",
-      signal,
-      cache: "no-store",
-    });
-  } catch (err) {
-    if ((err as { name?: string })?.name === "AbortError") {
-      throw new GoogleDriveImportError("PICKER_CANCELLED", "تم إلغاء التنزيل.");
-    }
-    throw new GoogleDriveImportError(
-      "NETWORK_ERROR",
-      "تعذر الاتصال بخادم التطبيق لتنزيل الملف. تأكد من اتصالك بالإنترنت أو استورد الملف مباشرة من الجهاز."
-    );
-  }
+  for (const candidate of candidates) {
+    let currentUrl = candidate;
 
-  if (!res.ok) {
-    let code: GoogleDriveImportErrorCode = "UPSTREAM_ERROR";
-    let message =
-      "تعذر تحميل الملف من Google Drive. تأكد أن الرابط عام ومتاح للجميع.";
-    try {
-      const json = (await res.json()) as { code?: string; error?: string };
-      if (json.error) message = json.error;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let res: Response;
+      try {
+        res = await fetch(currentUrl, {
+          method: "GET",
+          signal,
+          cache: "no-store",
+        });
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          throw new GoogleDriveImportError("PICKER_CANCELLED", "تم إلغاء التنزيل.");
+        }
+        lastError = new GoogleDriveImportError(
+          "NETWORK_ERROR",
+          "تعذر تحميل الملف مباشرة من Google Drive (قد يمنع المتصفح التنزيل المباشر بسبب CORS). افتح الرابط في المتصفح لتحميله أو استورده مباشرة من الجهاز."
+        );
+        break;
+      }
+
+      if (res.url && res.url.toLowerCase().includes("accounts.google.com")) {
+        throw new GoogleDriveImportError(
+          "PRIVATE_FILE",
+          "هذا الملف خاص ويطلب تسجيل الدخول في Google. اجعل صلاحية المشاركة (أي شخص لديه الرابط ← عارض) ثم أعد المحاولة."
+        );
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        lastError = new GoogleDriveImportError(
+          "PRIVATE_FILE",
+          "هذا الملف خاص وغير مشارك للعامة. اجعل المشاركة في Google Drive (أي شخص لديه الرابط ← عارض)."
+        );
+        break;
+      }
+
+      if (res.status === 404) {
+        throw new GoogleDriveImportError(
+          "NOT_FOUND",
+          "لم يُعثر على الملف في Google Drive. تأكد من أن الرابط صحيح والملف موجود."
+        );
+      }
+
+      if (!res.ok) {
+        lastError = new GoogleDriveImportError(
+          "UPSTREAM_ERROR",
+          `أعاد Google Drive حالة خطأ (${res.status}). تأكد من أن الملف عام ثم أعد المحاولة.`
+        );
+        continue;
+      }
+
+      const bytes = await readResponseBytesWithProgress(res, MAX_PDF_BYTES, onProgress);
+
+      if (hasPdfMagicHeader(bytes)) {
+        const rawName =
+          extractFilenameFromDisposition(res.headers.get("Content-Disposition")) ||
+          `Google-Drive-${parsed.fileId.slice(0, 8)}.pdf`;
+        const fileName = rawName.toLowerCase().endsWith(".pdf")
+          ? rawName
+          : `${rawName}.pdf`;
+
+        onProgress?.({
+          loadedBytes: bytes.byteLength,
+          totalBytes: bytes.byteLength,
+          percent: 100,
+          label: "اكتمل تنزيل ملف PDF بنجاح!",
+        });
+
+        const cleanCopy = bytes.slice();
+        return {
+          buffer: cleanCopy.buffer,
+          fileName,
+          fileId: parsed.fileId,
+          byteSize: cleanCopy.byteLength,
+        };
+      }
+
+      const previewText = new TextDecoder("utf-8", { fatal: false }).decode(
+        bytes.slice(0, Math.min(bytes.byteLength, 24_000))
+      );
+      if (attempt === 0) {
+        const confirmUrl = extractVirusScanConfirmUrl(previewText, res.url || currentUrl);
+        if (confirmUrl) {
+          currentUrl = confirmUrl;
+          continue;
+        }
+      }
+
+      const classified = classifyHtmlFailure(previewText, res.url || currentUrl);
+      lastError = new GoogleDriveImportError(classified.code, classified.error);
       if (
-        json.code === "PRIVATE_FILE" ||
-        json.code === "NOT_FOUND" ||
-        json.code === "QUOTA_EXCEEDED" ||
-        json.code === "NOT_PDF" ||
-        json.code === "TOO_LARGE" ||
-        json.code === "TIMEOUT" ||
-        json.code === "INVALID_LINK"
+        classified.code === "PRIVATE_FILE" ||
+        classified.code === "QUOTA_EXCEEDED" ||
+        classified.code === "NOT_FOUND"
       ) {
-        code = json.code;
+        throw lastError;
       }
-    } catch {
-      if (res.status === 403) {
-        code = "PRIVATE_FILE";
-        message =
-          "هذا الملف خاص وغير مشارك للعامة. اجعل المشاركة في Google Drive (أي شخص لديه الرابط ← عارض).";
-      } else if (res.status === 404) {
-        code = "NOT_FOUND";
-        message = "لم يُعثر على الملف في Google Drive.";
-      }
-    }
-    throw new GoogleDriveImportError(code, message);
-  }
-
-  const rawFileNameHeader = res.headers.get("X-Pdf-Filename");
-  let fileName = `Google-Drive-${parsed.fileId.slice(0, 8)}.pdf`;
-  if (rawFileNameHeader) {
-    try {
-      fileName = decodeURIComponent(rawFileNameHeader);
-    } catch {
-      fileName = rawFileNameHeader;
+      break;
     }
   }
 
-  const contentLengthHeader = res.headers.get("Content-Length");
-  const totalBytes = contentLengthHeader ? parseInt(contentLengthHeader, 10) : null;
-  const hasKnownTotal = Boolean(totalBytes && Number.isFinite(totalBytes) && totalBytes > 0);
-
-  let buffer: ArrayBuffer;
-  if (res.body) {
-    const reader = res.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let loadedBytes = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      chunks.push(value);
-      loadedBytes += value.byteLength;
-      const pct = hasKnownTotal
-        ? Math.min(96, Math.max(12, Math.round((loadedBytes / totalBytes!) * 92)))
-        : Math.min(90, 15 + Math.round(loadedBytes / (512 * 1024)) * 4);
-      onProgress?.({
-        loadedBytes,
-        totalBytes: hasKnownTotal ? totalBytes : null,
-        percent: pct,
-        label: hasKnownTotal
-          ? `جاري تنزيل الملف (${formatMb(loadedBytes)} / ${formatMb(totalBytes!)})...`
-          : `جاري تنزيل الملف (${formatMb(loadedBytes)})...`,
-      });
-    }
-
-    const merged = new Uint8Array(loadedBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    buffer = merged.buffer;
-  } else {
-    buffer = await res.arrayBuffer();
-  }
-
-  onProgress?.({
-    loadedBytes: buffer.byteLength,
-    totalBytes: buffer.byteLength,
-    percent: 100,
-    label: "اكتمل تنزيل ملف PDF بنجاح!",
-  });
-
-  return {
-    buffer,
-    fileName,
-    fileId: parsed.fileId,
-    byteSize: buffer.byteLength,
-  };
+  throw lastError;
 }
 
 // =======================================================
