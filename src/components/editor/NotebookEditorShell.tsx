@@ -34,6 +34,7 @@ import {
   Lock,
   Maximize2,
   MousePointer2,
+  Palette,
   PanelLeft,
   PanelTop,
   Plus,
@@ -71,6 +72,10 @@ import {
 } from "@/components/editor/PdfPageRenderLayer";
 import { PenPickerPopover } from "@/components/editor/PenPickerPopover";
 import { RealisticPenIcon } from "@/components/editor/RealisticPenIcon";
+import {
+  readLastSidePagePrefs,
+  SidePageColorPickerModal,
+} from "@/components/editor/SidePageColorPickerPopover";
 import { PaperBackgroundLayer } from "@/components/shared/PaperBackgroundLayer";
 import { PaperTemplateSurface } from "@/components/shared/PaperTemplateSurface";
 import { ThemeAndLangControls } from "@/components/shared/ThemeAndLangControls";
@@ -200,6 +205,22 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const [audioModalOpen, setAudioModalOpen] = useState(false);
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [sidePagePicker, setSidePagePicker] = useState<{
+    open: boolean;
+    mode: "insert" | "edit";
+    side: "before" | "after";
+    targetPageId?: string;
+    targetPageNumber?: number;
+    initialColor: string;
+    initialTemplateId: string;
+  }>({
+    open: false,
+    mode: "insert",
+    side: "after",
+    initialColor: "#FDF6E3",
+    initialTemplateId: "lined",
+  });
+  const [lastSidePageColor, setLastSidePageColor] = useState("#FDF6E3");
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [wbModalOpen, setWbModalOpen] = useState(false);
   const [livePaperColor, setLivePaperColor] = useState<{
@@ -444,6 +465,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     strokesByPageRef.current = strokesByPage;
   }, [strokesByPage]);
 
+  const savedLastActivePageId = notebook?.lastActivePageId;
   const activePage = useMemo(() => {
     if (pages.length === 0) return null;
     if (activePageId) {
@@ -454,12 +476,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       const foundReq = pages.find((p) => p.id === requestedPageId);
       if (foundReq) return foundReq;
     }
-    if (notebook?.lastActivePageId) {
-      const foundSaved = pages.find((p) => p.id === notebook.lastActivePageId);
+    if (savedLastActivePageId) {
+      const foundSaved = pages.find((p) => p.id === savedLastActivePageId);
       if (foundSaved) return foundSaved;
     }
     return pages[0];
-  }, [pages, activePageId, requestedPageId, notebook?.lastActivePageId]);
+  }, [pages, activePageId, requestedPageId, savedLastActivePageId]);
 
   const activePageIsPdf = Boolean(
     activePage &&
@@ -484,48 +506,56 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         pages.find((p) => p.id === notebook.lastActivePageId)) ||
       pages[0];
 
-    if (targetPage) {
-      setActivePageId(targetPage.id);
-      setPageJumpDraft(String(targetPage.pageNumber));
-    }
-
-    if (
+    const hasSavedZoom =
       typeof notebook.lastZoom === "number" &&
       Number.isFinite(notebook.lastZoom) &&
       notebook.lastZoom >= MIN_ZOOM &&
-      notebook.lastZoom <= MAX_ZOOM
-    ) {
-      setZoom(notebook.lastZoom);
-      setPan({
-        x: typeof notebook.lastPanX === "number" && Number.isFinite(notebook.lastPanX) ? notebook.lastPanX : 0,
-        y: typeof notebook.lastPanY === "number" && Number.isFinite(notebook.lastPanY) ? notebook.lastPanY : 0,
-      });
-    } else if (
+      notebook.lastZoom <= MAX_ZOOM;
+    const isTargetPdf = Boolean(
       targetPage &&
-      (targetPage.pageType === "pdf" || targetPage.pdfDocId || targetPage.pdfBackgroundDataUrl)
-    ) {
-      const availW = Math.max(220, viewportSize.width - 32);
-      const availH = Math.max(220, viewportSize.height - 150);
-      const fitZoom = Math.max(
-        MIN_ZOOM,
-        Math.min(1.6, Math.min(availW / targetPage.width, availH / targetPage.height))
-      );
-      const centeredX = Math.round((viewportSize.width - targetPage.width * fitZoom) * 0.5);
-      const centeredY = Math.max(
-        56,
-        Math.round((viewportSize.height - targetPage.height * fitZoom) * 0.5)
-      );
-      setZoom(fitZoom);
-      setPan({ x: centeredX, y: centeredY });
-    }
+        (targetPage.pageType === "pdf" ||
+          targetPage.pdfDocId ||
+          targetPage.pdfBackgroundDataUrl)
+    );
+
+    queueMicrotask(() => {
+      if (targetPage) {
+        setActivePageId(targetPage.id);
+        setPageJumpDraft(String(targetPage.pageNumber));
+      }
+
+      if (hasSavedZoom && typeof notebook.lastZoom === "number") {
+        setZoom(notebook.lastZoom);
+        setPan({
+          x: typeof notebook.lastPanX === "number" && Number.isFinite(notebook.lastPanX) ? notebook.lastPanX : 0,
+          y: typeof notebook.lastPanY === "number" && Number.isFinite(notebook.lastPanY) ? notebook.lastPanY : 0,
+        });
+      } else if (targetPage && isTargetPdf) {
+        const availW = Math.max(220, viewportSize.width - 32);
+        const availH = Math.max(220, viewportSize.height - 150);
+        const fitZoom = Math.max(
+          MIN_ZOOM,
+          Math.min(1.6, Math.min(availW / targetPage.width, availH / targetPage.height))
+        );
+        const centeredX = Math.round((viewportSize.width - targetPage.width * fitZoom) * 0.5);
+        const centeredY = Math.max(
+          56,
+          Math.round((viewportSize.height - targetPage.height * fitZoom) * 0.5)
+        );
+        setZoom(fitZoom);
+        setPan({ x: centeredX, y: centeredY });
+      }
+    });
   }, [notebook, pages, requestedPageId, viewportSize.width, viewportSize.height]);
 
   // Keep direct page-jump input synchronized with current page number
+  const activePageNumber = activePage?.pageNumber;
   useEffect(() => {
-    if (activePage) {
-      setPageJumpDraft(String(activePage.pageNumber));
-    }
-  }, [activePage]);
+    if (typeof activePageNumber !== "number") return;
+    queueMicrotask(() => {
+      setPageJumpDraft(String(activePageNumber));
+    });
+  }, [activePageNumber]);
 
   // Debounced IndexedDB autosave of last active page & zoom/pan
   useEffect(() => {
@@ -1120,32 +1150,132 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     showToast(t.editor.pageAdded);
   };
 
-  const handleAddBlankSidePage = async (side: "before" | "after") => {
+  useEffect(() => {
+    const prefs = readLastSidePagePrefs();
+    queueMicrotask(() => {
+      setLastSidePageColor(prefs.color);
+    });
+  }, []);
+
+  const openInsertSidePagePicker = useCallback(
+    (side: "before" | "after", targetPage?: PageRecord) => {
+      const refPage = targetPage ?? activePage ?? undefined;
+      const prefs = readLastSidePagePrefs();
+      setSidePagePicker({
+        open: true,
+        mode: "insert",
+        side,
+        targetPageId: refPage?.id,
+        targetPageNumber: refPage?.pageNumber,
+        initialColor: prefs.color,
+        initialTemplateId: prefs.templateId,
+      });
+    },
+    [activePage]
+  );
+
+  const openEditSidePageColorPicker = useCallback(
+    (targetPage?: PageRecord) => {
+      const refPage = targetPage ?? activePage ?? undefined;
+      if (!refPage) return;
+      const isRefPdf = Boolean(
+        refPage.pageType === "pdf" ||
+          refPage.pdfDocId ||
+          refPage.pdfBackgroundDataUrl
+      );
+      if (isRefPdf) return;
+      setSidePagePicker({
+        open: true,
+        mode: "edit",
+        side: "after",
+        targetPageId: refPage.id,
+        targetPageNumber: refPage.pageNumber,
+        initialColor: refPage.backgroundColor || "#FFFFFF",
+        initialTemplateId: refPage.templateId || "lined",
+      });
+    },
+    [activePage]
+  );
+
+  const handleAddBlankSidePage = async (
+    side: "before" | "after",
+    options?: {
+      backgroundColor?: string;
+      templateId?: string;
+      targetPageId?: string;
+    }
+  ) => {
     if (!notebook) return;
-    const currentIdx = Math.max(
+    const refId = options?.targetPageId ?? activePage?.id;
+    const refIdx = Math.max(
       0,
-      pages.findIndex((p) => p.id === activePage?.id)
+      pages.findIndex((p) => p.id === refId)
     );
-    const insertAfterPageNumber = side === "before" ? currentIdx : currentIdx + 1;
+    const refPage = pages[refIdx] ?? activePage;
+    const refIsPdf = Boolean(
+      refPage &&
+        (refPage.pageType === "pdf" ||
+          refPage.pdfDocId ||
+          refPage.pdfBackgroundDataUrl)
+    );
+    const prefs = readLastSidePagePrefs();
+    const resolvedColor = (
+      options?.backgroundColor ??
+      prefs.color ??
+      "#FFFFFF"
+    ).toUpperCase();
+    const resolvedTemplate =
+      options?.templateId ??
+      (refIsPdf ? prefs.templateId : (refPage?.templateId ?? "lined"));
+
+    const insertAfterPageNumber = side === "before" ? refIdx : refIdx + 1;
     const created = await createPage({
       notebookId: notebook.id,
       pageType: "blank",
-      templateId: activePageIsPdf ? "lined" : (activePage?.templateId ?? "lined"),
-      backgroundColor: activePageIsPdf ? "#FFFFFF" : (activePage?.backgroundColor ?? "#FFFFFF"),
-      paperSpacingMm: activePage?.paperSpacingMm,
-      paperLineOpacity: activePage?.paperLineOpacity,
-      orientation: activePage?.orientation ?? notebook.orientation ?? "portrait",
-      width: activePage?.width,
-      height: activePage?.height,
+      templateId: resolvedTemplate,
+      backgroundColor: resolvedColor,
+      paperSpacingMm: refPage?.paperSpacingMm,
+      paperLineOpacity: refPage?.paperLineOpacity,
+      orientation: refPage?.orientation ?? notebook.orientation ?? "portrait",
+      width: refPage?.width,
+      height: refPage?.height,
       insertAfterPageNumber,
     });
+    setLastSidePageColor(resolvedColor);
     setSelectedTextBoxId(null);
     setTimeout(() => handleJumpToPage(created.id), 40);
     showToast(
       side === "after"
-        ? "تمت إضافة صفحة فارغة يميناً (بعد الصفحة الحالية)"
-        : "تمت إضافة صفحة فارغة يساراً (قبل الصفحة الحالية)"
+        ? `تمت إضافة صفحة جانبية يميناً (${resolvedColor})`
+        : `تمت إضافة صفحة جانبية يساراً (${resolvedColor})`
     );
+  };
+
+  const handleConfirmSidePagePicker = async (payload: {
+    backgroundColor: string;
+    templateId: string;
+  }) => {
+    const upper = payload.backgroundColor.toUpperCase();
+    setLastSidePageColor(upper);
+    if (sidePagePicker.mode === "edit" && sidePagePicker.targetPageId) {
+      if (paperColorSaveTimerRef.current) {
+        clearTimeout(paperColorSaveTimerRef.current);
+        paperColorSaveTimerRef.current = null;
+      }
+      setLivePaperColor(null);
+      await updatePage(sidePagePicker.targetPageId, {
+        backgroundColor: upper,
+        templateId: payload.templateId,
+      });
+      showToast(`تم تحديث لون الصفحة الجانبية إلى ${upper}`);
+      return;
+    }
+
+    await handleAddBlankSidePage(sidePagePicker.side, {
+      backgroundColor: upper,
+      templateId: payload.templateId,
+      targetPageId: sidePagePicker.targetPageId,
+    });
   };
 
   const handleJumpToPageNumber = (rawValue: string) => {
@@ -1659,6 +1789,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           setDraggedPageId(null);
           setDragOverPageId(null);
         }}
+        style={{ contentVisibility: "auto", containIntrinsicSize: "210px" }}
         className={`group rounded-2xl p-2 border transition-all relative ${
           isActive
             ? "border-violet-500 bg-violet-500/15 ring-2 ring-violet-500/30"
@@ -1722,13 +1853,19 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             </div>
 
             <span
-              className={`absolute top-1 start-1 z-10 px-1.5 py-0.5 rounded-full text-[8px] font-black shadow ${
+              className={`absolute top-1 start-1 z-10 px-1.5 py-0.5 rounded-full text-[8px] font-black shadow flex items-center gap-1 ${
                 pageIsPdf
                   ? "bg-amber-500/95 text-slate-950"
                   : "bg-violet-600/90 text-white"
               }`}
             >
-              {pageIsPdf ? "PDF" : "فارغة"}
+              {!pageIsPdf && (
+                <span
+                  className="w-2 h-2 rounded-full border border-white/70 shrink-0"
+                  style={{ backgroundColor: page.backgroundColor || "#FFFFFF" }}
+                />
+              )}
+              <span>{pageIsPdf ? "PDF" : "جانبية"}</span>
             </span>
 
             {page.isBookmarked && (
@@ -1753,6 +1890,20 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
+            {!pageIsPdf && (
+              <button
+                type="button"
+                title="تغيير لون الصفحة الجانبية"
+                aria-label="تغيير لون الصفحة الجانبية"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openEditSidePageColorPicker(page);
+                }}
+                className="w-5 h-5 rounded flex items-center justify-center text-violet-500 hover:bg-violet-500/15 cursor-pointer"
+              >
+                <Palette className="w-3 h-3" />
+              </button>
+            )}
             <button
               type="button"
               title={t.editor.moveUp}
@@ -1788,6 +1939,32 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               <Trash2 className="w-3 h-3" />
             </button>
           </div>
+        </div>
+
+        {/* Quick colored side-page insert buttons beside ANY page (between any two PDF pages!) */}
+        <div className="mt-1.5 pt-1.5 border-t border-[var(--border-subtle)]/70 grid grid-cols-2 gap-1 opacity-90 sm:opacity-75 sm:group-hover:opacity-100 transition-opacity">
+          <button
+            type="button"
+            title={`إضافة صفحة جانبية يساراً قبل ص ${page.pageNumber}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              openInsertSidePagePicker("before", page);
+            }}
+            className="h-6 rounded-lg text-[9.5px] font-extrabold bg-sky-500/12 hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 border border-sky-500/25 cursor-pointer truncate px-1"
+          >
+            + يساراً
+          </button>
+          <button
+            type="button"
+            title={`إضافة صفحة جانبية يميناً بعد ص ${page.pageNumber}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              openInsertSidePagePicker("after", page);
+            }}
+            className="h-6 rounded-lg text-[9.5px] font-extrabold bg-emerald-500/12 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25 cursor-pointer truncate px-1"
+          >
+            + يميناً
+          </button>
         </div>
       </div>
     );
@@ -2352,6 +2529,73 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           )}
         </div>
 
+        {/* Center: Quick PDF Page Jump Navigator (scales smoothly for hundreds/thousands of pages) */}
+        <div
+          data-testid="header-pdf-page-nav"
+          className="hidden md:flex items-center gap-1 px-1.5 h-8 rounded-full zorvia-glass border border-[var(--border-subtle)] shrink-0"
+        >
+          <button
+            type="button"
+            disabled={activeIdx <= 0}
+            onClick={() => {
+              const prev = pages[activeIdx - 1];
+              if (prev) {
+                setSelectedTextBoxId(null);
+                handleJumpToPage(prev.id);
+              }
+            }}
+            aria-label="الصفحة السابقة"
+            title="الصفحة السابقة"
+            className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+          >
+            <PrevIcon className="w-3.5 h-3.5" />
+          </button>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleJumpToPageNumber(pageJumpDraft);
+            }}
+            className="flex items-center gap-1 shrink-0"
+          >
+            <input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={Math.max(1, pages.length)}
+              value={pageJumpDraft}
+              aria-label="القفز الفوري لرقم الصفحة"
+              title="اكتب رقم الصفحة واضغط Enter للقفز الفوري"
+              onChange={(e) => setPageJumpDraft(e.target.value)}
+              onBlur={() => handleJumpToPageNumber(pageJumpDraft)}
+              style={{
+                width: `${Math.max(2.6, String(Math.max(1, pages.length)).length * 0.65 + 1.2)}rem`,
+              }}
+              className="h-6 px-1 rounded-md bg-[var(--bg-input)] border border-[var(--border-subtle)] text-center text-[11px] font-mono font-extrabold text-[var(--text-primary)] outline-none focus:border-amber-400"
+            />
+            <span className="text-[11px] font-mono font-bold text-[var(--text-muted)] whitespace-nowrap">
+              / {pages.length}
+            </span>
+          </form>
+
+          <button
+            type="button"
+            disabled={activeIdx >= pages.length - 1}
+            onClick={() => {
+              const next = pages[activeIdx + 1];
+              if (next) {
+                setSelectedTextBoxId(null);
+                handleJumpToPage(next.id);
+              }
+            }}
+            aria-label="الصفحة التالية"
+            title="الصفحة التالية"
+            className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+          >
+            <NextIcon className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
         {/* End: Palm Erase Toggle + Popover + Canvas Lock Toggle + Actions + Theme/Lang */}
         <div className="flex items-center gap-1 shrink-0">
           {/* Simultaneous Palm/Hand Eraser Toggle + Quick Threshold Popover Trigger */}
@@ -2598,17 +2842,25 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  onClick={() => handleAddBlankSidePage("before")}
-                  className="px-1.5 py-1 rounded-lg text-[10px] font-bold bg-sky-600/15 text-sky-600 dark:text-sky-300 border border-sky-500/30 hover:bg-sky-600/25 cursor-pointer whitespace-nowrap"
+                  onClick={() => openInsertSidePagePicker("before")}
+                  className="px-1.5 py-1 rounded-lg text-[10px] font-bold bg-sky-600/15 text-sky-600 dark:text-sky-300 border border-sky-500/30 hover:bg-sky-600/25 cursor-pointer whitespace-nowrap flex items-center justify-center gap-1"
                 >
-                  + يساراً
+                  <span
+                    className="w-2 h-2 rounded-full border border-white/60 shrink-0"
+                    style={{ backgroundColor: lastSidePageColor }}
+                  />
+                  <span>+ يساراً</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleAddBlankSidePage("after")}
-                  className="px-1.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-600/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/25 cursor-pointer whitespace-nowrap"
+                  onClick={() => openInsertSidePagePicker("after")}
+                  className="px-1.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-600/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/25 cursor-pointer whitespace-nowrap flex items-center justify-center gap-1"
                 >
-                  + يميناً
+                  <span
+                    className="w-2 h-2 rounded-full border border-white/60 shrink-0"
+                    style={{ backgroundColor: lastSidePageColor }}
+                  />
+                  <span>+ يميناً</span>
                 </button>
               </div>
             </div>
@@ -3014,8 +3266,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   <Plus className="w-3.5 h-3.5" />
                   <span>{t.editor.addPage}</span>
                   </button>
-                  <button type="button" onClick={() => handleAddBlankSidePage("after")} title="إضافة صفحة شرح فارغة يميناً" className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-600/20 text-emerald-400 border border-emerald-500/35 hover:bg-emerald-600/30 whitespace-nowrap cursor-pointer">+ فارغة يميناً</button>
-                  <button type="button" onClick={() => handleAddBlankSidePage("before")} title="إضافة صفحة شرح فارغة يساراً" className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-sky-600/20 text-sky-400 border border-sky-500/35 hover:bg-sky-600/30 whitespace-nowrap cursor-pointer">+ فارغة يساراً</button>
+                  <button type="button" onClick={() => openInsertSidePagePicker("after")} title="إضافة صفحة شرح جانبية ملوّنة يميناً" className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-600/20 text-emerald-400 border border-emerald-500/35 hover:bg-emerald-600/30 whitespace-nowrap cursor-pointer">+ جانبية يميناً</button>
+                  <button type="button" onClick={() => openInsertSidePagePicker("before")} title="إضافة صفحة شرح جانبية ملوّنة يساراً" className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-sky-600/20 text-sky-400 border border-sky-500/35 hover:bg-sky-600/30 whitespace-nowrap cursor-pointer">+ جانبية يساراً</button>
                 <button
                   type="button"
                   onClick={() => setOverviewOpen(false)}
@@ -3151,17 +3403,21 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       {/* Compact Floating Page Navigation, Side-Pages & Export Bar (Layer 4: UI Controls) */}
       <div
         data-testid="page-navigation-bar"
-        className="zorvia-locked-chrome fixed bottom-2.5 left-1/2 -translate-x-1/2 z-[45] max-w-[calc(100vw-5.5rem)]"
+        className="zorvia-locked-chrome fixed bottom-2.5 left-1/2 -translate-x-1/2 z-[45] max-w-[calc(100vw-1.5rem)]"
       >
         <div className="zorvia-glass rounded-full px-1.5 py-1 shadow-2xl border border-[var(--border-subtle)] flex items-center gap-1 overflow-x-auto">
           <button
             type="button"
             data-testid="add-blank-before-button"
-            onClick={() => handleAddBlankSidePage("before")}
-            title="إضافة صفحة فارغة يساراً (قبل الصفحة الحالية)"
-            className="h-7 px-2 rounded-full text-[10px] font-extrabold bg-sky-600/20 text-sky-600 dark:text-sky-300 border border-sky-500/35 hover:bg-sky-600/30 whitespace-nowrap cursor-pointer shrink-0"
+            onClick={() => openInsertSidePagePicker("before")}
+            title="إضافة صفحة جانبية يساراً مع اختيار اللون (قبل الصفحة الحالية)"
+            className="h-7 px-2.5 rounded-full text-[10px] font-extrabold bg-sky-600/20 text-sky-600 dark:text-sky-300 border border-sky-500/35 hover:bg-sky-600/30 whitespace-nowrap cursor-pointer shrink-0 flex items-center gap-1"
           >
-            + فارغة يساراً
+            <span
+              className="w-2 h-2 rounded-full border border-white/60 shrink-0"
+              style={{ backgroundColor: lastSidePageColor }}
+            />
+            <span>+ جانبية يساراً</span>
           </button>
 
           <button
@@ -3189,28 +3445,43 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           >
             <input
               type="number"
+              inputMode="numeric"
               min={1}
               max={Math.max(1, pages.length)}
               value={pageJumpDraft}
               aria-label="رقم الصفحة"
               onChange={(e) => setPageJumpDraft(e.target.value)}
               onBlur={() => handleJumpToPageNumber(pageJumpDraft)}
-              className="w-10 h-6 rounded-md bg-[var(--bg-input)] border border-[var(--border-subtle)] text-center text-[11px] font-mono font-bold text-[var(--text-primary)] outline-none focus:border-violet-400"
+              style={{
+                width: `${Math.max(2.8, String(Math.max(1, pages.length)).length * 0.65 + 1.3)}rem`,
+              }}
+              className="h-6 px-1 rounded-md bg-[var(--bg-input)] border border-[var(--border-subtle)] text-center text-[11px] font-mono font-bold text-[var(--text-primary)] outline-none focus:border-violet-400"
             />
-            <span className="text-[11px] font-mono font-bold text-[var(--text-muted)]">
+            <span className="text-[11px] font-mono font-bold text-[var(--text-muted)] whitespace-nowrap">
               / {pages.length}
             </span>
           </form>
 
-          <span
-            className={`hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[9px] font-black shrink-0 ${
-              activePageIsPdf
-                ? "bg-amber-500/25 text-amber-600 dark:text-amber-300 border border-amber-500/40"
-                : "bg-violet-500/20 text-violet-600 dark:text-violet-300 border border-violet-500/35"
-            }`}
-          >
-            {activePageIsPdf ? "PDF" : "فارغة"}
-          </span>
+          {activePageIsPdf ? (
+            <span className="hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[9px] font-black shrink-0 bg-amber-500/25 text-amber-600 dark:text-amber-300 border border-amber-500/40">
+              PDF
+            </span>
+          ) : (
+            <button
+              type="button"
+              data-testid="edit-side-page-color-button"
+              onClick={() => openEditSidePageColorPicker(activePage ?? undefined)}
+              title="تغيير لون الصفحة الجانبية الحالية"
+              className="h-6 px-2 rounded-full text-[9.5px] font-black shrink-0 bg-violet-500/20 hover:bg-violet-500/30 text-violet-600 dark:text-violet-200 border border-violet-500/40 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full border border-white/75 shrink-0"
+                style={{ backgroundColor: effectivePaperBg || "#FFFFFF" }}
+              />
+              <Palette className="w-3 h-3 shrink-0" />
+              <span className="hidden sm:inline">لون الصفحة</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -3231,11 +3502,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           <button
             type="button"
             data-testid="add-blank-after-button"
-            onClick={() => handleAddBlankSidePage("after")}
-            title="إضافة صفحة فارغة يميناً (بعد الصفحة الحالية)"
-            className="h-7 px-2 rounded-full text-[10px] font-extrabold bg-emerald-600/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-600/30 whitespace-nowrap cursor-pointer shrink-0"
+            onClick={() => openInsertSidePagePicker("after")}
+            title="إضافة صفحة جانبية يميناً مع اختيار اللون (بعد الصفحة الحالية)"
+            className="h-7 px-2.5 rounded-full text-[10px] font-extrabold bg-emerald-600/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-600/30 whitespace-nowrap cursor-pointer shrink-0 flex items-center gap-1"
           >
-            + فارغة يميناً
+            <span
+              className="w-2 h-2 rounded-full border border-white/60 shrink-0"
+              style={{ backgroundColor: lastSidePageColor }}
+            />
+            <span>+ جانبية يميناً</span>
           </button>
 
           <button
@@ -3244,7 +3519,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             disabled={exportState.active}
             onClick={handleExportAnnotatedPdf}
             title="تصدير ومشاركة PDF"
-            className="h-7 px-2 rounded-full text-[10px] font-extrabold bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
+            className="h-7 px-2.5 rounded-full text-[10px] font-extrabold bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
           >
             {exportState.active ? (
               <Loader2 className="w-3 h-3 animate-spin" />
@@ -3255,6 +3530,27 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           </button>
         </div>
       </div>
+
+      {/* Side-Page Background Color & Pattern Picker (Insert before/after ANY page OR Edit color anytime) */}
+      <SidePageColorPickerModal
+        open={sidePagePicker.open}
+        mode={sidePagePicker.mode}
+        side={sidePagePicker.side}
+        referencePageNumber={sidePagePicker.targetPageNumber}
+        initialColor={sidePagePicker.initialColor}
+        initialTemplateId={sidePagePicker.initialTemplateId}
+        onLivePreviewColor={
+          sidePagePicker.mode === "edit" &&
+          sidePagePicker.targetPageId === activePage?.id
+            ? handleLivePaperColorChange
+            : undefined
+        }
+        onConfirm={handleConfirmSidePagePicker}
+        onClose={() => {
+          setSidePagePicker((prev) => ({ ...prev, open: false }));
+          setLivePaperColor(null);
+        }}
+      />
 
       {/* Annotated PDF Export Progress Banner */}
       {exportState.active && (

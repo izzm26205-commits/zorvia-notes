@@ -358,6 +358,7 @@ export interface CreatePdfNotebookInput {
   isEncrypted?: boolean;
   coverDesignId?: string;
   onProgress?: (current: number, total: number, label: string) => void;
+  isCancelled?: () => boolean;
 }
 
 /**
@@ -376,6 +377,7 @@ export async function createNotebookFromPdf(
     isEncrypted = false,
     coverDesignId = "midnight-gold",
     onProgress,
+    isCancelled,
   } = input;
 
   const db = getZorviaDb();
@@ -406,8 +408,11 @@ export async function createNotebookFromPdf(
   // Inspect page dimensions progressively (no canvas creation!)
   const pageRecords: PageRecord[] = [];
   for (let i = 1; i <= totalPages; i++) {
+    if (isCancelled?.()) {
+      throw new PdfEngineError("cancelled", "تم إلغاء استيراد ملف PDF.");
+    }
     if (i === 1 || i % 10 === 0 || i === totalPages) {
-      onProgress?.(i, totalPages, `تجهيز بيانات الصفحات ${i} / ${totalPages}...`);
+      onProgress?.(i, totalPages, `تجهيز صفحات الدفتر ${i} / ${totalPages}...`);
       if (i % 10 === 0) {
         await new Promise((r) => setTimeout(r, 0));
       }
