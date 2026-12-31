@@ -138,10 +138,218 @@ export function getCachedPdfDoc(pdfDocId: string): PDFDocumentProxy | null {
 
 export function evictCachedPdfDoc(pdfDocId: string): void {
   pdfDocLoadPromises.delete(pdfDocId);
+  clearPdfPageBitmapCache(pdfDocId);
   const existing = pdfDocCache.get(pdfDocId);
   if (existing) {
     pdfDocCache.delete(pdfDocId);
     existing.cleanup(false).catch(() => {});
+  }
+}
+
+// =====================================================================
+// Virtualized High-DPI Bitmap Cache (STRICTLY current + 2 adjacent pages)
+// =====================================================================
+
+interface CachedRenderedPageEntry {
+  canvas: HTMLCanvasElement;
+  pdfDocId: string;
+  sourcePageNumber: number;
+  rotation: number;
+  scaleBucket: number;
+  logicalWidth: number;
+  logicalHeight: number;
+  lastUsedAt: number;
+}
+
+const MAX_CACHED_BITMAP_PAGES = 3; // Current page + previous + next ONLY
+const renderedPageBitmapCache = new Map<string, CachedRenderedPageEntry>();
+
+export function buildPdfPageCacheKey(
+  pdfDocId: string,
+  sourcePageNumber: number,
+  rotation: number,
+  scaleMultiplier: number
+): string {
+  const scaleBucket = Math.round(scaleMultiplier * 4) / 4;
+  return `${pdfDocId}:${sourcePageNumber}:${rotation}:${scaleBucket.toFixed(2)}`;
+}
+
+function disposeCachedCanvas(entry: CachedRenderedPageEntry): void {
+  try {
+    entry.canvas.width = 0;
+    entry.canvas.height = 0;
+  } catch {
+    // ignore
+  }
+}
+
+export function getCachedPdfPageBitmap(
+  pdfDocId: string,
+  sourcePageNumber: number,
+  rotation: number,
+  scaleMultiplier: number
+): HTMLCanvasElement | null {
+  const key = buildPdfPageCacheKey(pdfDocId, sourcePageNumber, rotation, scaleMultiplier);
+  const entry = renderedPageBitmapCache.get(key);
+  if (!entry || entry.canvas.width === 0 || entry.canvas.height === 0) {
+    return null;
+  }
+  entry.lastUsedAt = Date.now();
+  return entry.canvas;
+}
+
+export function storePdfPageBitmap(
+  pdfDocId: string,
+  sourcePageNumber: number,
+  rotation: number,
+  scaleMultiplier: number,
+  logicalWidth: number,
+  logicalHeight: number,
+  sourceCanvas: HTMLCanvasElement,
+  allowedPageNumbers?: Set<number>
+): void {
+  if (typeof document === "undefined" || sourceCanvas.width === 0 || sourceCanvas.height === 0) {
+    return;
+  }
+  const scaleBucket = Math.round(scaleMultiplier * 4) / 4;
+  const key = buildPdfPageCacheKey(pdfDocId, sourcePageNumber, rotation, scaleMultiplier);
+
+  // Clone into dedicated cached offscreen canvas so target canvas stays isolated
+  const existing = renderedPageBitmapCache.get(key);
+  const cacheCanvas = existing ? existing.canvas : document.createElement("canvas");
+  cacheCanvas.width = sourceCanvas.width;
+  cacheCanvas.height = sourceCanvas.height;
+  const ctx = cacheCanvas.getContext("2d", { alpha: false });
+  if (ctx) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(sourceCanvas, 0, 0);
+  }
+
+  renderedPageBitmapCache.set(key, {
+    canvas: cacheCanvas,
+    pdfDocId,
+    sourcePageNumber,
+    rotation,
+    scaleBucket,
+    logicalWidth,
+    logicalHeight,
+    lastUsedAt: Date.now(),
+  });
+
+  // Immediately evict anything outside the active window (current + 2 adjacent)
+  prunePdfPageBitmapCache(pdfDocId, allowedPageNumbers);
+}
+
+export function prunePdfPageBitmapCache(
+  pdfDocId: string,
+  allowedPageNumbers?: Set<number>
+): void {
+  for (const [key, entry] of Array.from(renderedPageBitmapCache.entries())) {
+    if (entry.pdfDocId !== pdfDocId) {
+      disposeCachedCanvas(entry);
+      renderedPageBitmapCache.delete(key);
+      continue;
+    }
+    if (allowedPageNumbers && !allowedPageNumbers.has(entry.sourcePageNumber)) {
+      disposeCachedCanvas(entry);
+      renderedPageBitmapCache.delete(key);
+    }
+  }
+
+  if (renderedPageBitmapCache.size > MAX_CACHED_BITMAP_PAGES) {
+    const sorted = Array.from(renderedPageBitmapCache.entries()).sort(
+      (a, b) => a[1].lastUsedAt - b[1].lastUsedAt
+    );
+    while (renderedPageBitmapCache.size > MAX_CACHED_BITMAP_PAGES && sorted.length > 0) {
+      const oldest = sorted.shift()!;
+      disposeCachedCanvas(oldest[1]);
+      renderedPageBitmapCache.delete(oldest[0]);
+    }
+  }
+}
+
+export function clearPdfPageBitmapCache(pdfDocId?: string): void {
+  for (const [key, entry] of Array.from(renderedPageBitmapCache.entries())) {
+    if (!pdfDocId || entry.pdfDocId === pdfDocId) {
+      disposeCachedCanvas(entry);
+      renderedPageBitmapCache.delete(key);
+    }
+  }
+}
+
+export async function prerenderAdjacentPdfPages(options: {
+  pdfDoc: PDFDocumentProxy;
+  pdfDocId: string;
+  currentSourcePage: number;
+  adjacentSourcePages: number[];
+  logicalWidth: number;
+  logicalHeight: number;
+  scaleMultiplier: number;
+  rotation?: number;
+  isCancelled?: () => boolean;
+}): Promise<void> {
+  const {
+    pdfDoc,
+    pdfDocId,
+    currentSourcePage,
+    adjacentSourcePages,
+    logicalWidth,
+    logicalHeight,
+    scaleMultiplier,
+    rotation = 0,
+    isCancelled,
+  } = options;
+
+  // Strictly cap to current + 2 adjacent unique pages
+  const uniqueNeighbors = Array.from(
+    new Set(
+      adjacentSourcePages.filter(
+        (n) =>
+          Number.isFinite(n) &&
+          n >= 1 &&
+          n <= pdfDoc.numPages &&
+          n !== currentSourcePage
+      )
+    )
+  ).slice(0, 2);
+
+  const allowedSet = new Set<number>([currentSourcePage, ...uniqueNeighbors]);
+  prunePdfPageBitmapCache(pdfDocId, allowedSet);
+
+  const scratch = document.createElement("canvas");
+  try {
+    for (const neighborNum of uniqueNeighbors) {
+      if (isCancelled?.()) break;
+      if (getCachedPdfPageBitmap(pdfDocId, neighborNum, rotation, scaleMultiplier)) {
+        continue;
+      }
+      const res = await renderPdfPageToCanvas({
+        pdfDoc,
+        sourcePageNumber: neighborNum,
+        canvas: scratch,
+        logicalWidth,
+        logicalHeight,
+        scaleMultiplier,
+        rotation,
+        isCancelled,
+      });
+      if (isCancelled?.() || res.status === "cancelled") break;
+      storePdfPageBitmap(
+        pdfDocId,
+        neighborNum,
+        rotation,
+        scaleMultiplier,
+        logicalWidth,
+        logicalHeight,
+        scratch,
+        allowedSet
+      );
+    }
+  } catch {
+    // Silent background prefetch failure never blocks UI
+  } finally {
+    scratch.width = 0;
+    scratch.height = 0;
   }
 }
 
@@ -269,6 +477,7 @@ export interface RenderPdfPageOptions {
   maxDim?: number;
   maxPixels?: number;
   onTaskCreated?: (task: RenderTask | null) => void;
+  onPageDimensions?: (logicalWidth: number, logicalHeight: number, orientation: PageOrientation) => void;
   isCancelled?: () => boolean;
 }
 
@@ -286,6 +495,7 @@ export async function renderPdfPageToCanvas(
     maxDim = MAX_CANVAS_DIM,
     maxPixels = MAX_CANVAS_PIXELS,
     onTaskCreated,
+    onPageDimensions,
     isCancelled,
   } = options;
 
@@ -303,6 +513,10 @@ export async function renderPdfPageToCanvas(
   }
 
   const baseVp = page.getViewport({ scale: 1, rotation });
+  if (onPageDimensions) {
+    const normalized = normalizeLogicalPageSize(baseVp.width, baseVp.height);
+    onPageDimensions(normalized.width, normalized.height, normalized.orientation);
+  }
   const fitScale = Math.min(
     logicalWidth / Math.max(1, baseVp.width),
     logicalHeight / Math.max(1, baseVp.height)
@@ -405,23 +619,19 @@ export async function createNotebookFromPdf(
     updatedAt: now,
   };
 
-  // Inspect page dimensions progressively (no canvas creation!)
-  const pageRecords: PageRecord[] = [];
-  for (let i = 1; i <= totalPages; i++) {
-    if (isCancelled?.()) {
-      throw new PdfEngineError("cancelled", "تم إلغاء استيراد ملف PDF.");
-    }
-    if (i === 1 || i % 10 === 0 || i === totalPages) {
-      onProgress?.(i, totalPages, `تجهيز صفحات الدفتر ${i} / ${totalPages}...`);
-      if (i % 10 === 0) {
-        await new Promise((r) => setTimeout(r, 0));
-      }
-    }
-    const page = await pdfDoc.getPage(i);
-    const vp = page.getViewport({ scale: 1 });
-    const { width, height, orientation } = normalizeLogicalPageSize(vp.width, vp.height);
+  // Instant <1s open: inspect ONLY page 1 (never loop getPage(i) or rasterize all pages!)
+  // Individual pages lazily sync their exact aspect ratio if different when rendered.
+  onProgress?.(1, totalPages, `تجهيز هيكل المستند (${totalPages} صفحة) فوراً...`);
+  const firstPdfPage = await pdfDoc.getPage(1);
+  if (isCancelled?.()) {
+    throw new PdfEngineError("cancelled", "تم إلغاء استيراد ملف PDF.");
+  }
+  const firstVp = firstPdfPage.getViewport({ scale: 1 });
+  const defaultDims = normalizeLogicalPageSize(firstVp.width, firstVp.height);
 
-    pageRecords.push({
+  const pageRecords: PageRecord[] = new Array(totalPages);
+  for (let i = 1; i <= totalPages; i++) {
+    pageRecords[i - 1] = {
       id: genId("pg"),
       notebookId,
       pageNumber: i,
@@ -431,15 +641,15 @@ export async function createNotebookFromPdf(
       pdfRotation: 0,
       templateId: "blank",
       backgroundColor: "#FFFFFF",
-      orientation,
-      width,
-      height,
+      orientation: defaultDims.orientation,
+      width: defaultDims.width,
+      height: defaultDims.height,
       isBookmarked: false,
       bookmarkLabel: "",
       textContent: "",
       createdAt: now + i,
       updatedAt: now + i,
-    });
+    };
   }
 
   const firstPage = pageRecords[0];

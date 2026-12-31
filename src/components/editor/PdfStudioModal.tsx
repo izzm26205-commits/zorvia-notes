@@ -30,8 +30,11 @@ import { useRouter } from "next/navigation";
 import {
   classifyPdfError,
   createNotebookFromPdf,
+  getCachedPdfPageBitmap,
   openPdfDocumentFromBuffer,
+  prerenderAdjacentPdfPages,
   renderPdfPageToCanvas,
+  storePdfPageBitmap,
 } from "@/lib/pdf/pdfEngine";
 import {
   downloadPdfBlob,
@@ -426,40 +429,92 @@ export function PdfStudioModal({
     }
   };
 
-  // Lazy preview rendering when user toggles preview mode
+  // Lazy virtualized preview rendering (current + adjacent prev/next pages only)
   useEffect(() => {
     if (!open || !pdfDoc || !canvasRef.current) return;
     let cancelled = false;
     cancelPreviewRender();
+    const targetCanvas = canvasRef.current;
+    const previewCacheId = `preview:${fileName || "doc"}:${numPages}`;
 
     (async () => {
       try {
         const page = await pdfDoc.getPage(curPage);
-        if (cancelled || !canvasRef.current) return;
+        if (cancelled || !targetCanvas) return;
         const vp = page.getViewport({ scale: 1 });
         const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-        await renderPdfPageToCanvas({
-          pdfDoc,
-          sourcePageNumber: curPage,
-          canvas: canvasRef.current,
-          logicalWidth: vp.width,
-          logicalHeight: vp.height,
-          scaleMultiplier: Math.max(1.25, dpr * 1.1),
-          maxDim: 2000,
-          maxPixels: 4_000_000,
-          onTaskCreated: (task) => {
-            if (cancelled && task) {
-              try {
-                task.cancel();
-              } catch {
-                // ignore
-              }
-              return;
+        const scaleMult = Math.max(1.25, dpr * 1.1);
+        const neighbors = [curPage - 1, curPage + 1].filter(
+          (n) => n >= 1 && n <= pdfDoc.numPages
+        );
+        const allowed = new Set<number>([curPage, ...neighbors]);
+
+        const cached = getCachedPdfPageBitmap(previewCacheId, curPage, 0, scaleMult);
+        if (cached) {
+          targetCanvas.width = cached.width;
+          targetCanvas.height = cached.height;
+          const ctx = targetCanvas.getContext("2d", { alpha: false });
+          ctx?.drawImage(cached, 0, 0);
+        } else {
+          const scratch = document.createElement("canvas");
+          try {
+            const res = await renderPdfPageToCanvas({
+              pdfDoc,
+              sourcePageNumber: curPage,
+              canvas: scratch,
+              logicalWidth: vp.width,
+              logicalHeight: vp.height,
+              scaleMultiplier: scaleMult,
+              maxDim: 2000,
+              maxPixels: 4_000_000,
+              onTaskCreated: (task) => {
+                if (cancelled && task) {
+                  try {
+                    task.cancel();
+                  } catch {
+                    // ignore
+                  }
+                  return;
+                }
+                renderTaskRef.current = task;
+              },
+              isCancelled: () => cancelled,
+            });
+            if (!cancelled && res.status !== "cancelled") {
+              targetCanvas.width = scratch.width;
+              targetCanvas.height = scratch.height;
+              const ctx = targetCanvas.getContext("2d", { alpha: false });
+              ctx?.drawImage(scratch, 0, 0);
+              storePdfPageBitmap(
+                previewCacheId,
+                curPage,
+                0,
+                scaleMult,
+                vp.width,
+                vp.height,
+                scratch,
+                allowed
+              );
             }
-            renderTaskRef.current = task;
-          },
-          isCancelled: () => cancelled,
-        });
+          } finally {
+            scratch.width = 0;
+            scratch.height = 0;
+          }
+        }
+
+        if (!cancelled && neighbors.length > 0) {
+          prerenderAdjacentPdfPages({
+            pdfDoc,
+            pdfDocId: previewCacheId,
+            currentSourcePage: curPage,
+            adjacentSourcePages: neighbors,
+            logicalWidth: vp.width,
+            logicalHeight: vp.height,
+            scaleMultiplier: scaleMult,
+            rotation: 0,
+            isCancelled: () => cancelled,
+          }).catch(() => {});
+        }
       } catch (err) {
         if (cancelled) return;
         const classified = classifyPdfError(err);
@@ -473,7 +528,7 @@ export function PdfStudioModal({
       cancelled = true;
       cancelPreviewRender();
     };
-  }, [open, pdfDoc, curPage]);
+  }, [open, pdfDoc, curPage, fileName, numPages]);
 
   const handleExportOrShare = async (mode: "download" | "share") => {
     if (isBusy) return;

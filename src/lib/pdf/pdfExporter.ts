@@ -7,6 +7,10 @@ import {
   getPdfDocumentById,
   renderPdfPageToCanvas,
 } from "@/lib/pdf/pdfEngine";
+import {
+  drawMarginBackdropToCanvas,
+  resolvePdfMarginConfig,
+} from "@/lib/pdf/pdfMarginConfig";
 import { getTemplateById, isDarkPaperColor } from "@/lib/templates/paperTemplates";
 
 export interface ExportAnnotatedPdfOptions {
@@ -402,39 +406,69 @@ export async function exportNotebookToAnnotatedPdf(
     }
 
     const pg = pages[i];
-    const orientation = pg.width > pg.height ? "landscape" : "portrait";
+    const isPdfPage =
+      pg.pageType === "pdf" || Boolean(pg.pdfDocId) || Boolean(pg.pdfBackgroundDataUrl);
+    const marginCfg = isPdfPage ? resolvePdfMarginConfig(pg) : null;
+    const useExpandedMargin = Boolean(isPdfPage && marginCfg?.enabled);
+    const offsetX = useExpandedMargin ? marginCfg!.sideWidth : 0;
+    const outLogicalW = useExpandedMargin ? pg.width + marginCfg!.sideWidth * 2 : pg.width;
+    const outLogicalH = useExpandedMargin ? pg.height + marginCfg!.bottomHeight : pg.height;
+    const orientation = outLogicalW > outLogicalH ? "landscape" : "portrait";
+
     if (i > 0) {
-      pdfOut.addPage([pg.width, pg.height], orientation);
+      pdfOut.addPage([outLogicalW, outLogicalH], orientation);
     }
 
-    const pageLabel =
-      pg.pageType === "pdf"
+    const pageLabel = useExpandedMargin
+      ? `تصدير صفحة PDF مع مساحة الشرح ${i + 1} / ${total}...`
+      : pg.pageType === "pdf"
         ? `تصدير صفحة PDF ${i + 1} / ${total}...`
         : `تصدير صفحة إضافية ${i + 1} / ${total}...`;
     onProgress?.(i + 1, total, pageLabel);
 
     const clampFactor = clampRenderDimensions(
-      pg.width * exportScale,
-      pg.height * exportScale,
+      outLogicalW * exportScale,
+      outLogicalH * exportScale,
       MAX_EXPORT_DIM,
       MAX_EXPORT_PIXELS
     );
     const scale = exportScale * clampFactor;
-    const pixelW = Math.max(1, Math.round(pg.width * scale));
-    const pixelH = Math.max(1, Math.round(pg.height * scale));
+    const pixelW = Math.max(1, Math.round(outLogicalW * scale));
+    const pixelH = Math.max(1, Math.round(outLogicalH * scale));
+    const pdfPixelX = Math.round(offsetX * scale);
+    const pdfPixelW = Math.round(pg.width * scale);
+    const pdfPixelH = Math.round(pg.height * scale);
 
     pageCanvas.width = pixelW;
     pageCanvas.height = pixelH;
     const pCtx = pageCanvas.getContext("2d", { alpha: false });
     if (!pCtx) continue;
 
-    const isPdfPage = pg.pageType === "pdf" || Boolean(pg.pdfDocId) || Boolean(pg.pdfBackgroundDataUrl);
+    const isDarkMargin = useExpandedMargin ? isDarkPaperColor(marginCfg!.color) : false;
     const isDark = !isPdfPage && isDarkPaperColor(pg.backgroundColor);
 
-    // 1. Base Layer: PDF page OR blank template page
+    // 1. Base Layer: Expanded margin + PDF page OR standard PDF OR blank template page
     pCtx.setTransform(1, 0, 0, 1, 0, 0);
-    pCtx.fillStyle = isPdfPage ? "#FFFFFF" : pg.backgroundColor || "#FFFFFF";
-    pCtx.fillRect(0, 0, pixelW, pixelH);
+    if (useExpandedMargin && marginCfg) {
+      drawMarginBackdropToCanvas(
+        pCtx,
+        outLogicalW,
+        outLogicalH,
+        marginCfg.color,
+        marginCfg.pattern,
+        scale
+      );
+      // Soft frame around original PDF sheet so margins read cleanly
+      pCtx.save();
+      pCtx.shadowColor = "rgba(0,0,0,0.28)";
+      pCtx.shadowBlur = Math.max(4, 16 * scale);
+      pCtx.fillStyle = "#FFFFFF";
+      pCtx.fillRect(pdfPixelX, 0, pdfPixelW, pdfPixelH);
+      pCtx.restore();
+    } else {
+      pCtx.fillStyle = isPdfPage ? "#FFFFFF" : pg.backgroundColor || "#FFFFFF";
+      pCtx.fillRect(0, 0, pixelW, pixelH);
+    }
 
     if (pg.pdfDocId && pg.pdfSourcePageNumber && pdfDocsMap.has(pg.pdfDocId)) {
       await renderPdfPageToCanvas({
@@ -448,11 +482,11 @@ export async function exportNotebookToAnnotatedPdf(
         maxDim: MAX_EXPORT_DIM,
         maxPixels: MAX_EXPORT_PIXELS,
       });
-      pCtx.drawImage(pdfScratchCanvas, 0, 0, pixelW, pixelH);
+      pCtx.drawImage(pdfScratchCanvas, pdfPixelX, 0, pdfPixelW, pdfPixelH);
     } else if (pg.pdfBackgroundDataUrl) {
       try {
         const bgImg = await loadImage(pg.pdfBackgroundDataUrl);
-        pCtx.drawImage(bgImg, 0, 0, pixelW, pixelH);
+        pCtx.drawImage(bgImg, pdfPixelX, 0, pdfPixelW, pdfPixelH);
       } catch {
         // leave white base if legacy image fails
       }
@@ -460,7 +494,15 @@ export async function exportNotebookToAnnotatedPdf(
       drawBlankTemplateBackground(pCtx, pg, scale);
     }
 
-    // 2. Ink & Highlighter Layer using REAL strokeRenderer (all 36 pens preserved!)
+    if (useExpandedMargin) {
+      pCtx.save();
+      pCtx.strokeStyle = isDarkMargin ? "rgba(148,163,184,0.35)" : "rgba(15,23,42,0.18)";
+      pCtx.lineWidth = Math.max(1, scale);
+      pCtx.strokeRect(pdfPixelX, 0, pdfPixelW, pdfPixelH);
+      pCtx.restore();
+    }
+
+    // 2. Ink & Highlighter Layer using REAL strokeRenderer (all 36+ pens preserved!)
     const pageStrokes = strokesByPage.get(pg.id) ?? [];
     if (pageStrokes.length > 0) {
       const highlights: StrokeRecord[] = [];
@@ -472,16 +514,38 @@ export async function exportNotebookToAnnotatedPdf(
         else inks.push(s);
       }
 
+      const camera = offsetX > 0 ? { panX: offsetX, panY: 0, zoom: 1 } : undefined;
+
       if (highlights.length > 0) {
         hlCanvas.width = pixelW;
         hlCanvas.height = pixelH;
         const hlCtx = hlCanvas.getContext("2d");
         if (hlCtx) {
-          renderStrokesToCanvas(hlCtx, highlights, pg.width, pg.height, scale, isDark);
-          pCtx.save();
-          pCtx.globalCompositeOperation = isDark ? "screen" : "multiply";
-          pCtx.drawImage(hlCanvas, 0, 0, pixelW, pixelH);
-          pCtx.restore();
+          renderStrokesToCanvas(hlCtx, highlights, outLogicalW, outLogicalH, scale, isDark, camera);
+          if (useExpandedMargin && isDarkMargin) {
+            // Multiply inside white PDF sheet, screen on dark expanded margin
+            pCtx.save();
+            pCtx.beginPath();
+            pCtx.rect(pdfPixelX, 0, pdfPixelW, pdfPixelH);
+            pCtx.clip();
+            pCtx.globalCompositeOperation = "multiply";
+            pCtx.drawImage(hlCanvas, 0, 0, pixelW, pixelH);
+            pCtx.restore();
+
+            pCtx.save();
+            pCtx.beginPath();
+            pCtx.rect(0, 0, pixelW, pixelH);
+            pCtx.rect(pdfPixelX, 0, pdfPixelW, pdfPixelH);
+            pCtx.clip("evenodd");
+            pCtx.globalCompositeOperation = "screen";
+            pCtx.drawImage(hlCanvas, 0, 0, pixelW, pixelH);
+            pCtx.restore();
+          } else {
+            pCtx.save();
+            pCtx.globalCompositeOperation = isDark ? "screen" : "multiply";
+            pCtx.drawImage(hlCanvas, 0, 0, pixelW, pixelH);
+            pCtx.restore();
+          }
         }
       }
 
@@ -490,18 +554,23 @@ export async function exportNotebookToAnnotatedPdf(
         inkCanvas.height = pixelH;
         const inkCtx = inkCanvas.getContext("2d");
         if (inkCtx) {
-          renderStrokesToCanvas(inkCtx, inks, pg.width, pg.height, scale, isDark);
+          renderStrokesToCanvas(inkCtx, inks, outLogicalW, outLogicalH, scale, isDark, camera);
           pCtx.drawImage(inkCanvas, 0, 0, pixelW, pixelH);
         }
       }
     }
 
-    // 3. Stamps, text boxes, legacy notes
+    // 3. Stamps, text boxes, legacy notes (translated to match PDF position inside expanded margin)
+    pCtx.save();
+    if (offsetX > 0) {
+      pCtx.translate(pdfPixelX, 0);
+    }
     await drawPageOverlays(pCtx, pg, scale, isDark);
+    pCtx.restore();
 
     // Embed into NEW PDF
     const dataUrl = pageCanvas.toDataURL("image/jpeg", 0.92);
-    pdfOut.addImage(dataUrl, "JPEG", 0, 0, pg.width, pg.height, undefined, "FAST");
+    pdfOut.addImage(dataUrl, "JPEG", 0, 0, outLogicalW, outLogicalH, undefined, "FAST");
 
     // Yield briefly so UI remains responsive during large exports
     await new Promise((r) => setTimeout(r, 0));

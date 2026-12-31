@@ -23,6 +23,7 @@ import {
   ChevronDown,
   Copy,
   Eraser,
+  Expand,
   FileDown,
   FilePlus2,
   FileText,
@@ -49,6 +50,7 @@ import {
   Unlock,
   Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import type { LessonPlan } from "@/lib/ai/zorviaMultiAiEngine";
 import { BackOfHandEraseIcon } from "@/components/editor/BackOfHandEraseIcon";
@@ -66,6 +68,7 @@ import { PageStampItem } from "@/components/editor/PageStampItem";
 import { PageStrokeThumbnail } from "@/components/editor/PageStrokeThumbnail";
 import { PageTemplateModal } from "@/components/editor/PageTemplateModal";
 import { PaperSettingsPopover } from "@/components/editor/PaperSettingsPopover";
+import { PdfMarginPopover } from "@/components/editor/PdfMarginPopover";
 import {
   PdfPageRenderLayer,
   PdfPageThumbnailBg,
@@ -95,6 +98,7 @@ import {
 import { getCoverById } from "@/lib/covers/notebookCovers";
 import {
   applyPaperSettingsToAllPages,
+  applyPdfMarginSettingsToAllPdfPages,
   createPage,
   deletePage,
   duplicatePage,
@@ -108,6 +112,7 @@ import {
 } from "@/lib/db/workspaceService";
 import {
   getZorviaDb,
+  type PageOrientation,
   type PageRecord,
   type PageStampRecord,
   type PageTextBoxRecord,
@@ -117,6 +122,12 @@ import {
   exportNotebookToAnnotatedPdf,
   shareOrDownloadPdfBlob,
 } from "@/lib/pdf/pdfExporter";
+import {
+  readDefaultPdfMarginPrefs,
+  resolvePdfMarginConfig,
+  saveDefaultPdfMarginPrefs,
+  type PdfMarginConfig,
+} from "@/lib/pdf/pdfMarginConfig";
 import {
   getPageDimensions,
   getTemplateById,
@@ -205,6 +216,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const [audioModalOpen, setAudioModalOpen] = useState(false);
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [laserActive, setLaserActive] = useState(false);
+  const [pdfMarginPopoverOpen, setPdfMarginPopoverOpen] = useState(false);
   const [sidePagePicker, setSidePagePicker] = useState<{
     open: boolean;
     mode: "insert" | "edit";
@@ -317,6 +330,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       openPopover !== "none" ||
       addMenuOpen ||
       paperSettingsOpen ||
+      pdfMarginPopoverOpen ||
       handErasePopoverOpen ||
       bookmarkEditorOpen;
   }, [
@@ -325,6 +339,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     handErasePopoverOpen,
     openPopover,
     paperSettingsOpen,
+    pdfMarginPopoverOpen,
   ]);
 
   const dismissAllPopovers = useCallback(() => {
@@ -334,6 +349,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     setOpenPopover("none");
     setAddMenuOpen(false);
     setPaperSettingsOpen(false);
+    setPdfMarginPopoverOpen(false);
     setHandErasePopoverOpen(false);
     setBookmarkEditorOpen(false);
   }, []);
@@ -374,6 +390,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       openPopover !== "none" ||
       addMenuOpen ||
       paperSettingsOpen ||
+      pdfMarginPopoverOpen ||
       handErasePopoverOpen ||
       bookmarkEditorOpen;
     if (!anyOpen) return;
@@ -394,6 +411,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         !target.closest('[data-testid="paper-settings-toggle"]')
       ) {
         setPaperSettingsOpen(false);
+      }
+      if (
+        pdfMarginPopoverOpen &&
+        !target.closest('[data-testid="pdf-margin-popover"]') &&
+        !target.closest('[data-testid="pdf-margin-picker-trigger"]')
+      ) {
+        setPdfMarginPopoverOpen(false);
       }
       if (
         handErasePopoverOpen &&
@@ -425,6 +449,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     handErasePopoverOpen,
     openPopover,
     paperSettingsOpen,
+    pdfMarginPopoverOpen,
   ]);
 
   // Live Dexie query for notebook, pages, and all strokes in this notebook
@@ -489,6 +514,51 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         activePage.pdfDocId ||
         activePage.pdfBackgroundDataUrl)
   );
+
+  const activePdfMarginConfig = useMemo<PdfMarginConfig>(
+    () =>
+      activePage
+        ? resolvePdfMarginConfig(activePage)
+        : {
+            enabled: false,
+            color: "#FDF6E3",
+            pattern: "blank",
+            sideWidth: 420,
+            bottomHeight: 460,
+          },
+    [activePage]
+  );
+
+  const pdfPagesCount = useMemo(
+    () =>
+      pages.filter(
+        (p) => p.pageType === "pdf" || Boolean(p.pdfDocId) || Boolean(p.pdfBackgroundDataUrl)
+      ).length,
+    [pages]
+  );
+
+  // Strictly the 2 adjacent PDF pages (previous & next) sharing the same pdfDocId
+  const adjacentPdfSourcePages = useMemo<number[]>(() => {
+    if (!activePage?.pdfDocId || !activePage.pdfSourcePageNumber) return [];
+    const idx = pages.findIndex((p) => p.id === activePage.id);
+    if (idx < 0) return [];
+    const neighbors: number[] = [];
+    for (let i = idx - 1; i >= 0; i--) {
+      const p = pages[i];
+      if (p.pdfDocId === activePage.pdfDocId && p.pdfSourcePageNumber) {
+        neighbors.push(p.pdfSourcePageNumber);
+        break;
+      }
+    }
+    for (let i = idx + 1; i < pages.length; i++) {
+      const p = pages[i];
+      if (p.pdfDocId === activePage.pdfDocId && p.pdfSourcePageNumber) {
+        neighbors.push(p.pdfSourcePageNumber);
+        break;
+      }
+    }
+    return neighbors;
+  }, [activePage, pages]);
 
   // Restore last active page & zoom/pan (or fit PDF page cleanly on first open)
   useEffect(() => {
@@ -1673,6 +1743,122 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     );
   };
 
+  const handlePageDimensionsDetected = useCallback(
+    (
+      pageId: string,
+      width: number,
+      height: number,
+      orientation: PageOrientation
+    ) => {
+      updatePage(pageId, { width, height, orientation }).catch(() => {});
+    },
+    []
+  );
+
+  const handleTogglePdfMargin = useCallback(async () => {
+    if (!activePage || !activePageIsPdf) return;
+    const nextEnabled = !activePdfMarginConfig.enabled;
+    if (nextEnabled) {
+      const defaults = readDefaultPdfMarginPrefs();
+      const resolvedColor = activePage.pdfMarginColor ?? defaults.color;
+      const resolvedPattern = activePage.pdfMarginPattern ?? defaults.pattern;
+      const resolvedSide = activePage.pdfMarginSideWidth ?? defaults.sideWidth;
+      const resolvedBottom =
+        activePage.pdfMarginBottomHeight ?? defaults.bottomHeight;
+      await updatePage(activePage.id, {
+        pdfMarginEnabled: true,
+        pdfMarginColor: resolvedColor,
+        pdfMarginPattern: resolvedPattern,
+        pdfMarginSideWidth: resolvedSide,
+        pdfMarginBottomHeight: resolvedBottom,
+      });
+      // Center viewport gently without shrinking original PDF page resolution or size
+      const nextZoom = cameraRef.current.zoom;
+      const centeredX = Math.round(
+        (viewportSize.width - activePage.width * nextZoom) * 0.5
+      );
+      const nextPanY = Math.max(58, Math.min(cameraRef.current.panY, 108));
+      cameraRef.current = { zoom: nextZoom, panX: centeredX, panY: nextPanY };
+      setPan({ x: centeredX, y: nextPanY });
+      showToast("تم تفعيل مساحة الشرح الجانبية (يميناً ويساراً وأسفل الصفحة)");
+    } else {
+      await updatePage(activePage.id, { pdfMarginEnabled: false });
+      setPdfMarginPopoverOpen(false);
+      showToast("تم إخفاء مساحة الشرح الجانبية مع حفظ رسوماتك");
+    }
+  }, [
+    activePage,
+    activePageIsPdf,
+    activePdfMarginConfig.enabled,
+    showToast,
+    viewportSize.width,
+  ]);
+
+  const handleUpdatePdfMargin = useCallback(
+    async (patch: Partial<PdfMarginConfig>) => {
+      if (!activePage || !activePageIsPdf) return;
+      const updates: Partial<PageRecord> = {};
+      if (patch.enabled !== undefined) updates.pdfMarginEnabled = patch.enabled;
+      if (patch.color !== undefined) updates.pdfMarginColor = patch.color.toUpperCase();
+      if (patch.pattern !== undefined) updates.pdfMarginPattern = patch.pattern;
+      if (patch.sideWidth !== undefined) updates.pdfMarginSideWidth = patch.sideWidth;
+      if (patch.bottomHeight !== undefined)
+        updates.pdfMarginBottomHeight = patch.bottomHeight;
+      saveDefaultPdfMarginPrefs({
+        ...(patch.color ? { color: patch.color.toUpperCase() } : {}),
+        ...(patch.pattern ? { pattern: patch.pattern } : {}),
+        ...(patch.sideWidth ? { sideWidth: patch.sideWidth } : {}),
+        ...(patch.bottomHeight ? { bottomHeight: patch.bottomHeight } : {}),
+      });
+      await updatePage(activePage.id, updates);
+    },
+    [activePage, activePageIsPdf]
+  );
+
+  const handleApplyPdfMarginAll = useCallback(async () => {
+    if (!notebook || !activePage) return;
+    const count = await applyPdfMarginSettingsToAllPdfPages(notebook.id, {
+      pdfMarginEnabled: activePdfMarginConfig.enabled,
+      pdfMarginColor: activePdfMarginConfig.color,
+      pdfMarginPattern: activePdfMarginConfig.pattern,
+      pdfMarginSideWidth: activePdfMarginConfig.sideWidth,
+      pdfMarginBottomHeight: activePdfMarginConfig.bottomHeight,
+    });
+    showToast(`تم تطبيق إعدادات مساحة الشرح على ${count} صفحة PDF`);
+  }, [activePage, activePdfMarginConfig, notebook, showToast]);
+
+  const handleFitPdfWithMargins = useCallback(() => {
+    if (!activePage || !activePageIsPdf) return;
+    cancelZoomAnimation();
+    const totalW = activePage.width + activePdfMarginConfig.sideWidth * 2;
+    const totalH = activePage.height + activePdfMarginConfig.bottomHeight;
+    const availW = Math.max(220, viewportSize.width - 28);
+    const availH = Math.max(220, viewportSize.height - 155);
+    const fitZoom = Math.max(
+      MIN_ZOOM,
+      Math.min(1.4, Math.min(availW / totalW, availH / totalH))
+    );
+    const cx = Math.round(
+      (viewportSize.width - totalW * fitZoom) * 0.5 +
+        activePdfMarginConfig.sideWidth * fitZoom
+    );
+    const cy = Math.max(
+      98,
+      Math.round((viewportSize.height - totalH * fitZoom) * 0.5)
+    );
+    cameraRef.current = { zoom: fitZoom, panX: cx, panY: cy };
+    setZoom(fitZoom);
+    setPan({ x: cx, y: cy });
+  }, [
+    activePage,
+    activePageIsPdf,
+    activePdfMarginConfig.bottomHeight,
+    activePdfMarginConfig.sideWidth,
+    cancelZoomAnimation,
+    viewportSize.height,
+    viewportSize.width,
+  ]);
+
   const handleFitScreen = () => {
     if (activePage && activePageIsPdf) {
       cancelZoomAnimation();
@@ -2050,11 +2236,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         type="button"
         title={t.editor.canvasTools.select}
         onClick={() => {
+          setLaserActive(false);
           setActiveTool("select");
           setOpenPopover("none");
         }}
         className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-          activeTool === "select"
+          activeTool === "select" && !laserActive
             ? "zorvia-btn-primary"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
@@ -2068,6 +2255,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         data-testid="tool-pen"
         title={t.editor.canvasTools.pen}
         onClick={() => {
+          setLaserActive(false);
           if (activeTool === "pen") {
             setOpenPopover((p) => (p === "pen" ? "none" : "pen"));
           } else {
@@ -2079,7 +2267,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         className={`min-h-[36px] rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
           vertical ? "w-9 h-9" : "h-9 px-1.5"
         } ${
-          activeTool === "pen"
+          activeTool === "pen" && !laserActive
             ? "zorvia-btn-primary ring-1 ring-white/40"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
@@ -2098,6 +2286,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         data-testid="tool-highlighter"
         title={t.editor.canvasTools.highlighter}
         onClick={() => {
+          setLaserActive(false);
           if (activeTool === "highlighter") {
             setOpenPopover((p) =>
               p === "highlighter" ? "none" : "highlighter"
@@ -2111,7 +2300,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         className={`min-h-[36px] rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
           vertical ? "w-9 h-9" : "h-9 px-1.5"
         } ${
-          activeTool === "highlighter"
+          activeTool === "highlighter" && !laserActive
             ? "zorvia-btn-primary"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
@@ -2126,6 +2315,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         data-testid="tool-eraser"
         title={t.editor.canvasTools.eraser}
         onClick={() => {
+          setLaserActive(false);
           if (activeTool === "eraser") {
             setOpenPopover((p) => (p === "eraser" ? "none" : "eraser"));
           } else {
@@ -2136,7 +2326,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         className={`min-h-[36px] rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
           vertical ? "w-9 h-9" : "h-9 px-1.5"
         } ${
-          activeTool === "eraser"
+          activeTool === "eraser" && !laserActive
             ? "bg-rose-500 text-white shadow-[0_0_16px_rgba(244,63,94,0.42)]"
             : "text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/12"
         }`}
@@ -2151,17 +2341,90 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         data-testid="tool-text"
         title={t.editor.canvasTools.text}
         onClick={() => {
+          setLaserActive(false);
           setActiveTool("text");
           setOpenPopover("none");
         }}
         className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-          activeTool === "text"
+          activeTool === "text" && !laserActive
             ? "zorvia-btn-primary"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
       >
         <Type className="w-[18px] h-[18px]" />
       </button>
+
+      {/* Laser Pointer Tool (Direct access above PDF viewer & notes) */}
+      <button
+        type="button"
+        data-testid="tool-laser"
+        aria-pressed={laserActive}
+        title={locale === "ar" ? "مؤشر الليزر" : "Laser Pointer"}
+        onClick={() => {
+          setOpenPopover("none");
+          setPdfMarginPopoverOpen(false);
+          setLaserActive((v) => !v);
+        }}
+        className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer border ${
+          laserActive
+            ? "bg-rose-500/25 border-rose-400 text-rose-500 dark:text-rose-300 shadow-[0_0_14px_rgba(244,63,94,0.45)]"
+            : "border-transparent text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/12"
+        }`}
+      >
+        <Zap className="w-[18px] h-[18px]" />
+      </button>
+
+      {/* Expanded Margin ("مساحة شرح") toggle + color picker trigger for PDF pages */}
+      {activePageIsPdf && (
+        <div
+          className={`inline-flex items-center shrink-0 rounded-full overflow-hidden border transition-all ${
+            activePdfMarginConfig.enabled
+              ? "border-emerald-400/70 bg-emerald-500/20 shadow-[0_0_12px_rgba(16,185,129,0.28)]"
+              : "border-[var(--border-subtle)] bg-[var(--bg-input)]"
+          } ${vertical ? "flex-col rounded-2xl w-9" : "h-8"}`}
+        >
+          <button
+            type="button"
+            data-testid="pdf-margin-toggle"
+            aria-pressed={activePdfMarginConfig.enabled}
+            onClick={handleTogglePdfMargin}
+            title="تفعيل أو إخفاء مساحة الشرح الجانبية حول صفحة PDF"
+            className={`flex items-center justify-center gap-1 font-extrabold cursor-pointer transition-colors ${
+              vertical
+                ? "w-9 h-8"
+                : "h-full px-2.5 text-[10.5px] whitespace-nowrap"
+            } ${
+              activePdfMarginConfig.enabled
+                ? "text-emerald-700 dark:text-emerald-200"
+                : "text-[var(--text-primary)] hover:text-emerald-500"
+            }`}
+          >
+            <Expand className="w-3.5 h-3.5 shrink-0" />
+            {!vertical && <span>مساحة شرح</span>}
+          </button>
+
+          <button
+            type="button"
+            data-testid="pdf-margin-picker-trigger"
+            onClick={() => {
+              setOpenPopover("none");
+              setPdfMarginPopoverOpen((v) => !v);
+            }}
+            title="تغيير لون ونمط خلفية مساحة الشرح الجانبية"
+            aria-label="لون خلفية مساحة الشرح"
+            className={`flex items-center justify-center cursor-pointer transition-colors ${
+              vertical
+                ? "w-9 h-6 border-t border-emerald-400/30"
+                : "h-full px-1.5 border-s border-black/10 dark:border-white/15 hover:bg-emerald-500/15"
+            }`}
+          >
+            <span
+              className="w-3.5 h-3.5 rounded-full border border-black/25 dark:border-white/60 shadow-sm shrink-0"
+              style={{ backgroundColor: activePdfMarginConfig.color }}
+            />
+          </button>
+        </div>
+      )}
 
       {/* Thickness Quick Pill */}
       {!vertical && (activeTool === "pen" || activeTool === "highlighter") && (
@@ -2408,6 +2671,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         onHandEraseThresholdChange={setHandEraseThresholdPx}
         onClearPage={handleClearPageInk}
         onClose={() => setOpenPopover("none")}
+      />
+
+      <PdfMarginPopover
+        open={pdfMarginPopoverOpen && activePageIsPdf}
+        config={activePdfMarginConfig}
+        pdfPageCount={pdfPagesCount}
+        dockPosition={toolbarDockPosition}
+        onChange={handleUpdatePdfMargin}
+        onApplyAllPdfPages={handleApplyPdfMarginAll}
+        onFitWithMargins={handleFitPdfWithMargins}
+        onFitPdfOnly={handleFitScreen}
+        onClose={() => setPdfMarginPopoverOpen(false)}
       />
 
       {openPopover === "zoom" && (
@@ -2899,6 +3174,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                 panX={pan.x}
                 panY={pan.y}
                 zoom={zoom}
+                adjacentSourcePages={adjacentPdfSourcePages}
+                marginConfig={activePdfMarginConfig}
+                onPageDimensionsDetected={handlePageDimensionsDetected}
                 onOpenPdfImport={() => setPdfModalOpen(true)}
               />
             ) : (
@@ -3199,7 +3477,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               
               
               
-              <ProToolsSuite locale={locale} isVip={true} onActivateTextTool={() => setActiveTool("text")} />
+              <ProToolsSuite
+                locale={locale}
+                isVip={true}
+                onActivateTextTool={() => setActiveTool("text")}
+                externalLaserActive={laserActive}
+                onExternalLaserChange={setLaserActive}
+              />
       <FloatingCalculatorWidget
         enabled={floatingCalcEnabled}
         position={floatingCalcPos}
@@ -3463,9 +3747,21 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           </form>
 
           {activePageIsPdf ? (
-            <span className="hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[9px] font-black shrink-0 bg-amber-500/25 text-amber-600 dark:text-amber-300 border border-amber-500/40">
-              PDF
-            </span>
+            <button
+              type="button"
+              data-testid="bottom-pdf-margin-toggle"
+              aria-pressed={activePdfMarginConfig.enabled}
+              onClick={handleTogglePdfMargin}
+              title="تفعيل أو إخفاء مساحة الشرح الجانبية"
+              className={`h-6 px-2 rounded-full text-[9.5px] font-black shrink-0 border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                activePdfMarginConfig.enabled
+                  ? "bg-emerald-500/25 text-emerald-700 dark:text-emerald-200 border-emerald-400/60"
+                  : "bg-amber-500/20 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-emerald-500/18 hover:text-emerald-600"
+              }`}
+            >
+              <Expand className="w-2.5 h-2.5 shrink-0" />
+              <span>مساحة شرح</span>
+            </button>
           ) : (
             <button
               type="button"

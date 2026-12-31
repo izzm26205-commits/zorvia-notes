@@ -83,6 +83,8 @@ interface Props {
   isVip: boolean;
   onRequestUnlock?: (f: string) => void;
   onActivateTextTool?: () => void;
+  externalLaserActive?: boolean;
+  onExternalLaserChange?: (active: boolean) => void;
 }
 
 interface DragState {
@@ -113,11 +115,23 @@ export function ProToolsSuite({
   isVip,
   onRequestUnlock,
   onActivateTextTool,
+  externalLaserActive,
+  onExternalLaserChange,
 }: Props) {
   const isAr = locale === "ar";
   const [open, setOpen] = useState(false);
   const [tool, setTool] = useState<ProToolId>("none");
   const [lCol, setLCol] = useState("#ef4444");
+
+  useEffect(() => {
+    if (externalLaserActive === undefined) return;
+    queueMicrotask(() => {
+      setTool((prev) => {
+        if (externalLaserActive) return "laser";
+        return prev === "laser" ? "none" : prev;
+      });
+    });
+  }, [externalLaserActive]);
 
   // True glowing laser pointer state (dot only, zero lines)
   const lRef = useRef<HTMLCanvasElement | null>(null);
@@ -442,6 +456,7 @@ export function ProToolsSuite({
               onClick={() => {
                 clearLaser();
                 setTool("none");
+                onExternalLaserChange?.(false);
               }}
               className="ms-2 px-2 py-0.5 text-xs rounded-full bg-white/20 cursor-pointer"
             >

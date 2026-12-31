@@ -673,6 +673,11 @@ export async function updatePage(
       | "pdfDocId"
       | "pdfSourcePageNumber"
       | "pdfRotation"
+      | "pdfMarginEnabled"
+      | "pdfMarginColor"
+      | "pdfMarginPattern"
+      | "pdfMarginSideWidth"
+      | "pdfMarginBottomHeight"
       | "templateId"
       | "backgroundColor"
       | "paperSpacingMm"
@@ -753,6 +758,45 @@ export async function applyPaperSettingsToAllPages(
     await db.notebooks.update(notebookId, nbUpdates);
   });
   await syncStorageUsedBytes();
+}
+
+export async function applyPdfMarginSettingsToAllPdfPages(
+  notebookId: string,
+  patch: Partial<
+    Pick<
+      PageRecord,
+      | "pdfMarginEnabled"
+      | "pdfMarginColor"
+      | "pdfMarginPattern"
+      | "pdfMarginSideWidth"
+      | "pdfMarginBottomHeight"
+    >
+  >
+): Promise<number> {
+  const db = getZorviaDb();
+  const now = Date.now();
+  let count = 0;
+  await db.transaction("rw", db.notebooks, db.pages, async () => {
+    const pages = await db.pages
+      .where("notebookId")
+      .equals(notebookId)
+      .toArray();
+    const pdfPages = pages.filter(
+      (pg) => pg.pageType === "pdf" || Boolean(pg.pdfDocId) || Boolean(pg.pdfBackgroundDataUrl)
+    );
+    count = pdfPages.length;
+    if (count > 0) {
+      await db.pages.bulkPut(
+        pdfPages.map((pg) => ({
+          ...pg,
+          ...patch,
+          updatedAt: now,
+        }))
+      );
+      await db.notebooks.update(notebookId, { updatedAt: now });
+    }
+  });
+  return count;
 }
 
 export async function togglePageBookmark(

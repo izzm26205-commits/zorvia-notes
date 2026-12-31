@@ -91,6 +91,11 @@ export interface PageRecord {
   pdfDocId?: string;
   pdfSourcePageNumber?: number;
   pdfRotation?: number;
+  pdfMarginEnabled?: boolean;
+  pdfMarginColor?: string;
+  pdfMarginPattern?: "blank" | "lined" | "grid";
+  pdfMarginSideWidth?: number;
+  pdfMarginBottomHeight?: number;
   templateId: string;
   backgroundColor: string;
   paperSpacingMm?: number;

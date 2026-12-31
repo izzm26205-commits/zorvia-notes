@@ -3,34 +3,58 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { AlertTriangle, Loader2, Lock, RefreshCw } from "lucide-react";
-import type { PageRecord } from "@/lib/db/zorviaDb";
+import type { PageOrientation, PageRecord } from "@/lib/db/zorviaDb";
 import {
   classifyPdfError,
   getCachedPdfDoc,
+  getCachedPdfPageBitmap,
   getPdfDocumentById,
   PdfEngineError,
+  prerenderAdjacentPdfPages,
   renderPdfPageToCanvas,
+  storePdfPageBitmap,
 } from "@/lib/pdf/pdfEngine";
+import {
+  buildMarginBackdropStyle,
+  type PdfMarginConfig,
+} from "@/lib/pdf/pdfMarginConfig";
+import { isDarkPaperColor } from "@/lib/templates/paperTemplates";
 
 export interface PdfPageRenderLayerProps {
   page: PageRecord;
   panX: number;
   panY: number;
   zoom: number;
+  adjacentSourcePages?: number[];
+  marginConfig?: PdfMarginConfig;
+  onPageDimensionsDetected?: (
+    pageId: string,
+    width: number,
+    height: number,
+    orientation: PageOrientation
+  ) => void;
   onUnlockSuccess?: (pdfDocId: string, doc: PDFDocumentProxy) => void;
   onOpenPdfImport?: () => void;
 }
 
 /**
- * Layer 1 (bottom): True world-space PDF Page Rendering Layer.
- * Shares exact (panX, panY, zoom) coordinate transform with CanvasDrawingLayer
- * so ink strokes stay pixel-locked to PDF content across zoom, pan, and rotation.
+ * Layer 1 (bottom): True world-space Virtualized PDF Page Rendering Layer.
+ * - Renders ONLY the active page on demand at devicePixelRatio crispness,
+ *   then silently pre-renders ONLY the 2 adjacent pages (prev & next) in an LRU cache.
+ * - When Expanded Annotation Margin ("مساحة شرح") is enabled, paints an extended
+ *   left/right/bottom workspace canvas strictly BEHIND the PDF page without shrinking
+ *   or lowering the resolution of the original PDF page.
+ * - Shares exact (panX, panY, zoom) coordinate transform with CanvasDrawingLayer
+ *   so ink strokes stay pixel-locked across zoom, pan, PDF page, and margins.
  */
 export function PdfPageRenderLayer({
   page,
   panX,
   panY,
   zoom,
+  adjacentSourcePages = [],
+  marginConfig,
+  onPageDimensionsDetected,
   onUnlockSuccess,
   onOpenPdfImport,
 }: PdfPageRenderLayerProps) {
@@ -45,6 +69,14 @@ export function PdfPageRenderLayer({
   const [passwordSubmitting, setPasswordSubmitting] = useState(false);
   const [settledZoom, setSettledZoom] = useState(zoom);
   const [retryToken, setRetryToken] = useState(0);
+
+  const adjacentKey = adjacentSourcePages.join(",");
+
+  // Keep latest callbacks in refs so re-renders never re-trigger PDF.js decoding
+  const onPageDimsRef = useRef(onPageDimensionsDetected);
+  useEffect(() => {
+    onPageDimsRef.current = onPageDimensionsDetected;
+  }, [onPageDimensionsDetected]);
 
   // Debounce zoom re-rasterization so active pinch/wheel runs at 60fps via GPU CSS transform
   useEffect(() => {
@@ -105,10 +137,17 @@ export function PdfPageRenderLayer({
     };
   }, [page.pdfDocId, retryToken]);
 
-  // Step 2: Render ONLY the currently active PDF page with renderTask.cancel() protection
+  // Step 2: Render ONLY the currently active PDF page (zero-flash cache + offscreen swap),
+  // then idle-prefetch ONLY the 2 adjacent pages (prev & next).
   useEffect(() => {
-    if (!pdfDoc || !page.pdfSourcePageNumber || !canvasRef.current) return;
+    const pdfDocId = page.pdfDocId;
+    const sourcePageNum = page.pdfSourcePageNumber;
+    const targetCanvas = canvasRef.current;
+    if (!pdfDoc || !pdfDocId || !sourcePageNum || !targetCanvas) return;
+
     let cancelled = false;
+    let idleHandle: number | null = null;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
 
     const cancelActiveTask = () => {
       const task = renderTaskRef.current;
@@ -122,23 +161,101 @@ export function PdfPageRenderLayer({
       }
     };
 
-    cancelActiveTask();
-    setStatus((prev) => (prev === "ready" ? "rendering" : "loading"));
-
+    const rotation = page.pdfRotation ?? 0;
     const dpr =
       typeof window !== "undefined"
-        ? Math.min(2, Math.max(1, window.devicePixelRatio || 1))
+        ? Math.min(2.5, Math.max(1, window.devicePixelRatio || 1))
         : 1;
     const scaleMultiplier = Math.max(1.25, Math.min(3, dpr * settledZoom));
 
+    const neighbors = adjacentKey
+      ? adjacentKey
+          .split(",")
+          .map((s) => parseInt(s, 10))
+          .filter((n) => Number.isFinite(n) && n >= 1 && n <= pdfDoc.numPages && n !== sourcePageNum)
+          .slice(0, 2)
+      : [];
+    const allowedSet = new Set<number>([sourcePageNum, ...neighbors]);
+
+    const scheduleAdjacentPrefetch = () => {
+      if (cancelled || neighbors.length === 0) return;
+      const run = () => {
+        if (cancelled) return;
+        prerenderAdjacentPdfPages({
+          pdfDoc,
+          pdfDocId,
+          currentSourcePage: sourcePageNum,
+          adjacentSourcePages: neighbors,
+          logicalWidth: page.width,
+          logicalHeight: page.height,
+          scaleMultiplier,
+          rotation,
+          isCancelled: () => cancelled,
+        }).catch(() => {});
+      };
+      if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+        idleHandle = (window as Window & {
+          requestIdleCallback: (cb: () => void, opts?: { timeout?: number }) => number;
+        }).requestIdleCallback(run, { timeout: 320 });
+      } else {
+        timeoutHandle = setTimeout(run, 80);
+      }
+    };
+
+    const paintBitmapToVisibleCanvas = (bitmap: HTMLCanvasElement) => {
+      if (targetCanvas.width !== bitmap.width || targetCanvas.height !== bitmap.height) {
+        targetCanvas.width = bitmap.width;
+        targetCanvas.height = bitmap.height;
+      }
+      const ctx = targetCanvas.getContext("2d", { alpha: false });
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(bitmap, 0, 0);
+      }
+    };
+
+    cancelActiveTask();
+
+    // Instant 0ms hit from 3-page LRU cache (no spinner, no white flash!)
+    const cachedBitmap = getCachedPdfPageBitmap(pdfDocId, sourcePageNum, rotation, scaleMultiplier);
+    if (cachedBitmap) {
+      paintBitmapToVisibleCanvas(cachedBitmap);
+      queueMicrotask(() => {
+        if (cancelled) return;
+        setStatus("ready");
+        setErrorMsg("");
+      });
+      scheduleAdjacentPrefetch();
+      return () => {
+        cancelled = true;
+        if (idleHandle !== null && typeof window !== "undefined" && "cancelIdleCallback" in window) {
+          (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(idleHandle);
+        }
+        if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+      };
+    }
+
+    // Offscreen double-buffer canvas keeps previous page visible until new page is fully painted
+    const scratchCanvas = document.createElement("canvas");
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setStatus((prev) => (prev === "ready" ? "rendering" : "loading"));
+    });
+
     renderPdfPageToCanvas({
       pdfDoc,
-      sourcePageNumber: page.pdfSourcePageNumber,
-      canvas: canvasRef.current,
+      sourcePageNumber: sourcePageNum,
+      canvas: scratchCanvas,
       logicalWidth: page.width,
       logicalHeight: page.height,
       scaleMultiplier,
-      rotation: page.pdfRotation ?? 0,
+      rotation,
+      onPageDimensions: (detW, detH, detOri) => {
+        if (cancelled) return;
+        if (Math.abs(detW - page.width) > 4 || Math.abs(detH - page.height) > 4) {
+          onPageDimsRef.current?.(page.id, detW, detH, detOri);
+        }
+      },
       onTaskCreated: (task) => {
         if (cancelled && task) {
           try {
@@ -154,20 +271,40 @@ export function PdfPageRenderLayer({
     })
       .then((res) => {
         if (cancelled || res.status === "cancelled") return;
+        paintBitmapToVisibleCanvas(scratchCanvas);
+        storePdfPageBitmap(
+          pdfDocId,
+          sourcePageNum,
+          rotation,
+          scaleMultiplier,
+          page.width,
+          page.height,
+          scratchCanvas,
+          allowedSet
+        );
         setStatus("ready");
         setErrorMsg("");
+        scheduleAdjacentPrefetch();
       })
       .catch((err) => {
         if (cancelled) return;
-        const classified = classifyPdfError(err, page.pdfDocId);
+        const classified = classifyPdfError(err, pdfDocId);
         if (classified.kind === "cancelled") return;
         setStatus("error");
         setErrorMsg(classified.message);
+      })
+      .finally(() => {
+        scratchCanvas.width = 0;
+        scratchCanvas.height = 0;
       });
 
     return () => {
       cancelled = true;
       cancelActiveTask();
+      if (idleHandle !== null && typeof window !== "undefined" && "cancelIdleCallback" in window) {
+        (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle !== null) clearTimeout(timeoutHandle);
     };
   }, [
     pdfDoc,
@@ -178,6 +315,7 @@ export function PdfPageRenderLayer({
     page.width,
     page.height,
     settledZoom,
+    adjacentKey,
   ]);
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -207,9 +345,123 @@ export function PdfPageRenderLayer({
     }
   };
 
+  const marginEnabled = Boolean(marginConfig?.enabled);
+  const marginSide = marginEnabled ? marginConfig!.sideWidth : 0;
+  const marginBottom = marginEnabled ? marginConfig!.bottomHeight : 0;
+  const marginColor = marginConfig?.color ?? "#FDF6E3";
+  const marginPattern = marginConfig?.pattern ?? "blank";
+  const isDarkMargin = isDarkPaperColor(marginColor);
+  const marginStyle = marginEnabled
+    ? buildMarginBackdropStyle(marginColor, marginPattern)
+    : undefined;
+
   return (
     <>
-      {/* Layer 1: World-Space PDF Page Surface (non-interactive so ink flows seamlessly!) */}
+      {/* Layer 1A: Expanded Annotation Margin ("مساحة شرح") behind PDF page — ZERO shrinking of original PDF */}
+      {marginEnabled && (
+        <div
+          data-testid="pdf-expanded-margin-layer"
+          aria-hidden="true"
+          className="absolute top-0 left-0 origin-top-left pointer-events-none z-[1]"
+          style={{
+            width: `${page.width}px`,
+            height: `${page.height}px`,
+            transform: `translate(${panX}px, ${panY}px) scale(${zoom})`,
+          }}
+        >
+          <div
+            className="absolute rounded-b-2xl rounded-t-xl shadow-[0_18px_60px_rgba(0,0,0,0.45)] border"
+            style={{
+              left: `${-marginSide}px`,
+              top: "0px",
+              width: `${page.width + marginSide * 2}px`,
+              height: `${page.height + marginBottom}px`,
+              borderColor: isDarkMargin
+                ? "rgba(148,163,184,0.28)"
+                : "rgba(15,23,42,0.16)",
+              ...marginStyle,
+            }}
+          >
+            {/* Subtle side & bottom writing guide labels in world space */}
+            <div
+              className="h-full border-e border-dashed pointer-events-none flex items-start justify-center pt-5"
+              style={{
+                position: "absolute",
+                left: 0,
+                top: 0,
+                width: `${marginSide}px`,
+                borderColor: isDarkMargin
+                  ? "rgba(148,163,184,0.26)"
+                  : "rgba(71,85,105,0.2)",
+              }}
+            >
+              <span
+                className="text-[11px] font-bold tracking-wide px-2.5 py-0.5 rounded-full select-none"
+                style={{
+                  color: isDarkMargin ? "rgba(226,232,240,0.4)" : "rgba(51,65,85,0.42)",
+                  backgroundColor: isDarkMargin
+                    ? "rgba(255,255,255,0.05)"
+                    : "rgba(15,23,42,0.04)",
+                }}
+              >
+                مساحة شرح
+              </span>
+            </div>
+
+            <div
+              className="h-full border-s border-dashed pointer-events-none flex items-start justify-center pt-5"
+              style={{
+                position: "absolute",
+                right: 0,
+                top: 0,
+                width: `${marginSide}px`,
+                borderColor: isDarkMargin
+                  ? "rgba(148,163,184,0.26)"
+                  : "rgba(71,85,105,0.2)",
+              }}
+            >
+              <span
+                className="text-[11px] font-bold tracking-wide px-2.5 py-0.5 rounded-full select-none"
+                style={{
+                  color: isDarkMargin ? "rgba(226,232,240,0.4)" : "rgba(51,65,85,0.42)",
+                  backgroundColor: isDarkMargin
+                    ? "rgba(255,255,255,0.05)"
+                    : "rgba(15,23,42,0.04)",
+                }}
+              >
+                مساحة شرح
+              </span>
+            </div>
+
+            <div
+              className="w-full border-t border-dashed pointer-events-none flex items-start justify-center pt-4"
+              style={{
+                position: "absolute",
+                left: 0,
+                top: `${page.height}px`,
+                height: `${marginBottom}px`,
+                borderColor: isDarkMargin
+                  ? "rgba(148,163,184,0.26)"
+                  : "rgba(71,85,105,0.2)",
+              }}
+            >
+              <span
+                className="text-[11px] font-bold tracking-wide px-2.5 py-0.5 rounded-full select-none"
+                style={{
+                  color: isDarkMargin ? "rgba(226,232,240,0.36)" : "rgba(51,65,85,0.38)",
+                  backgroundColor: isDarkMargin
+                    ? "rgba(255,255,255,0.05)"
+                    : "rgba(15,23,42,0.04)",
+                }}
+              >
+                هامش شرح سفلي
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Layer 1B: World-Space Original PDF Page Surface (exact native dimensions, non-interactive!) */}
       <div
         data-testid="pdf-page-render-layer"
         data-pdf-source-page={page.pdfSourcePageNumber ?? ""}
