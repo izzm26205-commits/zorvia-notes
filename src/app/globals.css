@@ -300,6 +300,51 @@ input[type="search"]::-webkit-search-results-decoration {
   animation: wbGlowPulse 2.4s ease-in-out infinite;
 }
 
+@keyframes qrScanSweep {
+  0%, 100% {
+    top: 6%;
+    opacity: 0.92;
+  }
+  50% {
+    top: 90%;
+    opacity: 1;
+  }
+}
+
+@keyframes qrCornerGlow {
+  0%, 100% {
+    opacity: 0.85;
+    filter: drop-shadow(0 0 6px rgba(52, 211, 153, 0.5));
+  }
+  50% {
+    opacity: 1;
+    filter: drop-shadow(0 0 14px rgba(34, 211, 238, 0.88));
+  }
+}
+
+@keyframes qrSheetUp {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.qr-scan-line {
+  animation: qrScanSweep 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.qr-corner-glow {
+  animation: qrCornerGlow 2.2s ease-in-out infinite;
+}
+
+.qr-sheet-up {
+  animation: qrSheetUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* ============================================================================
    Hyper-Realistic Hardware Calculator (Casio / HP / TI Tactile Aesthetic)
    ============================================================================ */

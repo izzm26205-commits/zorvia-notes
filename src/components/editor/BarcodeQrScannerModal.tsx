@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import {
   QrCode,
   Camera,
@@ -8,6 +9,7 @@ import {
   Sparkles,
   Copy,
   Check,
+  CheckCircle2,
   ExternalLink,
   Download,
   ShieldAlert,
@@ -30,6 +32,8 @@ import {
   SwitchCamera,
   AlertTriangle,
   Upload,
+  Loader2,
+  Link2,
 } from "lucide-react";
 import jsQR from "jsqr";
 import QRCode from "qrcode";
@@ -325,6 +329,11 @@ export function BarcodeQrScannerModal({
   onInsertToPage?: (text: string) => void;
   onInsertText?: (text: string) => void;
 }) {
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
   const [tab, setTab] = useState<"camera" | "image" | "generate">("camera");
   const [parsed, setParsed] = useState<ParsedQr | null>(null);
   const [imageError, setImageError] = useState<string>("");
@@ -591,7 +600,7 @@ export function BarcodeQrScannerModal({
     };
   }, [imagePreviewUrl]);
 
-  if (!open) return null;
+  if (!open || !mounted) return null;
 
   const handleToggleTorch = async () => {
     const track = streamRef.current?.getVideoTracks?.()[0];
@@ -697,81 +706,434 @@ export function BarcodeQrScannerModal({
     onClose();
   };
 
-  return (
+  const renderKindIcon = (kind: QrKind) => {
+    switch (kind) {
+      case "url":
+        return <Link2 className="w-4 h-4 text-sky-300" />;
+      case "wifi":
+        return <Wifi className="w-4 h-4 text-cyan-300" />;
+      case "vcard":
+        return <User className="w-4 h-4 text-emerald-300" />;
+      case "tel":
+        return <Phone className="w-4 h-4 text-emerald-300" />;
+      case "email":
+        return <Mail className="w-4 h-4 text-sky-300" />;
+      case "sms":
+        return <MessageSquare className="w-4 h-4 text-emerald-300" />;
+      case "geo":
+        return <MapPin className="w-4 h-4 text-rose-300" />;
+      case "calendar":
+        return <Calendar className="w-4 h-4 text-amber-300" />;
+      case "product":
+        return <Barcode className="w-4 h-4 text-amber-300" />;
+      default:
+        return <FileText className="w-4 h-4 text-slate-300" />;
+    }
+  };
+
+  const renderModeSwitcher = (floating: boolean) => (
     <div
-      className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-sm flex items-center justify-center p-3"
-      onClick={handleCloseModal}
+      className={`p-1 rounded-full border ${
+        floating
+          ? "inline-flex items-center bg-[#090d16]/72 border-white/18 backdrop-blur-md shadow-[0_12px_36px_rgba(0,0,0,0.55)]"
+          : "w-full grid grid-cols-3 items-center bg-white/[0.06] border-white/12"
+      }`}
     >
-      <div
-        className="w-full max-w-lg rounded-3xl bg-[#0e111a] border border-violet-500/35 p-5 text-white space-y-4 max-h-[92vh] overflow-y-auto shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-        dir="rtl"
+      <button
+        type="button"
+        onClick={() => {
+          setTab("camera");
+          setImageError("");
+        }}
+        className={`px-3.5 sm:px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+          tab === "camera"
+            ? "bg-white text-slate-950 shadow-sm"
+            : "text-white/75 hover:text-white hover:bg-white/10"
+        }`}
       >
+        <Camera className="w-3.5 h-3.5 shrink-0" />
+        <span>الكاميرا</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setTab("image");
+          setImageError("");
+        }}
+        className={`px-3.5 sm:px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+          tab === "image"
+            ? "bg-white text-slate-950 shadow-sm"
+            : "text-white/75 hover:text-white hover:bg-white/10"
+        }`}
+      >
+        <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+        <span>من صورة</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setTab("generate")}
+        className={`px-3.5 sm:px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+          tab === "generate"
+            ? "bg-white text-slate-950 shadow-sm"
+            : "text-white/75 hover:text-white hover:bg-white/10"
+        }`}
+      >
+        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+        <span>إنشاء QR</span>
+      </button>
+    </div>
+  );
+
+  const isResultBottomSheet = tab === "camera";
+  const resultCard =
+    parsed && tab !== "generate" ? (
+      <div
+        dir="rtl"
+        className={
+          isResultBottomSheet
+            ? "pointer-events-auto w-full max-w-lg rounded-t-[28px] sm:rounded-[28px] bg-[#0b101b]/95 border-t sm:border border-white/16 backdrop-blur-xl shadow-[0_-18px_64px_rgba(0,0,0,0.78)] px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3.5 text-xs text-white max-h-[72dvh] overflow-y-auto qr-sheet-up"
+            : "p-4 rounded-2xl bg-[#101827]/95 border border-emerald-400/35 space-y-3.5 text-xs text-white shadow-[0_14px_36px_-12px_rgba(0,0,0,0.6)]"
+        }
+      >
+        {isResultBottomSheet && (
+          <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-1" aria-hidden="true" />
+        )}
+
         {/* Header */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-violet-500/15 border border-violet-500/30">
-              <QrCode className="w-5 h-5 text-violet-400" />
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center shrink-0">
+              {renderKindIcon(parsed.kind)}
             </div>
-            <div>
-              <h3 className="font-bold text-sm">نظام QR &amp; Barcode المتكامل</h3>
-              <p className="text-[10px] text-slate-400">محرك القراءة: {engineLabel}</p>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-bold text-sm text-white truncate">{parsed.title}</span>
+                {parsed.formatLabel && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/10 text-[10px] font-mono text-emerald-300 uppercase">
+                    {parsed.formatLabel}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-emerald-300/90 flex items-center gap-1 mt-0.5">
+                <CheckCircle2 className="w-3 h-3 shrink-0" />
+                <span>تمت القراءة بنجاح</span>
+              </div>
             </div>
           </div>
           <button
             type="button"
-            onClick={handleCloseModal}
-            aria-label="إغلاق"
-            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 transition-colors"
+            onClick={() => {
+              setParsed(null);
+              lastCodeRef.current = "";
+              setConfirmUrl(false);
+              setShowWifiPwd(false);
+            }}
+            className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/12 text-[11px] font-bold text-slate-100 flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
           >
-            <X className="w-4 h-4" />
+            <RefreshCw className="w-3 h-3" />
+            <span>مسح جديد</span>
           </button>
         </div>
 
-        {/* Mode Tabs */}
-        <div className="grid grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setTab("camera");
-              setImageError("");
-            }}
-            className={`py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
-              tab === "camera" ? "bg-violet-600 text-white" : "bg-white/10 hover:bg-white/15 text-slate-200"
-            }`}
-          >
-            <Camera className="w-3.5 h-3.5" /> الكاميرا
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab("image");
-              setImageError("");
-            }}
-            className={`py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
-              tab === "image" ? "bg-violet-600 text-white" : "bg-white/10 hover:bg-white/15 text-slate-200"
-            }`}
-          >
-            <ImageIcon className="w-3.5 h-3.5" /> قراءة من صورة
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("generate")}
-            className={`py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
-              tab === "generate" ? "bg-violet-600 text-white" : "bg-white/10 hover:bg-white/15 text-slate-200"
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" /> إنشاء QR
-          </button>
+        {/* Type: URL */}
+        {parsed.kind === "url" && (
+          <div className="space-y-2 bg-white/[0.04] p-3 rounded-2xl border border-white/10">
+            <div className="flex items-center justify-between gap-2 text-sky-200">
+              <span className="text-slate-400">النطاق (Domain)</span>
+              <b className="font-mono text-sky-300 truncate" dir="ltr">
+                {parsed.domain || "غير معروف"}
+              </b>
+            </div>
+            {parsed.isInsecureHttp && (
+              <div className="text-amber-200 bg-amber-500/12 border border-amber-400/30 rounded-xl px-2.5 py-2 flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>تحذير أمني: هذا الرابط يستخدم HTTP غير مشفر.</span>
+              </div>
+            )}
+            {parsed.suspiciousUrlReason && (
+              <div className="text-rose-200 bg-rose-500/12 border border-rose-400/30 rounded-xl px-2.5 py-2 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{parsed.suspiciousUrlReason}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Type: Wi-Fi */}
+        {parsed.kind === "wifi" && parsed.wifi && (
+          <div className="space-y-2.5 bg-white/[0.04] p-3 rounded-2xl border border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <Wifi className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span className="text-slate-400">الشبكة:</span>
+                <b className="text-white" dir="ltr">{parsed.wifi.ssid}</b>
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/10 text-[10px] font-mono text-slate-200">
+                {parsed.wifi.auth}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/8">
+              <span className="min-w-0 truncate">
+                <span className="text-slate-400">كلمة المرور: </span>
+                <b className="font-mono text-white" dir="ltr">
+                  {showWifiPwd ? parsed.wifi.password || "بدون كلمة مرور" : "••••••••"}
+                </b>
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowWifiPwd((v) => !v)}
+                  className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 cursor-pointer"
+                  title={showWifiPwd ? "إخفاء" : "إظهار"}
+                >
+                  {showWifiPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+                {parsed.wifi.password && (
+                  <button
+                    type="button"
+                    onClick={() => copyVal(parsed.wifi!.password, "wifi_pwd")}
+                    className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/30 text-sky-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedKey === "wifi_pwd" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span>نسخ الباسوورد</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Type: vCard */}
+        {parsed.kind === "vcard" && parsed.vcard && (
+          <div className="bg-white/[0.04] p-3 rounded-2xl border border-white/10 space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <User className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <b className="text-white">{parsed.vcard.name}</b>
+              {parsed.vcard.title && <span className="text-slate-400">— {parsed.vcard.title}</span>}
+            </div>
+            {parsed.vcard.org && <div className="text-slate-300">المؤسسة: {parsed.vcard.org}</div>}
+            {parsed.vcard.phone && (
+              <div className="font-mono text-emerald-300 text-right" dir="ltr">
+                {parsed.vcard.phone}
+              </div>
+            )}
+            {parsed.vcard.email && (
+              <div className="font-mono text-sky-300 text-right" dir="ltr">
+                {parsed.vcard.email}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Type: Email */}
+        {parsed.kind === "email" && parsed.email && (
+          <div className="bg-white/[0.04] p-3 rounded-2xl border border-white/10 space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <Mail className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <b dir="ltr" className="text-white truncate">{parsed.email.to}</b>
+            </div>
+            {parsed.email.subject && <div className="text-slate-300">الموضوع: {parsed.email.subject}</div>}
+            {parsed.email.body && <div className="text-slate-400">{parsed.email.body}</div>}
+          </div>
+        )}
+
+        {/* Type: SMS */}
+        {parsed.kind === "sms" && parsed.sms && (
+          <div className="bg-white/[0.04] p-3 rounded-2xl border border-white/10 space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <MessageSquare className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="text-slate-400">إلى:</span>
+              <b className="font-mono text-white" dir="ltr">{parsed.sms.phone}</b>
+            </div>
+            {parsed.sms.body && <div className="text-slate-300">{parsed.sms.body}</div>}
+          </div>
+        )}
+
+        {/* Type: Geo */}
+        {parsed.kind === "geo" && parsed.geo && (
+          <div className="bg-white/[0.04] p-3 rounded-2xl border border-white/10 flex items-center gap-1.5">
+            <MapPin className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <span className="text-slate-400">الإحداثيات:</span>
+            <b className="font-mono text-white" dir="ltr">
+              {parsed.geo.lat}, {parsed.geo.lng}
+            </b>
+          </div>
+        )}
+
+        {/* Type: Calendar */}
+        {parsed.kind === "calendar" && parsed.calendar && (
+          <div className="bg-white/[0.04] p-3 rounded-2xl border border-white/10 space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <b className="text-white">{parsed.calendar.summary}</b>
+            </div>
+            {parsed.calendar.dtStart && <div className="text-slate-300">البداية: {parsed.calendar.dtStart}</div>}
+            {parsed.calendar.location && <div className="text-slate-300">المكان: {parsed.calendar.location}</div>}
+          </div>
+        )}
+
+        {/* Type: Product Barcode */}
+        {parsed.kind === "product" && (
+          <div className="bg-white/[0.04] p-3 rounded-2xl border border-white/10 flex items-center gap-1.5">
+            <Barcode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="text-slate-400">الرقم المسجل:</span>
+            <b className="font-mono text-white" dir="ltr">{parsed.raw}</b>
+          </div>
+        )}
+
+        {/* Type: Text */}
+        {parsed.kind === "text" && (
+          <div className="bg-white/[0.04] p-3 rounded-2xl border border-white/10 flex items-center gap-2 text-slate-300">
+            <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <span>نص عادي جاهز للنسخ أو الإدراج</span>
+          </div>
+        )}
+
+        {/* Raw content */}
+        <div
+          dir="ltr"
+          className="break-all text-left text-slate-100/95 bg-black/45 border border-white/10 px-3.5 py-2.5 rounded-2xl select-all font-mono text-[11px] leading-relaxed max-h-24 overflow-y-auto"
+        >
+          {parsed.raw}
         </div>
 
-        {/* TAB 1: Live Camera */}
-        {tab === "camera" &&
-          (camErr ? (
-            <div className="text-center py-6 space-y-3 bg-white/5 border border-amber-500/30 rounded-2xl p-4">
-              <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto" />
-              <p className="text-xs text-amber-200 leading-relaxed">{camErr.message}</p>
-              <div className="flex flex-wrap justify-center gap-2">
+        {/* Action Buttons */}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => copyVal(parsed.raw, "main")}
+            className="flex-1 min-w-[92px] px-3.5 py-2.5 rounded-2xl bg-white/12 hover:bg-white/20 border border-white/12 font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+          >
+            {copiedKey === "main" ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>نسخ</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => shareVal(parsed.raw, parsed.title)}
+            className="flex-1 min-w-[92px] px-3.5 py-2.5 rounded-2xl bg-white/12 hover:bg-white/20 border border-white/12 font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>{sharedNotice ? "تم النسخ للمشاركة" : "مشاركة"}</span>
+          </button>
+
+          {parsed.kind === "url" &&
+            (!confirmUrl ? (
+              <button
+                type="button"
+                onClick={() => setConfirmUrl(true)}
+                className="flex-1 min-w-[120px] px-3.5 py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>فتح الرابط</span>
+              </button>
+            ) : (
+              <a
+                href={parsed.raw}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 min-w-[140px] px-3.5 py-2.5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">تأكيد الفتح ({parsed.domain})</span>
+              </a>
+            ))}
+
+          {parsed.kind === "tel" && (
+            <a
+              href={`tel:${parsed.raw}`}
+              className="flex-1 min-w-[110px] px-3.5 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Phone className="w-3.5 h-3.5" />
+              <span>اتصال</span>
+            </a>
+          )}
+
+          {parsed.kind === "email" && (
+            <a
+              href={`mailto:${parsed.email?.to || parsed.raw}`}
+              className="flex-1 min-w-[115px] px-3.5 py-2.5 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>إرسال بريد</span>
+            </a>
+          )}
+
+          {parsed.kind === "sms" && parsed.sms && (
+            <a
+              href={`sms:${parsed.sms.phone}`}
+              className="flex-1 min-w-[115px] px-3.5 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>إرسال رسالة</span>
+            </a>
+          )}
+
+          {parsed.kind === "geo" && parsed.geo && (
+            <a
+              href={`https://www.google.com/maps?q=${encodeURIComponent(`${parsed.geo.lat},${parsed.geo.lng}`)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex-1 min-w-[125px] px-3.5 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              <span>فتح في الخريطة</span>
+            </a>
+          )}
+
+          {(onInsertToPage || onInsertText) && (
+            <button
+              type="button"
+              onClick={() => {
+                (onInsertToPage || onInsertText)?.(parsed.raw);
+                handleCloseModal();
+              }}
+              className="w-full px-4 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-[0_6px_22px_rgba(16,185,129,0.28)]"
+            >
+              <Check className="w-4 h-4" />
+              <span>إدراج في الصفحة</span>
+            </button>
+          )}
+        </div>
+      </div>
+    ) : null;
+
+  // Full-Screen Camera Viewfinder (Portal z-[140])
+  if (tab === "camera") {
+    return createPortal(
+      <div
+        className="fixed inset-0 z-[140] h-[100dvh] w-full bg-[#04070d] text-white overflow-hidden select-none"
+        dir="rtl"
+      >
+        {/* Full-bleed Live Camera Stream */}
+        {!camErr && (
+          <div className="absolute inset-0 bg-[#04070d]">
+            <video
+              ref={videoRef}
+              playsInline
+              muted
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+            <canvas ref={canvasRef} className="hidden" />
+          </div>
+        )}
+
+        {/* Camera Error Fallback Surface */}
+        {camErr && (
+          <div className="absolute inset-0 flex items-center justify-center p-5 bg-[radial-gradient(circle_at_50%_30%,#111927_0%,#05080f_70%)]">
+            <div className="w-full max-w-sm rounded-[28px] bg-[#0c121e]/92 border border-amber-400/28 p-6 text-center space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.7)]">
+              <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center mx-auto">
+                <AlertTriangle className="w-7 h-7 text-amber-400" />
+              </div>
+              <div className="space-y-1.5">
+                <h4 className="font-bold text-sm text-white">تعذّر تشغيل الكاميرا</h4>
+                <p className="text-xs text-slate-300 leading-relaxed">{camErr.message}</p>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
                 {camErr.kind !== "unsupported" && (
                   <button
                     type="button"
@@ -779,86 +1141,244 @@ export function BarcodeQrScannerModal({
                       setCamErr(null);
                       setCamTrigger((n) => n + 1);
                     }}
-                    className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-bold flex items-center gap-1.5"
+                    className="px-4 py-2.5 rounded-full bg-white text-slate-950 hover:bg-slate-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" /> إعادة المحاولة
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>إعادة المحاولة</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setTab("image")}
-                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center gap-1.5"
+                  className="px-4 py-2.5 rounded-full bg-white/12 hover:bg-white/20 border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
-                  <ImageIcon className="w-3.5 h-3.5" /> قراءة من صورة
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>قراءة من صورة</span>
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="relative rounded-2xl overflow-hidden bg-black aspect-video border border-white/15">
-              <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
-              {camLoading && (
-                <div className="absolute inset-0 bg-black/70 flex items-center justify-center text-xs text-slate-300">
-                  جاري تشغيل الكاميرا...
+          </div>
+        )}
+
+        {/* Central Scan Reticle Overlay with Dimmed Surroundings */}
+        {!camErr && (
+          <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center pb-14 pt-10">
+            {/* Status pill above frame */}
+            <div className="mb-4 min-h-[28px] flex items-center justify-center">
+              {parsed ? (
+                <div className="px-3.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/50 backdrop-blur-md text-[11px] font-bold text-emerald-200 flex items-center gap-1.5 shadow-[0_6px_24px_rgba(16,185,129,0.28)]">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>تم التعرّف على الرمز</span>
+                </div>
+              ) : camLoading ? (
+                <div className="px-3.5 py-1 rounded-full bg-black/60 border border-white/15 backdrop-blur-md text-[11px] font-medium text-slate-200 flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                  <span>جاري تشغيل الكاميرا...</span>
+                </div>
+              ) : null}
+            </div>
+
+            {/* 264-280px Central Cutout Frame */}
+            <div
+              className={`relative w-[264px] h-[264px] sm:w-[280px] sm:h-[280px] rounded-[28px] overflow-visible shadow-[0_0_0_9999px_rgba(3,6,12,0.58)] border ${
+                parsed ? "border-emerald-400/60 bg-emerald-400/8" : "border-white/18"
+              }`}
+            >
+              {/* Luminous Corner Brackets */}
+              <div className={`absolute inset-0 pointer-events-none ${parsed ? "" : "qr-corner-glow"}`}>
+                <span
+                  className={`absolute -top-[1.5px] -left-[1.5px] w-11 h-11 border-t-[4px] border-l-[4px] rounded-tl-[28px] ${
+                    parsed ? "border-emerald-400" : "border-emerald-300"
+                  }`}
+                />
+                <span
+                  className={`absolute -top-[1.5px] -right-[1.5px] w-11 h-11 border-t-[4px] border-r-[4px] rounded-tr-[28px] ${
+                    parsed ? "border-emerald-400" : "border-emerald-300"
+                  }`}
+                />
+                <span
+                  className={`absolute -bottom-[1.5px] -left-[1.5px] w-11 h-11 border-b-[4px] border-l-[4px] rounded-bl-[28px] ${
+                    parsed ? "border-emerald-400" : "border-cyan-300"
+                  }`}
+                />
+                <span
+                  className={`absolute -bottom-[1.5px] -right-[1.5px] w-11 h-11 border-b-[4px] border-r-[4px] rounded-br-[28px] ${
+                    parsed ? "border-emerald-400" : "border-cyan-300"
+                  }`}
+                />
+              </div>
+
+              {/* Animated Smooth Laser Scan Line */}
+              {!camLoading && !parsed && (
+                <div className="absolute inset-2 overflow-hidden rounded-[22px]">
+                  <div className="qr-scan-line absolute inset-x-3 h-[2px]">
+                    <div className="h-full w-full rounded-full bg-gradient-to-r from-transparent via-emerald-300 to-transparent shadow-[0_0_16px_2px_rgba(52,211,153,0.85)]" />
+                    <div className="absolute -top-8 inset-x-0 h-8 bg-gradient-to-t from-emerald-400/22 via-cyan-400/6 to-transparent" />
+                  </div>
                 </div>
               )}
-              {/* Visual scan frame */}
-              <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                <div className="relative w-44 h-44 rounded-2xl border-2 border-violet-400/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]">
-                  <span className="absolute -top-0.5 -left-0.5 w-4 h-4 border-t-4 border-l-4 border-emerald-400 rounded-tl-lg" />
-                  <span className="absolute -top-0.5 -right-0.5 w-4 h-4 border-t-4 border-r-4 border-emerald-400 rounded-tr-lg" />
-                  <span className="absolute -bottom-0.5 -left-0.5 w-4 h-4 border-b-4 border-l-4 border-emerald-400 rounded-bl-lg" />
-                  <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 border-b-4 border-r-4 border-emerald-400 rounded-br-lg" />
+            </div>
+
+            {/* Subtle Instruction Pill Below Frame */}
+            {!parsed && !camLoading && (
+              <p className="mt-5 px-4 py-1.5 rounded-full bg-black/52 border border-white/12 backdrop-blur-md text-xs font-medium text-white/90 shadow-lg">
+                وجّه الكاميرا نحو رمز QR أو الباركود
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Top Floating Bar */}
+        <header className="absolute inset-x-0 top-0 z-20 px-4 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-3 pointer-events-none">
+          <button
+            type="button"
+            onClick={handleCloseModal}
+            aria-label="إغلاق"
+            className="pointer-events-auto w-11 h-11 rounded-full bg-[#090d16]/68 hover:bg-[#101726]/88 border border-white/18 backdrop-blur-md flex items-center justify-center text-white shadow-[0_8px_28px_rgba(0,0,0,0.45)] cursor-pointer transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+
+          <div className="pointer-events-auto px-4 py-2 rounded-full bg-[#090d16]/65 border border-white/15 backdrop-blur-md flex flex-col items-center shadow-[0_8px_28px_rgba(0,0,0,0.4)]">
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  camErr
+                    ? "bg-amber-400"
+                    : parsed
+                      ? "bg-emerald-400"
+                      : camLoading
+                        ? "bg-amber-300 animate-pulse"
+                        : "bg-emerald-400 animate-pulse"
+                }`}
+              />
+              <h3 className="font-bold text-xs sm:text-sm text-white leading-none">
+                ماسح QR &amp; الباركود
+              </h3>
+            </div>
+            <p className="text-[10px] text-white/60 leading-none mt-1">{engineLabel}</p>
+          </div>
+
+          <div className="w-11 h-11 shrink-0" aria-hidden="true" />
+        </header>
+
+        {/* Bottom Floating Controls (hidden while Result Bottom Sheet is open) */}
+        {!parsed && (
+          <footer className="absolute inset-x-0 bottom-0 z-20 px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-6 flex flex-col items-center gap-4 bg-gradient-to-t from-black/70 via-black/28 to-transparent pointer-events-none">
+            {!camErr && (
+              <div className="flex items-start justify-center gap-10 pointer-events-auto">
+                <div className="flex flex-col items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleTorch}
+                    disabled={!torchSupported}
+                    title={torchSupported ? "تبديل الفلاش" : "الفلاش غير مدعوم على هذه الكاميرا"}
+                    className={`w-13 h-13 rounded-full border backdrop-blur-md flex items-center justify-center transition-colors shadow-[0_10px_28px_rgba(0,0,0,0.48)] ${
+                      torchOn
+                        ? "bg-amber-400 text-slate-950 border-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.55)] cursor-pointer"
+                        : torchSupported
+                          ? "bg-[#090d16]/72 border-white/20 text-white hover:bg-[#11192a]/90 cursor-pointer"
+                          : "bg-black/38 border-white/10 text-white/35 cursor-not-allowed"
+                    }`}
+                  >
+                    {torchOn ? <ZapOff className="w-5 h-5" /> : <Zap className="w-5 h-5" />}
+                  </button>
+                  <span className="text-[11px] font-semibold text-white/80">
+                    {torchOn ? "إيقاف الفلاش" : "فلاش"}
+                  </span>
+                </div>
+
+                <div className="flex flex-col items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFacing((f) => (f === "environment" ? "user" : "environment"))}
+                    className="w-13 h-13 rounded-full bg-[#090d16]/72 hover:bg-[#11192a]/90 border border-white/20 backdrop-blur-md flex items-center justify-center text-white shadow-[0_10px_28px_rgba(0,0,0,0.48)] cursor-pointer transition-colors"
+                  >
+                    <SwitchCamera className="w-5 h-5" />
+                  </button>
+                  <span className="text-[11px] font-semibold text-white/80">
+                    {facing === "environment" ? "أمامية" : "خلفية"}
+                  </span>
                 </div>
               </div>
-              {/* Controls */}
-              <button
-                type="button"
-                onClick={handleToggleTorch}
-                disabled={!torchSupported}
-                title={torchSupported ? "تبديل الفلاش" : "الفلاش غير مدعوم على هذه الكاميرا"}
-                className={`absolute bottom-2.5 left-2.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 transition-colors ${
-                  torchOn
-                    ? "bg-amber-500 text-black border-amber-400"
-                    : torchSupported
-                      ? "bg-black/75 border-white/20 text-white hover:bg-black/90"
-                      : "bg-black/40 border-white/10 text-white/40 cursor-not-allowed"
-                }`}
-              >
-                {torchOn ? <ZapOff className="w-3.5 h-3.5" /> : <Zap className="w-3.5 h-3.5" />}
-                {torchOn ? "إيقاف الفلاش" : "فلاش"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setFacing((f) => (f === "environment" ? "user" : "environment"))}
-                className="absolute bottom-2.5 right-2.5 px-2.5 py-1.5 rounded-xl bg-black/75 hover:bg-black/90 border border-white/20 text-[11px] font-bold flex items-center gap-1"
-              >
-                <SwitchCamera className="w-3.5 h-3.5" />
-                {facing === "environment" ? "أمامية" : "خلفية"}
-              </button>
-              <canvas ref={canvasRef} className="hidden" />
+            )}
+
+            <div className="pointer-events-auto">{renderModeSwitcher(true)}</div>
+          </footer>
+        )}
+
+        {/* Bottom Sheet Result Card (when a code is scanned) */}
+        {parsed && (
+          <div className="absolute inset-x-0 bottom-0 z-30 flex justify-center pointer-events-none px-0 sm:px-4 sm:pb-4">
+            {resultCard}
+          </div>
+        )}
+      </div>,
+      document.body
+    );
+  }
+
+  // Image Decode & QR Generator Tabs (Portal z-[140])
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[140] bg-[#050811]/88 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
+      onClick={handleCloseModal}
+    >
+      <div
+        className="w-full max-w-lg rounded-[28px] bg-[#0b101b]/96 border border-white/14 p-5 text-white space-y-4 max-h-[92dvh] overflow-y-auto shadow-[0_28px_80px_-16px_rgba(0,0,0,0.9)]"
+        onClick={(e) => e.stopPropagation()}
+        dir="rtl"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center shrink-0">
+              <QrCode className="w-5 h-5 text-emerald-300" />
             </div>
-          ))}
+            <div>
+              <h3 className="font-bold text-sm text-white">نظام QR &amp; Barcode المتكامل</h3>
+              <p className="text-[11px] text-slate-400">محرك القراءة: {engineLabel}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleCloseModal}
+            aria-label="إغلاق"
+            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 border border-white/12 flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Mode Tabs */}
+        {renderModeSwitcher(false)}
 
         {/* TAB 2: Decode from Image */}
         {tab === "image" && (
-          <div className="space-y-3">
-            <label className="block p-6 rounded-2xl border-2 border-dashed border-violet-500/40 text-center cursor-pointer hover:bg-white/5 transition-colors space-y-2">
-              <Upload className="w-7 h-7 text-violet-400 mx-auto" />
-              <div className="text-xs font-bold">اضغط لاختيار صورة تحتوي على رمز QR أو باركود</div>
-              <div className="text-[11px] text-slate-400">يدعم PNG, JPG, WebP بدون الحاجة للكاميرا</div>
+          <div className="space-y-3.5">
+            <label className="block p-7 rounded-[24px] border-2 border-dashed border-white/20 hover:border-emerald-400/50 bg-white/[0.03] hover:bg-white/[0.05] text-center cursor-pointer transition-colors space-y-2.5">
+              <div className="w-12 h-12 rounded-2xl bg-white/10 border border-white/12 flex items-center justify-center mx-auto">
+                <Upload className="w-6 h-6 text-emerald-300" />
+              </div>
+              <div className="text-xs font-bold text-white">
+                اضغط لاختيار صورة تحتوي على رمز QR أو باركود
+              </div>
+              <div className="text-[11px] text-slate-400">
+                يدعم PNG, JPG, WebP بدون الحاجة للكاميرا
+              </div>
               <input type="file" accept="image/*" onChange={handleImageFile} className="hidden" />
             </label>
             {imagePreviewUrl && (
-              <div className="flex justify-center">
+              <div className="flex justify-center p-3 rounded-2xl bg-black/40 border border-white/10">
                 <img
                   src={imagePreviewUrl}
                   alt="معاينة الصورة"
-                  className="max-h-36 rounded-xl border border-white/15 object-contain"
+                  className="max-h-40 rounded-xl object-contain"
                 />
               </div>
             )}
             {imageError && (
-              <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200 flex items-center gap-2">
+              <div className="p-3.5 rounded-2xl bg-rose-950/55 border border-rose-500/35 text-xs text-rose-200 flex items-center gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
                 <span>{imageError}</span>
               </div>
@@ -868,8 +1388,8 @@ export function BarcodeQrScannerModal({
 
         {/* TAB 3: Real Offline QR Generator */}
         {tab === "generate" && (
-          <div className="space-y-3">
-            <div className="grid grid-cols-5 gap-1.5 text-[11px]">
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-5 gap-1.5 text-[11px] bg-white/[0.05] p-1 rounded-2xl border border-white/10">
               {(
                 [
                   ["url", "رابط"],
@@ -883,8 +1403,10 @@ export function BarcodeQrScannerModal({
                   key={key}
                   type="button"
                   onClick={() => setGenType(key)}
-                  className={`py-1.5 rounded-xl font-bold transition-colors ${
-                    genType === key ? "bg-sky-600 text-white" : "bg-white/10 hover:bg-white/15 text-slate-200"
+                  className={`py-2 rounded-xl font-bold transition-colors cursor-pointer ${
+                    genType === key
+                      ? "bg-sky-500 text-slate-950 shadow-sm"
+                      : "hover:bg-white/10 text-slate-300"
                   }`}
                 >
                   {label}
@@ -898,19 +1420,19 @@ export function BarcodeQrScannerModal({
                   value={wifiSsid}
                   onChange={(e) => setWifiSsid(e.target.value)}
                   placeholder="اسم الشبكة (SSID)..."
-                  className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs focus:outline-none focus:border-sky-500"
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-black/45 border border-white/12 text-xs focus:outline-none focus:border-sky-400"
                 />
                 <input
                   value={wifiPwd}
                   onChange={(e) => setWifiPwd(e.target.value)}
                   placeholder="كلمة المرور..."
                   disabled={wifiAuth === "nopass"}
-                  className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs focus:outline-none focus:border-sky-500 disabled:opacity-40"
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-black/45 border border-white/12 text-xs focus:outline-none focus:border-sky-400 disabled:opacity-40"
                 />
                 <select
                   value={wifiAuth}
                   onChange={(e) => setWifiAuth(e.target.value as "WPA" | "WEP" | "nopass")}
-                  className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs focus:outline-none"
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-black/45 border border-white/12 text-xs focus:outline-none focus:border-sky-400"
                 >
                   <option value="WPA">WPA / WPA2</option>
                   <option value="WEP">WEP</option>
@@ -924,13 +1446,13 @@ export function BarcodeQrScannerModal({
                   value={genText}
                   onChange={(e) => setGenText(e.target.value)}
                   placeholder="البريد الإلكتروني (مثال: name@domain.com)..."
-                  className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs focus:outline-none focus:border-sky-500"
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-black/45 border border-white/12 text-xs focus:outline-none focus:border-sky-400"
                 />
                 <input
                   value={emailSubject}
                   onChange={(e) => setEmailSubject(e.target.value)}
                   placeholder="الموضوع (اختياري)..."
-                  className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs focus:outline-none focus:border-sky-500"
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-black/45 border border-white/12 text-xs focus:outline-none focus:border-sky-400"
                 />
               </div>
             ) : genType === "text" ? (
@@ -939,7 +1461,7 @@ export function BarcodeQrScannerModal({
                 value={genText}
                 onChange={(e) => setGenText(e.target.value)}
                 placeholder="اكتب النص المراد تحويله إلى QR..."
-                className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs focus:outline-none focus:border-sky-500 resize-none"
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-black/45 border border-white/12 text-xs focus:outline-none focus:border-sky-400 resize-none"
               />
             ) : (
               <input
@@ -947,18 +1469,18 @@ export function BarcodeQrScannerModal({
                 value={genText}
                 onChange={(e) => setGenText(e.target.value)}
                 placeholder={genType === "tel" ? "أدخل رقم الهاتف..." : "أدخل الرابط (https://...)"}
-                className="w-full px-3 py-2.5 rounded-xl bg-black/50 border border-white/15 text-xs focus:outline-none focus:border-sky-500"
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-black/45 border border-white/12 text-xs focus:outline-none focus:border-sky-400"
               />
             )}
 
             {/* Size & Colors */}
-            <div className="grid grid-cols-3 gap-2 text-[11px] bg-white/5 p-2.5 rounded-2xl border border-white/10">
-              <label className="flex flex-col gap-1">
+            <div className="grid grid-cols-3 gap-2 text-[11px] bg-white/[0.04] p-3 rounded-2xl border border-white/10">
+              <label className="flex flex-col gap-1.5">
                 <span className="text-slate-400">الحجم</span>
                 <select
                   value={qrSize}
                   onChange={(e) => setQrSize(Number(e.target.value))}
-                  className="px-2 py-1 rounded-lg bg-black/60 border border-white/15 text-xs"
+                  className="px-2.5 py-1.5 rounded-xl bg-black/55 border border-white/12 text-xs focus:outline-none"
                 >
                   <option value={180}>180 px</option>
                   <option value={240}>240 px</option>
@@ -966,43 +1488,43 @@ export function BarcodeQrScannerModal({
                   <option value={400}>400 px</option>
                 </select>
               </label>
-              <label className="flex flex-col gap-1">
+              <label className="flex flex-col gap-1.5">
                 <span className="text-slate-400">لون الرمز</span>
-                <div className="flex items-center gap-1.5 bg-black/60 border border-white/15 rounded-lg px-2 py-1">
+                <div className="flex items-center gap-1.5 bg-black/55 border border-white/12 rounded-xl px-2 py-1">
                   <input
                     type="color"
                     value={qrDarkColor}
                     onChange={(e) => setQrDarkColor(e.target.value)}
                     className="w-5 h-5 bg-transparent border-0 cursor-pointer"
                   />
-                  <span className="text-[10px] font-mono">{qrDarkColor}</span>
+                  <span className="text-[10px] font-mono" dir="ltr">{qrDarkColor}</span>
                 </div>
               </label>
-              <label className="flex flex-col gap-1">
+              <label className="flex flex-col gap-1.5">
                 <span className="text-slate-400">لون الخلفية</span>
-                <div className="flex items-center gap-1.5 bg-black/60 border border-white/15 rounded-lg px-2 py-1">
+                <div className="flex items-center gap-1.5 bg-black/55 border border-white/12 rounded-xl px-2 py-1">
                   <input
                     type="color"
                     value={qrLightColor}
                     onChange={(e) => setQrLightColor(e.target.value)}
                     className="w-5 h-5 bg-transparent border-0 cursor-pointer"
                   />
-                  <span className="text-[10px] font-mono">{qrLightColor}</span>
+                  <span className="text-[10px] font-mono" dir="ltr">{qrLightColor}</span>
                 </div>
               </label>
             </div>
 
             {/* Live Preview */}
             {qrDataUrl ? (
-              <div className="text-center space-y-2.5 pt-1">
+              <div className="text-center space-y-3.5 pt-1">
                 <div
-                  className="p-3 rounded-2xl inline-block border border-white/20 shadow-lg"
+                  className="p-3.5 rounded-[24px] inline-block border border-white/20 shadow-[0_14px_40px_rgba(0,0,0,0.45)]"
                   style={{ backgroundColor: qrLightColor }}
                 >
                   <img
                     src={qrDataUrl}
                     alt="رمز QR المُنشأ"
-                    className="mx-auto"
+                    className="mx-auto rounded-lg"
                     style={{ width: Math.min(qrSize, 200), height: Math.min(qrSize, 200) }}
                   />
                 </div>
@@ -1010,17 +1532,22 @@ export function BarcodeQrScannerModal({
                   <a
                     href={qrDataUrl}
                     download="zorvia-qr.png"
-                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold flex items-center gap-1.5"
+                    className="px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition-colors"
                   >
-                    <Download className="w-3.5 h-3.5" /> تنزيل PNG
+                    <Download className="w-3.5 h-3.5" />
+                    <span>تنزيل PNG</span>
                   </a>
                   <button
                     type="button"
                     onClick={() => copyVal(qrPayload, "gen")}
-                    className="px-3.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold flex items-center gap-1.5"
+                    className="px-4 py-2 rounded-full bg-white/12 hover:bg-white/20 border border-white/12 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
-                    {copiedKey === "gen" ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    نسخ البيانات
+                    {copiedKey === "gen" ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>نسخ البيانات</span>
                   </button>
                   {(onInsertToPage || onInsertText) && (
                     <button
@@ -1029,7 +1556,7 @@ export function BarcodeQrScannerModal({
                         (onInsertToPage || onInsertText)?.(qrPayload);
                         handleCloseModal();
                       }}
-                      className="px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-bold"
+                      className="px-4 py-2 rounded-full bg-white text-slate-950 hover:bg-slate-100 text-xs font-bold cursor-pointer transition-colors"
                     >
                       إدراج في الصفحة
                     </button>
@@ -1037,273 +1564,17 @@ export function BarcodeQrScannerModal({
                 </div>
               </div>
             ) : (
-              <div className="text-center py-5 text-xs text-slate-400 bg-white/5 rounded-2xl border border-white/10">
+              <div className="text-center py-6 text-xs text-slate-400 bg-white/[0.03] rounded-2xl border border-white/10">
                 أدخل البيانات أعلاه لمعاينة رمز QR فورياً
               </div>
             )}
           </div>
         )}
 
-        {/* Smart Parsed Result Card (10 Types) */}
-        {parsed && tab !== "generate" && (
-          <div className="p-4 rounded-2xl bg-emerald-950/35 border border-emerald-500/40 space-y-3 text-xs">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-emerald-300">{parsed.title}</span>
-                {parsed.formatLabel && (
-                  <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono text-slate-300">
-                    {parsed.formatLabel}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setParsed(null);
-                  lastCodeRef.current = "";
-                  setConfirmUrl(false);
-                  setShowWifiPwd(false);
-                }}
-                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-slate-200 flex items-center gap-1"
-              >
-                <RefreshCw className="w-3 h-3" /> مسح جديد
-              </button>
-            </div>
-
-            {/* Type: URL */}
-            {parsed.kind === "url" && (
-              <div className="space-y-1.5 bg-black/40 p-2.5 rounded-xl border border-white/10">
-                <div className="text-sky-300">
-                  النطاق (Domain): <b className="font-mono">{parsed.domain || "غير معروف"}</b>
-                </div>
-                {parsed.isInsecureHttp && (
-                  <div className="text-amber-300 flex items-center gap-1.5">
-                    <ShieldAlert className="w-4 h-4 shrink-0" />
-                    <span>تحذير أمني: هذا الرابط يستخدم HTTP غير مشفر.</span>
-                  </div>
-                )}
-                {parsed.suspiciousUrlReason && (
-                  <div className="text-rose-300 flex items-center gap-1.5">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>{parsed.suspiciousUrlReason}</span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Type: Wi-Fi */}
-            {parsed.kind === "wifi" && parsed.wifi && (
-              <div className="space-y-1.5 bg-black/40 p-2.5 rounded-xl border border-white/10">
-                <div className="flex items-center justify-between">
-                  <span>
-                    <Wifi className="w-3.5 h-3.5 inline text-sky-400 ml-1" />
-                    الشبكة: <b>{parsed.wifi.ssid}</b>
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px]">{parsed.wifi.auth}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span>
-                    كلمة المرور:{" "}
-                    <b className="font-mono">
-                      {showWifiPwd ? parsed.wifi.password || "بدون كلمة مرور" : "••••••••"}
-                    </b>
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setShowWifiPwd((v) => !v)}
-                      className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20"
-                      title={showWifiPwd ? "إخفاء" : "إظهار"}
-                    >
-                      {showWifiPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                    {parsed.wifi.password && (
-                      <button
-                        type="button"
-                        onClick={() => copyVal(parsed.wifi!.password, "wifi_pwd")}
-                        className="px-2 py-1 rounded-lg bg-sky-600/80 hover:bg-sky-500 text-[10px] font-bold flex items-center gap-1"
-                      >
-                        {copiedKey === "wifi_pwd" ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        نسخ الباسوورد
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Type: vCard */}
-            {parsed.kind === "vcard" && parsed.vcard && (
-              <div className="bg-black/40 p-2.5 rounded-xl border border-white/10 space-y-1">
-                <div>
-                  <User className="w-3.5 h-3.5 inline text-violet-400 ml-1" />
-                  <b>{parsed.vcard.name}</b>
-                  {parsed.vcard.title && <span className="text-slate-400"> — {parsed.vcard.title}</span>}
-                </div>
-                {parsed.vcard.org && <div className="text-slate-300">المؤسسة: {parsed.vcard.org}</div>}
-                {parsed.vcard.phone && <div className="font-mono text-emerald-300">{parsed.vcard.phone}</div>}
-                {parsed.vcard.email && <div className="font-mono text-sky-300">{parsed.vcard.email}</div>}
-              </div>
-            )}
-
-            {/* Type: Email */}
-            {parsed.kind === "email" && parsed.email && (
-              <div className="bg-black/40 p-2.5 rounded-xl border border-white/10 space-y-1">
-                <div>
-                  <Mail className="w-3.5 h-3.5 inline text-sky-400 ml-1" />
-                  <b>{parsed.email.to}</b>
-                </div>
-                {parsed.email.subject && <div className="text-slate-300">الموضوع: {parsed.email.subject}</div>}
-                {parsed.email.body && <div className="text-slate-400">{parsed.email.body}</div>}
-              </div>
-            )}
-
-            {/* Type: SMS */}
-            {parsed.kind === "sms" && parsed.sms && (
-              <div className="bg-black/40 p-2.5 rounded-xl border border-white/10 space-y-1">
-                <div>
-                  <MessageSquare className="w-3.5 h-3.5 inline text-emerald-400 ml-1" />
-                  إلى: <b className="font-mono">{parsed.sms.phone}</b>
-                </div>
-                {parsed.sms.body && <div className="text-slate-300">{parsed.sms.body}</div>}
-              </div>
-            )}
-
-            {/* Type: Geo */}
-            {parsed.kind === "geo" && parsed.geo && (
-              <div className="bg-black/40 p-2.5 rounded-xl border border-white/10">
-                <MapPin className="w-3.5 h-3.5 inline text-emerald-400 ml-1" />
-                الإحداثيات: <b className="font-mono">{parsed.geo.lat}, {parsed.geo.lng}</b>
-              </div>
-            )}
-
-            {/* Type: Calendar */}
-            {parsed.kind === "calendar" && parsed.calendar && (
-              <div className="bg-black/40 p-2.5 rounded-xl border border-white/10 space-y-1">
-                <div>
-                  <Calendar className="w-3.5 h-3.5 inline text-violet-400 ml-1" />
-                  <b>{parsed.calendar.summary}</b>
-                </div>
-                {parsed.calendar.dtStart && <div className="text-slate-300">البداية: {parsed.calendar.dtStart}</div>}
-                {parsed.calendar.location && <div className="text-slate-300">المكان: {parsed.calendar.location}</div>}
-              </div>
-            )}
-
-            {/* Type: Product Barcode */}
-            {parsed.kind === "product" && (
-              <div className="bg-black/40 p-2.5 rounded-xl border border-white/10">
-                <Barcode className="w-3.5 h-3.5 inline text-amber-400 ml-1" />
-                الرقم المسجل: <b className="font-mono">{parsed.raw}</b>
-              </div>
-            )}
-
-            {/* Type: Text */}
-            {parsed.kind === "text" && (
-              <div className="bg-black/40 p-2.5 rounded-xl border border-white/10 flex items-center gap-1.5 text-slate-300">
-                <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>نص عادي جاهز للنسخ أو الإدراج</span>
-              </div>
-            )}
-
-            {/* Raw content */}
-            <div className="break-all text-white/90 bg-black/30 p-2.5 rounded-xl select-all font-mono text-[11px]">
-              {parsed.raw}
-            </div>
-
-            {/* Action Buttons */}
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => copyVal(parsed.raw, "main")}
-                className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 font-bold flex items-center gap-1"
-              >
-                {copiedKey === "main" ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                نسخ
-              </button>
-
-              <button
-                type="button"
-                onClick={() => shareVal(parsed.raw, parsed.title)}
-                className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 font-bold flex items-center gap-1"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                {sharedNotice ? "تم النسخ للمشاركة" : "مشاركة"}
-              </button>
-
-              {parsed.kind === "url" &&
-                (!confirmUrl ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmUrl(true)}
-                    className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 font-bold flex items-center gap-1"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" /> فتح الرابط
-                  </button>
-                ) : (
-                  <a
-                    href={parsed.raw}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold flex items-center gap-1"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" /> تأكيد الفتح ({parsed.domain})
-                  </a>
-                ))}
-
-              {parsed.kind === "tel" && (
-                <a
-                  href={`tel:${parsed.raw}`}
-                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold flex items-center gap-1"
-                >
-                  <Phone className="w-3.5 h-3.5" /> اتصال
-                </a>
-              )}
-
-              {parsed.kind === "email" && (
-                <a
-                  href={`mailto:${parsed.email?.to || parsed.raw}`}
-                  className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 font-bold flex items-center gap-1"
-                >
-                  <Mail className="w-3.5 h-3.5" /> إرسال بريد
-                </a>
-              )}
-
-              {parsed.kind === "sms" && parsed.sms && (
-                <a
-                  href={`sms:${parsed.sms.phone}`}
-                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold flex items-center gap-1"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" /> إرسال رسالة
-                </a>
-              )}
-
-              {parsed.kind === "geo" && parsed.geo && (
-                <a
-                  href={`https://www.google.com/maps?q=${encodeURIComponent(`${parsed.geo.lat},${parsed.geo.lng}`)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold flex items-center gap-1"
-                >
-                  <MapPin className="w-3.5 h-3.5" /> فتح في الخريطة
-                </a>
-              )}
-
-              {(onInsertToPage || onInsertText) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    (onInsertToPage || onInsertText)?.(parsed.raw);
-                    handleCloseModal();
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 font-bold"
-                >
-                  إدراج في الصفحة
-                </button>
-              )}
-            </div>
-          </div>
-        )}
+        {/* Smart Parsed Result Card (10 Types) for Image Tab */}
+        {resultCard}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
