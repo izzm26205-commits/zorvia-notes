@@ -1,6 +1,7 @@
 "use client";
+import { createPortal } from "react-dom";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Calculator,
   ChevronDown,
@@ -14,6 +15,7 @@ import {
   Lock,
   Minus,
   PlayCircle,
+  RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
@@ -62,9 +64,68 @@ interface HistoryEntry {
 }
 
 const BUTTON_SIZE = 46;
-const EDGE_MARGIN = 12;
+const ZORVIA_CALC_POS_V4_KEY = "ZORVIA_CALC_POS_V4";
+const SAFE_TOP = 56;
+const SAFE_SIDE = 10;
+const SAFE_BOTTOM = 16;
 
-function clampViewportPos(pos: { x: number; y: number }, size = 50) { if (typeof window === "undefined") return pos; return { x: Math.round(Math.min(Math.max(10, (window.innerWidth || 1024) - size - 10), Math.max(10, pos.x))), y: Math.round(Math.min(Math.max(56, (window.innerHeight || 768) - size - 16), Math.max(56, pos.y))) }; }
+function clampViewportPos(
+  pos: { x: number; y: number },
+  size = BUTTON_SIZE
+): { x: number; y: number } {
+  if (typeof window === "undefined") return pos;
+  const vw = window.visualViewport?.width || window.innerWidth || 1024;
+  const vh = window.visualViewport?.height || window.innerHeight || 768;
+  const safeX = Number.isFinite(pos.x) ? pos.x : vw - size - 24;
+  const safeY = Number.isFinite(pos.y) ? pos.y : Math.round(vh * 0.6);
+  const maxX = Math.max(SAFE_SIDE, Math.round(vw - size - SAFE_SIDE));
+  const maxY = Math.max(SAFE_TOP, Math.round(vh - size - SAFE_BOTTOM));
+  return {
+    x: Math.round(Math.min(maxX, Math.max(SAFE_SIDE, safeX))),
+    y: Math.round(Math.min(maxY, Math.max(SAFE_TOP, safeY))),
+  };
+}
+
+function getDefaultCalcBtnPos(): { x: number; y: number } {
+  if (typeof window === "undefined") return { x: 24, y: 310 };
+  const vw = window.visualViewport?.width || window.innerWidth || 1024;
+  const vh = window.visualViewport?.height || window.innerHeight || 768;
+  return clampViewportPos({
+    x: vw - BUTTON_SIZE - 28,
+    y: Math.round(vh * 0.62),
+  });
+}
+
+function readStoredCalcPos(): { x: number; y: number } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(ZORVIA_CALC_POS_V4_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (
+      p &&
+      typeof p.x === "number" &&
+      typeof p.y === "number" &&
+      Number.isFinite(p.x) &&
+      Number.isFinite(p.y)
+    ) {
+      return clampViewportPos({ x: p.x, y: p.y });
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function saveStoredCalcPos(pos: { x: number; y: number }) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(ZORVIA_CALC_POS_V4_KEY, JSON.stringify(pos));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 export function FloatingCalculatorWidget({
   enabled,
   position,
@@ -77,7 +138,8 @@ export function FloatingCalculatorWidget({
   onSimulateVip,
   onDisable,
 }: FloatingCalculatorWidgetProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const [mounted, setMounted] = useState(false);
   const [open, setOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [activeTab, setActiveTab] = useState<CalcModelTab>("standard");
@@ -96,26 +158,16 @@ export function FloatingCalculatorWidget({
   const [historyIdx, setHistoryIdx] = useState(-1);
   const stdInputRef = useRef<HTMLInputElement>(null);
 
-  // Button drag & edge-snap
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem("ZORVIA_CALC_POS_V2");
-      if (raw) {
-        const p = JSON.parse(raw);
-        if (typeof p?.x === "number" && typeof p?.y === "number") {
-          const clamped = clampViewportPos(p);
-          setLiveBtnPos(clamped);
-        }
-      }
-    } catch {}
-  }, []);
+  // Independent button position engine (no snap to edge, V4 localStorage)
   const [liveBtnPos, setLiveBtnPos] = useState<{ x: number; y: number } | null>(null);
+  const btnWrapperRef = useRef<HTMLDivElement>(null);
+  const btnPosRef = useRef<{ x: number; y: number }>({ x: 24, y: 310 });
   const btnDragRef = useRef<{
     pointerId: number;
-    startX: number;
-    startY: number;
-    originX: number;
-    originY: number;
+    startClientX: number;
+    startClientY: number;
+    offsetX: number;
+    offsetY: number;
     moved: boolean;
   } | null>(null);
 
@@ -123,13 +175,56 @@ export function FloatingCalculatorWidget({
   const [winPos, setWinPos] = useState<{ x: number; y: number } | null>(null);
   const winDragRef = useRef<{
     pointerId: number;
-    startX: number;
-    startY: number;
-    originX: number;
-    originY: number;
+    offsetX: number;
+    offsetY: number;
   } | null>(null);
 
   const adTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Mount flag for SSR-safe createPortal(..., document.body) + initial V4 restore
+  useEffect(() => {
+    setMounted(true);
+    const stored = readStoredCalcPos();
+    const initial =
+      stored ??
+      (position &&
+      Number.isFinite(position.x) &&
+      Number.isFinite(position.y) &&
+      (position.x !== 0 || position.y !== 0)
+        ? clampViewportPos(position)
+        : getDefaultCalcBtnPos());
+    btnPosRef.current = initial;
+    setLiveBtnPos(initial);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-clamp smoothly on tablet rotation / window resize without resetting to (0, 0)
+  useEffect(() => {
+    if (!mounted) return;
+    const handleViewportResize = () => {
+      const clamped = clampViewportPos(btnPosRef.current);
+      btnPosRef.current = clamped;
+      setLiveBtnPos(clamped);
+      saveStoredCalcPos(clamped);
+      setWinPos((prev) => {
+        if (!prev) return prev;
+        const vw = window.visualViewport?.width || window.innerWidth || 1200;
+        const vh = window.visualViewport?.height || window.innerHeight || 800;
+        return {
+          x: Math.round(Math.max(8, Math.min(Math.max(8, vw - 260), prev.x))),
+          y: Math.round(Math.max(48, Math.min(Math.max(48, vh - 64), prev.y))),
+        };
+      });
+    };
+    window.addEventListener("resize", handleViewportResize);
+    window.addEventListener("orientationchange", handleViewportResize);
+    window.visualViewport?.addEventListener("resize", handleViewportResize);
+    return () => {
+      window.removeEventListener("resize", handleViewportResize);
+      window.removeEventListener("orientationchange", handleViewportResize);
+      window.visualViewport?.removeEventListener("resize", handleViewportResize);
+    };
+  }, [mounted]);
 
   useEffect(() => {
     const syncAd = () => {
@@ -154,49 +249,48 @@ export function FloatingCalculatorWidget({
   const isProUnlocked =
     userPlan === "VIP" || userPlan === "VIP_UNLIMITED" || adUnlockedNow;
 
-  const defaultBtnPos = useMemo(() => {
-    if (typeof window === "undefined") return { x: 12, y: 310 };
-    return {
-      x: Math.max(EDGE_MARGIN, window.innerWidth - BUTTON_SIZE - EDGE_MARGIN),
-      y: Math.max(120, Math.round(window.innerHeight * 0.6)),
-    };
-  }, []);
-
-  const currentBtnPos = liveBtnPos ?? position ?? defaultBtnPos;
-
-  const clampBtnPos = (x: number, y: number) => {
-    if (typeof window === "undefined") return { x, y };
-    const maxX = Math.max(EDGE_MARGIN, window.innerWidth - BUTTON_SIZE - EDGE_MARGIN);
-    const maxY = Math.max(EDGE_MARGIN, window.innerHeight - BUTTON_SIZE - EDGE_MARGIN);
-    return {
-      x: Math.max(EDGE_MARGIN, Math.min(maxX, Math.round(x))),
-      y: Math.max(EDGE_MARGIN, Math.min(maxY, Math.round(y))),
-    };
-  };
+  const currentBtnPos = liveBtnPos ?? btnPosRef.current;
 
   const getDefaultWinPos = () => {
     if (typeof window === "undefined") return { x: 24, y: 76 };
-    const w = Math.min(380, window.innerWidth - 20);
+    const vw = window.visualViewport?.width || window.innerWidth || 1024;
+    const vh = window.visualViewport?.height || window.innerHeight || 768;
+    const w = Math.min(380, vw - 20);
     return {
-      x: Math.max(10, Math.round((window.innerWidth - w) * 0.5)),
-      y: Math.max(54, Math.min(96, Math.round(window.innerHeight * 0.1))),
+      x: Math.max(10, Math.round((vw - w) * 0.5)),
+      y: Math.max(54, Math.min(96, Math.round(vh * 0.1))),
     };
   };
 
   const resolvedWinPos = winPos ?? getDefaultWinPos();
 
-  if (!enabled) return null;
+  if (!enabled || !mounted) return null;
 
-  // Button drag handlers (edge-snapping)
+  const handleResetBtnPosition = () => {
+    const next = getDefaultCalcBtnPos();
+    btnPosRef.current = next;
+    setLiveBtnPos(next);
+    saveStoredCalcPos(next);
+    onMoveButton(next);
+  };
+
+  // Free button drag handlers (no edge-snapping, exact pointer offset preserved)
   const handleBtnDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const rect = btnWrapperRef.current?.getBoundingClientRect();
+    const originX = rect ? rect.left : btnPosRef.current.x;
+    const originY = rect ? rect.top : btnPosRef.current.y;
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture errors
+    }
     btnDragRef.current = {
       pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      originX: currentBtnPos.x,
-      originY: currentBtnPos.y,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      offsetX: e.clientX - originX,
+      offsetY: e.clientY - originY,
       moved: false,
     };
   };
@@ -204,28 +298,40 @@ export function FloatingCalculatorWidget({
   const handleBtnMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     const drag = btnDragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    if (!drag.moved && Math.hypot(dx, dy) > 6) drag.moved = true;
+    e.stopPropagation();
+    const dx = e.clientX - drag.startClientX;
+    const dy = e.clientY - drag.startClientY;
+    if (!drag.moved && Math.hypot(dx, dy) >= 6) drag.moved = true;
     if (drag.moved) {
-      setLiveBtnPos(clampBtnPos(drag.originX + dx, drag.originY + dy));
+      const next = clampViewportPos({
+        x: e.clientX - drag.offsetX,
+        y: e.clientY - drag.offsetY,
+      });
+      btnPosRef.current = next;
+      setLiveBtnPos(next);
     }
   };
 
   const handleBtnUp = (e: React.PointerEvent<HTMLButtonElement>) => {
     const drag = btnDragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
     btnDragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if already released
+    }
     if (drag.moved) {
-      const raw = clampBtnPos(
-        drag.originX + (e.clientX - drag.startX),
-        drag.originY + (e.clientY - drag.startY)
-      );
-      const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
-      const snapX = raw.x;
-      setLiveBtnPos(raw); try { localStorage.setItem("ZORVIA_CALC_POS_V2", JSON.stringify(raw)); } catch {}
-      onMoveButton({ x: Math.round(snapX), y: raw.y });
-    } else {
+      const next = clampViewportPos({
+        x: e.clientX - drag.offsetX,
+        y: e.clientY - drag.offsetY,
+      });
+      btnPosRef.current = next;
+      setLiveBtnPos(next);
+      saveStoredCalcPos(next);
+      onMoveButton(next);
+    } else if (e.type === "pointerup") {
       setOpen((prev) => !prev);
       setMinimized(false);
     }
@@ -234,27 +340,39 @@ export function FloatingCalculatorWidget({
   // Floating Window drag handlers
   const handleWinDragDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("button")) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture errors
+    }
     winDragRef.current = {
       pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      originX: resolvedWinPos.x,
-      originY: resolvedWinPos.y,
+      offsetX: e.clientX - resolvedWinPos.x,
+      offsetY: e.clientY - resolvedWinPos.y,
     };
   };
 
   const handleWinDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = winDragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
-    const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
-    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-    const nx = Math.max(8, Math.min(vw - 260, drag.originX + (e.clientX - drag.startX)));
-    const ny = Math.max(48, Math.min(vh - 64, drag.originY + (e.clientY - drag.startY)));
+    e.stopPropagation();
+    const vw = window.visualViewport?.width || window.innerWidth || 1200;
+    const vh = window.visualViewport?.height || window.innerHeight || 800;
+    const nx = Math.max(8, Math.min(Math.max(8, vw - 260), e.clientX - drag.offsetX));
+    const ny = Math.max(48, Math.min(Math.max(48, vh - 64), e.clientY - drag.offsetY));
     setWinPos({ x: Math.round(nx), y: Math.round(ny) });
   };
 
-  const handleWinDragUp = () => {
+  const handleWinDragUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = winDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if already released
+    }
     winDragRef.current = null;
   };
 
@@ -370,10 +488,13 @@ export function FloatingCalculatorWidget({
   const stdBefore = stdExpr.slice(0, stdCursorPos);
   const stdAfter = stdExpr.slice(stdCursorPos);
 
-  return (
+  const portalContent = (
     <>
-      {/* Draggable Circular Edge-Snapping Floating Calculator Button */}
+      {/* Draggable Circular Free-Positioning Floating Calculator Button */}
       <div
+        ref={btnWrapperRef}
+        dir="ltr"
+        data-floating-tool-id="zorvia-calc"
         data-testid="floating-calc-widget"
         className="fixed z-[59] select-none"
         style={{
@@ -381,6 +502,8 @@ export function FloatingCalculatorWidget({
           top: `${currentBtnPos.y}px`,
           width: `${BUTTON_SIZE}px`,
           height: `${BUTTON_SIZE}px`,
+          margin: 0,
+          touchAction: "none",
         }}
       >
         <button
@@ -395,6 +518,7 @@ export function FloatingCalculatorWidget({
           onPointerCancel={handleBtnUp}
           className="w-full h-full rounded-full flex items-center justify-center relative cursor-grab active:cursor-grabbing touch-none transition-transform duration-150 hover:scale-105"
           style={{
+            touchAction: "none",
             background: "var(--bg-surface)",
             backdropFilter: "blur(20px)",
             WebkitBackdropFilter: "blur(20px)",
@@ -412,11 +536,24 @@ export function FloatingCalculatorWidget({
             <GripHorizontal className="w-2.5 h-2.5 text-[var(--text-primary)]" />
           </span>
         </button>
+        {open && (
+          <button
+            type="button"
+            data-testid="floating-calc-reset-pos-chip"
+            title={locale === "ar" ? "إعادة ضبط موضع الآلة الحاسبة" : "Reset calculator position"}
+            aria-label={locale === "ar" ? "إعادة ضبط موضع الآلة الحاسبة" : "Reset calculator position"}
+            onClick={handleResetBtnPosition}
+            className="absolute -bottom-6 left-1/2 -translate-x-1/2 px-1.5 h-5 rounded-full zorvia-dropdown text-[9px] font-bold text-[var(--text-muted)] hover:text-emerald-400 flex items-center justify-center cursor-pointer shadow"
+          >
+            <RotateCcw className="w-2.5 h-2.5" />
+          </button>
+        )}
       </div>
 
       {/* Movable Hyper-Realistic Hardware Calculator Chassis (Casio / HP / TI Style) */}
       {open && (
         <div
+          dir="ltr"
           data-testid="floating-calc-window"
           role="dialog"
           aria-label={t.editor.calculator.title}
@@ -424,6 +561,7 @@ export function FloatingCalculatorWidget({
           style={{
             left: `${resolvedWinPos.x}px`,
             top: `${resolvedWinPos.y}px`,
+            margin: 0,
           }}
         >
           {/* Metallic Hardware Top Nameplate + Solar Panel + Drag Bar */}
@@ -451,6 +589,19 @@ export function FloatingCalculatorWidget({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                data-testid="floating-calc-reset-pos"
+                onClick={() => {
+                  handleResetBtnPosition();
+                  setWinPos(null);
+                }}
+                title={locale === "ar" ? "إعادة ضبط الموضع" : "Reset position"}
+                aria-label={locale === "ar" ? "إعادة ضبط الموضع" : "Reset position"}
+                className="w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-emerald-300 hover:bg-white/10 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
               <button
                 type="button"
                 onClick={() => setMinimized((m) => !m)}
@@ -766,6 +917,9 @@ export function FloatingCalculatorWidget({
       )}
     </>
   );
+
+  if (typeof document === "undefined") return null;
+  return createPortal(portalContent, document.body);
 }
 
 function ProCalcLockGate({

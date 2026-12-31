@@ -10,6 +10,7 @@ interface PageStampItemProps {
   logicalHeight: number;
   isDarkPaper: boolean;
   onMove: (id: string, x: number, y: number) => void;
+  onResize?: (id: string, width: number, height: number) => void;
   onDelete: (id: string) => void;
 }
 
@@ -19,9 +20,14 @@ export function PageStampItem({
   logicalHeight,
   isDarkPaper,
   onMove,
+  onResize,
   onDelete,
 }: PageStampItemProps) {
   const [livePos, setLivePos] = useState<{ x: number; y: number } | null>(null);
+  const [liveSize, setLiveSize] = useState<{ width: number; height: number } | null>(null);
+  const livePosRef = useRef<{ x: number; y: number } | null>(null);
+  const liveSizeRef = useRef<{ width: number; height: number } | null>(null);
+
   const dragRef = useRef<{
     pointerId: number;
     startClientX: number;
@@ -32,20 +38,36 @@ export function PageStampItem({
     parentH: number;
   } | null>(null);
 
+  const resizeRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    originW: number;
+    originH: number;
+    parentW: number;
+    parentH: number;
+  } | null>(null);
+
   const x = livePos?.x ?? stamp.x;
   const y = livePos?.y ?? stamp.y;
+  const width = liveSize?.width ?? stamp.width;
+  const height = liveSize?.height ?? stamp.height;
 
   const leftPct = (x / logicalWidth) * 100;
   const topPct = (y / logicalHeight) * 100;
-  const widthPct = (stamp.width / logicalWidth) * 100;
+  const widthPct = (width / logicalWidth) * 100;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button")) return;
+    if ((e.target as HTMLElement).closest("button, [data-resize-handle='true']")) return;
     e.stopPropagation();
     const parent = e.currentTarget.parentElement;
     if (!parent) return;
     const rect = parent.getBoundingClientRect();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture errors
+    }
     dragRef.current = {
       pointerId: e.pointerId,
       startClientX: e.clientX,
@@ -63,20 +85,85 @@ export function PageStampItem({
     e.stopPropagation();
     const dx = ((e.clientX - drag.startClientX) / drag.parentW) * logicalWidth;
     const dy = ((e.clientY - drag.startClientY) / drag.parentH) * logicalHeight;
-    setLivePos({
-      x: Math.max(0, Math.min(logicalWidth - stamp.width, Math.round(drag.originX + dx))),
+    const next = {
+      x: Math.max(0, Math.min(logicalWidth - width, Math.round(drag.originX + dx))),
       y: Math.max(0, Math.min(logicalHeight - 60, Math.round(drag.originY + dy))),
-    });
+    };
+    livePosRef.current = next;
+    setLivePos(next);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if already released
+    }
     dragRef.current = null;
-    if (livePos) {
-      onMove(stamp.id, livePos.x, livePos.y);
+    const finalPos = livePosRef.current;
+    livePosRef.current = null;
+    if (finalPos) {
+      onMove(stamp.id, finalPos.x, finalPos.y);
       setLivePos(null);
+    }
+  };
+
+  const handleResizeDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const card = e.currentTarget.parentElement;
+    const parent = card?.parentElement?.parentElement ?? card?.parentElement;
+    if (!parent) return;
+    const rect = parent.getBoundingClientRect();
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture errors
+    }
+    resizeRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originW: width,
+      originH: height,
+      parentW: Math.max(1, rect.width),
+      parentH: Math.max(1, rect.height),
+    };
+  };
+
+  const handleResizeMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const rs = resizeRef.current;
+    if (!rs || rs.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const dw = ((e.clientX - rs.startClientX) / rs.parentW) * logicalWidth;
+    const dh = ((e.clientY - rs.startClientY) / rs.parentH) * logicalHeight;
+    const maxW = Math.max(140, logicalWidth - x);
+    const maxH = Math.max(80, logicalHeight - y);
+    const next = {
+      width: Math.max(140, Math.min(maxW, Math.round(rs.originW + dw))),
+      height: Math.max(72, Math.min(maxH, Math.round(rs.originH + dh))),
+    };
+    liveSizeRef.current = next;
+    setLiveSize(next);
+  };
+
+  const handleResizeUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const rs = resizeRef.current;
+    if (!rs || rs.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if already released
+    }
+    resizeRef.current = null;
+    const finalSize = liveSizeRef.current;
+    liveSizeRef.current = null;
+    if (finalSize && onResize) {
+      onResize(stamp.id, finalSize.width, finalSize.height);
+      setLiveSize(null);
     }
   };
 
@@ -90,7 +177,8 @@ export function PageStampItem({
       style={{
         left: `${leftPct}%`,
         top: `${topPct}%`,
-        width: `${Math.min(92, Math.max(18, widthPct))}%`,
+        width: `${Math.min(92, Math.max(14, widthPct))}%`,
+        touchAction: "none",
       }}
       className={`group absolute z-[18] rounded-xl border shadow-lg cursor-grab active:cursor-grabbing select-none touch-none overflow-hidden transition-shadow hover:shadow-xl ${
         isDarkPaper
@@ -131,7 +219,7 @@ export function PageStampItem({
             src={stamp.imageDataUrl}
             alt={stamp.title}
             draggable={false}
-            className="w-full h-auto rounded-lg block"
+            className="w-full h-auto rounded-lg block pointer-events-none"
           />
           {stamp.expression && (
             <div dir="ltr" className="text-[9.5px] font-mono opacity-80 truncate px-1">
@@ -146,6 +234,27 @@ export function PageStampItem({
           )}
           <div className="text-sm font-extrabold break-all">= {stamp.resultText}</div>
         </div>
+      )}
+
+      {/* Touch & Pen Corner Resize Handle */}
+      {onResize && (
+        <button
+          type="button"
+          data-resize-handle="true"
+          data-testid={`page-stamp-resize-${stamp.id}`}
+          aria-label="Resize element"
+          onPointerDown={handleResizeDown}
+          onPointerMove={handleResizeMove}
+          onPointerUp={handleResizeUp}
+          onPointerCancel={handleResizeUp}
+          style={{ touchAction: "none" }}
+          className="absolute bottom-0.5 right-0.5 w-5 h-5 rounded-md flex items-end justify-end p-0.5 cursor-nwse-resize touch-none text-violet-500/80 hover:text-violet-500 hover:bg-violet-500/15"
+        >
+          <span
+            aria-hidden="true"
+            className="w-2.5 h-2.5 border-r-2 border-b-2 border-current rounded-br-[2px]"
+          />
+        </button>
       )}
     </div>
   );

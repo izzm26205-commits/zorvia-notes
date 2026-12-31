@@ -6,6 +6,7 @@ import {
   Eraser,
   GripHorizontal,
   Palette,
+  RotateCcw,
   Scissors,
   SlidersHorizontal,
   Trash2,
@@ -73,15 +74,66 @@ const THICKNESS_PRESETS = [0.8, 1.8, 4.0, 9.0];
 const ERASER_SIZE_PRESETS = [8, 16, 28, 42];
 
 
-const ZORVIA_PEN_POS_V2_KEY = "ZORVIA_PEN_POS_V2";
-function clampViewportPos(pos: { x: number; y: number }, size = 50): { x: number; y: number } {
+const ZORVIA_PEN_POS_V4_KEY = "ZORVIA_PEN_POS_V4";
+const SAFE_TOP = 56;
+const SAFE_SIDE = 10;
+const SAFE_BOTTOM = 16;
+
+function clampViewportPos(
+  pos: { x: number; y: number },
+  size = BUTTON_SIZE
+): { x: number; y: number } {
   if (typeof window === "undefined") return pos;
-  const vw = window.innerWidth || 1024;
-  const vh = window.innerHeight || 768;
+  const vw = window.visualViewport?.width || window.innerWidth || 1024;
+  const vh = window.visualViewport?.height || window.innerHeight || 768;
+  const safeX = Number.isFinite(pos.x) ? pos.x : vw - size - 24;
+  const safeY = Number.isFinite(pos.y) ? pos.y : Math.round(vh * 0.46);
+  const maxX = Math.max(SAFE_SIDE, Math.round(vw - size - SAFE_SIDE));
+  const maxY = Math.max(SAFE_TOP, Math.round(vh - size - SAFE_BOTTOM));
   return {
-    x: Math.round(Math.min(Math.max(10, vw - size - 10), Math.max(10, pos.x))),
-    y: Math.round(Math.min(Math.max(56, vh - size - 16), Math.max(56, pos.y))),
+    x: Math.round(Math.min(maxX, Math.max(SAFE_SIDE, safeX))),
+    y: Math.round(Math.min(maxY, Math.max(SAFE_TOP, safeY))),
   };
+}
+
+function getDefaultPenPos(): { x: number; y: number } {
+  if (typeof window === "undefined") return { x: 24, y: 240 };
+  const vw = window.visualViewport?.width || window.innerWidth || 1024;
+  const vh = window.visualViewport?.height || window.innerHeight || 768;
+  return clampViewportPos({
+    x: vw - BUTTON_SIZE - 28,
+    y: Math.round(vh * 0.46),
+  });
+}
+
+function readStoredPenPos(): { x: number; y: number } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(ZORVIA_PEN_POS_V4_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (
+      p &&
+      typeof p.x === "number" &&
+      typeof p.y === "number" &&
+      Number.isFinite(p.x) &&
+      Number.isFinite(p.y)
+    ) {
+      return clampViewportPos({ x: p.x, y: p.y });
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function saveStoredPenPos(pos: { x: number; y: number }) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(ZORVIA_PEN_POS_V4_KEY, JSON.stringify(pos));
+  } catch {
+    // Ignore storage write errors
+  }
 }
 
 export function FloatingPenWidget({
@@ -115,35 +167,62 @@ export function FloatingPenWidget({
   onDisable,
 }: FloatingPenWidgetProps) {
   const { t, locale } = useTranslation();
+  const [mounted, setMounted] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [activeSubPanel, setActiveSubPanel] = useState<
     "none" | "pens" | "colors" | "size" | "eraser"
   >("none");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [livePos, setLivePos] = useState<{ x: number; y: number } | null>(null);
+  const posRef = useRef<{ x: number; y: number }>({ x: 24, y: 240 });
+  const initializedRef = useRef(false);
 
   const widgetRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<{
     pointerId: number;
-    startX: number;
-    startY: number;
-    originX: number;
-    originY: number;
+    startClientX: number;
+    startClientY: number;
+    offsetX: number;
+    offsetY: number;
     moved: boolean;
   } | null>(null);
 
+  // Mount flag for SSR-safe createPortal(..., document.body) + initial V4 position restore
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem("ZORVIA_PEN_POS_V2");
-      if (raw) {
-        const p = JSON.parse(raw);
-        if (typeof p?.x === "number" && typeof p?.y === "number") {
-          const clamped = clampViewportPos(p);
-          setLivePos?.(clamped);
-        }
-      }
-    } catch {}
+    setMounted(true);
+    const stored = readStoredPenPos();
+    const initial =
+      stored ??
+      (position &&
+      Number.isFinite(position.x) &&
+      Number.isFinite(position.y) &&
+      (position.x !== 0 || position.y !== 0)
+        ? clampViewportPos(position)
+        : getDefaultPenPos());
+    posRef.current = initial;
+    setLivePos(initial);
+    initializedRef.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const [livePos, setLivePos] = useState<{ x: number; y: number } | null>(null);
+
+  // Re-clamp smoothly on tablet rotation / window resize without resetting to (0, 0)
+  useEffect(() => {
+    if (!mounted) return;
+    const handleViewportResize = () => {
+      const clamped = clampViewportPos(posRef.current);
+      posRef.current = clamped;
+      setLivePos(clamped);
+      saveStoredPenPos(clamped);
+    };
+    window.addEventListener("resize", handleViewportResize);
+    window.addEventListener("orientationchange", handleViewportResize);
+    window.visualViewport?.addEventListener("resize", handleViewportResize);
+    return () => {
+      window.removeEventListener("resize", handleViewportResize);
+      window.removeEventListener("orientationchange", handleViewportResize);
+      window.visualViewport?.removeEventListener("resize", handleViewportResize);
+    };
+  }, [mounted]);
 
   // Instant write-through auto-dismiss: NEVER block canvas pointerdown with a backdrop!
   useEffect(() => {
@@ -175,25 +254,7 @@ export function FloatingPenWidget({
     };
   }, [expanded]);
 
-  const defaultPos = useMemo(() => {
-    if (typeof window === "undefined") return { x: 24, y: 240 };
-    return {
-      x: Math.max(EDGE_MARGIN, window.innerWidth - BUTTON_SIZE - 28),
-      y: Math.max(96, Math.round(window.innerHeight * 0.48)),
-    };
-  }, []);
-
-  const currentPos = livePos ?? position ?? defaultPos;
-
-  const clampPos = (x: number, y: number) => {
-    if (typeof window === "undefined") return { x, y };
-    const maxX = Math.max(EDGE_MARGIN, window.innerWidth - BUTTON_SIZE - EDGE_MARGIN);
-    const maxY = Math.max(56, window.innerHeight - BUTTON_SIZE - EDGE_MARGIN);
-    return {
-      x: Math.max(EDGE_MARGIN, Math.min(maxX, Math.round(x))),
-      y: Math.max(56, Math.min(maxY, Math.round(y))),
-    };
-  };
+  const currentPos = livePos ?? posRef.current;
 
   const quickPens = useMemo(() => {
     const resolved = QUICK_PEN_IDS.map((id) =>
@@ -207,22 +268,37 @@ export function FloatingPenWidget({
     return Array.from(new Set(merged.map((c) => c.toUpperCase()))).slice(0, 7);
   }, [activeColor, recentColors]);
 
-  if (!enabled) return null;
+  if (!enabled || !mounted) return null;
 
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
-  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const vw = typeof window !== "undefined" ? (window.visualViewport?.width || window.innerWidth) : 1200;
+  const vh = typeof window !== "undefined" ? (window.visualViewport?.height || window.innerHeight) : 800;
   const openLeft = currentPos.x > vw * 0.55;
   const openUp = currentPos.y > vh * 0.55;
 
+  const handleResetPosition = () => {
+    const next = getDefaultPenPos();
+    posRef.current = next;
+    setLivePos(next);
+    saveStoredPenPos(next);
+    onMove(next);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const rect = widgetRef.current?.getBoundingClientRect();
+    const originX = rect ? rect.left : posRef.current.x;
+    const originY = rect ? rect.top : posRef.current.y;
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture errors
+    }
     dragStateRef.current = {
       pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      originX: currentPos.x,
-      originY: currentPos.y,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      offsetX: e.clientX - originX,
+      offsetY: e.clientY - originY,
       moved: false,
     };
   };
@@ -230,31 +306,43 @@ export function FloatingPenWidget({
   const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     const drag = dragStateRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    if (!drag.moved && Math.hypot(dx, dy) > 6) {
+    e.stopPropagation();
+    const dx = e.clientX - drag.startClientX;
+    const dy = e.clientY - drag.startClientY;
+    if (!drag.moved && Math.hypot(dx, dy) >= 6) {
       drag.moved = true;
     }
     if (drag.moved) {
-      setLivePos(clampPos(drag.originX + dx, drag.originY + dy));
+      const next = clampViewportPos({
+        x: e.clientX - drag.offsetX,
+        y: e.clientY - drag.offsetY,
+      });
+      posRef.current = next;
+      setLivePos(next);
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
     const drag = dragStateRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
     dragStateRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if already released
+    }
 
     if (drag.moved) {
-      const rawPos = clampPos(
-        drag.originX + (e.clientX - drag.startX),
-        drag.originY + (e.clientY - drag.startY)
-      );
-      const midX = typeof window !== "undefined" ? window.innerWidth * 0.5 : 600;
-      const snapX = rawPos.x;
-      setLivePos(clampViewportPos(rawPos)); try { localStorage.setItem(ZORVIA_PEN_POS_V2_KEY, JSON.stringify(clampViewportPos(rawPos))); } catch {}
-      onMove({ x: Math.round(rawPos.x), y: Math.round(rawPos.y) });
-    } else {
+      const next = clampViewportPos({
+        x: e.clientX - drag.offsetX,
+        y: e.clientY - drag.offsetY,
+      });
+      posRef.current = next;
+      setLivePos(next);
+      saveStoredPenPos(next);
+      onMove(next);
+    } else if (e.type === "pointerup") {
       setExpanded((prev) => {
         if (prev) {
           setActiveSubPanel("none");
@@ -341,6 +429,8 @@ export function FloatingPenWidget({
   const portalContent = (
     <div
       ref={widgetRef}
+      dir="ltr"
+      data-floating-tool-id="zorvia-pen"
       data-testid="floating-pen-widget"
       className="fixed z-[60] select-none"
       style={{
@@ -348,6 +438,8 @@ export function FloatingPenWidget({
         top: `${currentPos.y}px`,
         width: `${BUTTON_SIZE}px`,
         height: `${BUTTON_SIZE}px`,
+        margin: 0,
+        touchAction: "none",
       }}
     >
       {/* Expanded Radial Action Ring (no blocking backdrop — write-through straight to canvas!) */}
@@ -727,21 +819,33 @@ export function FloatingPenWidget({
             </div>
           )}
 
-          {/* Close Floating Pen quick chip */}
-          <button
-            type="button"
-            title={t.editor.canvas.hideFloatingPen}
-            onClick={() => {
-              setExpanded(false);
-              setActiveSubPanel("none");
-              setConfirmClear(false);
-              onDisable();
-            }}
-            className="absolute -bottom-7 left-1/2 -translate-x-1/2 px-2 h-5 rounded-full zorvia-dropdown text-[9px] font-bold text-[var(--text-muted)] hover:text-rose-500 flex items-center gap-1 whitespace-nowrap cursor-pointer shadow"
-          >
-            <X className="w-2.5 h-2.5" />
-            {t.common.close}
-          </button>
+          {/* Close & Reset Position quick chips */}
+          <div className="absolute -bottom-7 left-1/2 -translate-x-1/2 flex items-center gap-1 whitespace-nowrap">
+            <button
+              type="button"
+              data-testid="floating-pen-reset-pos"
+              title={locale === "ar" ? "إعادة ضبط موضع القلم" : "Reset pen position"}
+              aria-label={locale === "ar" ? "إعادة ضبط موضع القلم" : "Reset pen position"}
+              onClick={handleResetPosition}
+              className="px-1.5 h-5 rounded-full zorvia-dropdown text-[9px] font-bold text-[var(--text-muted)] hover:text-violet-500 flex items-center justify-center cursor-pointer shadow"
+            >
+              <RotateCcw className="w-2.5 h-2.5" />
+            </button>
+            <button
+              type="button"
+              title={t.editor.canvas.hideFloatingPen}
+              onClick={() => {
+                setExpanded(false);
+                setActiveSubPanel("none");
+                setConfirmClear(false);
+                onDisable();
+              }}
+              className="px-2 h-5 rounded-full zorvia-dropdown text-[9px] font-bold text-[var(--text-muted)] hover:text-rose-500 flex items-center gap-1 whitespace-nowrap cursor-pointer shadow"
+            >
+              <X className="w-2.5 h-2.5" />
+              {t.common.close}
+            </button>
+          </div>
         </>
       )}
 

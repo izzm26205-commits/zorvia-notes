@@ -1389,6 +1389,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     [pages]
   );
 
+  const handleResizeStamp = useCallback(
+    async (pageId: string, stampId: string, width: number, height: number) => {
+      const target = pages.find((p) => p.id === pageId);
+      if (!target || !target.stamps) return;
+      const next = target.stamps.map((s) =>
+        s.id === stampId ? { ...s, width, height } : s
+      );
+      await updatePage(pageId, { stamps: next });
+    },
+    [pages]
+  );
+
   const handleDeleteStamp = useCallback(
     async (pageId: string, stampId: string) => {
       const target = pages.find((p) => p.id === pageId);
@@ -2709,13 +2721,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                 }}
               >
                 {(activePage.stamps ?? []).map((stamp) => (
-                  <div key={stamp.id} className="pointer-events-auto">
+                  <div
+                    key={stamp.id}
+                    className="pointer-events-auto"
+                    style={{ touchAction: "none" }}
+                  >
                     <PageStampItem
                       stamp={stamp}
                       logicalWidth={pgDims.width}
                       logicalHeight={pgDims.height}
                       isDarkPaper={darkPaper}
                       onMove={(id, x, y) => handleMoveStamp(activePage.id, id, x, y)}
+                      onResize={(id, w, h) => handleResizeStamp(activePage.id, id, w, h)}
                       onDelete={(id) => handleDeleteStamp(activePage.id, id)}
                     />
                   </div>
