@@ -897,7 +897,7 @@ export function CanvasDrawingLayer({
     const stylusRecentlyUsed =
       stylusDownRef.current ||
       (lastStylusTimeRef.current > 0 &&
-        performance.now() - lastStylusTimeRef.current < STYLUS_RECENCY_MS);
+        Date.now() - lastStylusTimeRef.current < STYLUS_RECENCY_MS);
     return p.handEraseMode || stylusRecentlyUsed || p.activeTool === "eraser";
   };
 
@@ -1103,7 +1103,55 @@ export function CanvasDrawingLayer({
     clearLiveCanvasSync();
   }, [clearLiveCanvasSync]);
 
+  const finalizeActiveDrawStroke = useCallback(() => {
+    activeDrawPointerIdRef.current = null;
+    const finished = activeStrokeRef.current;
+    activeStrokeRef.current = null;
+    if (rafLiveRef.current !== null) {
+      cancelAnimationFrame(rafLiveRef.current);
+      rafLiveRef.current = null;
+    }
+    clearPredictedCanvasSync();
+
+    if (finished && finished.points.length > 0) {
+      const p = propsRef.current;
+      const nextList = [...workingStrokesRef.current, finished];
+      workingStrokesRef.current = nextList;
+      strokesRef.current = nextList;
+      const targetCtx =
+        finished.layer === "highlight" ? hlCtxRef.current : inkCtxRef.current;
+      if (targetCtx) {
+        const dpr = cachedDprRef.current;
+        targetCtx.save();
+        targetCtx.setTransform(
+          dpr * p.zoom,
+          0,
+          0,
+          dpr * p.zoom,
+          dpr * p.panX,
+          dpr * p.panY
+        );
+        renderStroke(targetCtx, finished, p.isDarkPaper);
+        targetCtx.restore();
+      }
+      clearLiveCanvasSync();
+      onStrokeComplete(p.pageId, finished);
+    } else {
+      clearLiveCanvasSync();
+    }
+  }, [clearLiveCanvasSync, clearPredictedCanvasSync, onStrokeComplete]);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Smart Palm Rejection: ignore touch events during an active pen stroke or within 450ms of last pen touch
+    if (
+      e.pointerType === "touch" &&
+      (stylusDownRef.current ||
+        (lastStylusTimeRef.current > 0 &&
+          Date.now() - lastStylusTimeRef.current < 450))
+    ) {
+      return;
+    }
+
     const p = propsRef.current;
     // Let clicks pass through to the interactive Text Box layer when Text tool is active
     if (p.activeTool === "text" && !p.spacePressed && e.pointerType !== "pen") {
@@ -1121,7 +1169,7 @@ export function CanvasDrawingLayer({
     onFocusPage?.(p.pageId);
 
     if (e.pointerType === "pen") {
-      lastStylusTimeRef.current = performance.now();
+      lastStylusTimeRef.current = Date.now();
       stylusDownRef.current = true;
     }
 
@@ -1263,6 +1311,16 @@ export function CanvasDrawingLayer({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Smart Palm Rejection: ignore touch events during an active pen stroke or within 450ms of last pen touch
+    if (
+      e.pointerType === "touch" &&
+      (stylusDownRef.current ||
+        (lastStylusTimeRef.current > 0 &&
+          Date.now() - lastStylusTimeRef.current < 450))
+    ) {
+      return;
+    }
+
     const p = propsRef.current;
 
     if (e.pointerType === "touch" && touchPointersRef.current.has(e.pointerId)) {
@@ -1406,6 +1464,16 @@ export function CanvasDrawingLayer({
 
     // 3. Handle active Draw pointer: O(1) quadratic midpoint smoothing + coalesced + predicted lookahead tail!
     if (
+      activeStrokeRef.current &&
+      activeDrawPointerIdRef.current !== null &&
+      e.pointerId !== activeDrawPointerIdRef.current &&
+      e.buttons > 0
+    ) {
+      finalizeActiveDrawStroke();
+      return;
+    }
+
+    if (
       activeDrawPointerIdRef.current === e.pointerId &&
       activeStrokeRef.current
     ) {
@@ -1417,8 +1485,14 @@ export function CanvasDrawingLayer({
 
       for (let i = 0; i < events.length; i++) {
         const rawPt = toWorldPointFast(events[i]);
+        if (!rawPt) continue;
         const prev = stroke.points[stroke.points.length - 1];
         const dist = Math.hypot(rawPt.x - prev.x, rawPt.y - prev.y);
+        const dt = rawPt.timestamp - prev.timestamp;
+        if (dist > 140 && dt < 25) {
+          finalizeActiveDrawStroke();
+          return;
+        }
         if (dist < minStepWorld) continue;
 
         const nextPt = smoothNextPoint(prev, rawPt, stab);
@@ -1475,7 +1549,7 @@ export function CanvasDrawingLayer({
   const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "pen") {
       stylusDownRef.current = false;
-      lastStylusTimeRef.current = performance.now();
+      lastStylusTimeRef.current = Date.now();
     }
 
     if (e.pointerType === "touch") {
@@ -1514,41 +1588,7 @@ export function CanvasDrawingLayer({
     }
 
     if (activeDrawPointerIdRef.current === e.pointerId) {
-      activeDrawPointerIdRef.current = null;
-      const finished = activeStrokeRef.current;
-      activeStrokeRef.current = null;
-      if (rafLiveRef.current !== null) {
-        cancelAnimationFrame(rafLiveRef.current);
-        rafLiveRef.current = null;
-      }
-      clearPredictedCanvasSync();
-
-      if (finished && finished.points.length > 0) {
-        const p = propsRef.current;
-        const nextList = [...workingStrokesRef.current, finished];
-        workingStrokesRef.current = nextList;
-        strokesRef.current = nextList;
-        const targetCtx =
-          finished.layer === "highlight" ? hlCtxRef.current : inkCtxRef.current;
-        if (targetCtx) {
-          const dpr = cachedDprRef.current;
-          targetCtx.save();
-          targetCtx.setTransform(
-            dpr * p.zoom,
-            0,
-            0,
-            dpr * p.zoom,
-            dpr * p.panX,
-            dpr * p.panY
-          );
-          renderStroke(targetCtx, finished, p.isDarkPaper);
-          targetCtx.restore();
-        }
-        clearLiveCanvasSync();
-        onStrokeComplete(p.pageId, finished);
-      } else {
-        clearLiveCanvasSync();
-      }
+      finalizeActiveDrawStroke();
     }
   };
 
