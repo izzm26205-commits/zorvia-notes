@@ -1,4 +1,4 @@
-export type VoicePlaybackMode = "native" | "network" | "visual-sync";
+export type VoicePlaybackMode = "native" | "network" | "visual-sync" | "muted";
 
 export interface SpeechSegmentInput {
   id: string;
@@ -11,6 +11,7 @@ export interface SpeechControllerCallbacks {
   onModeChange?: (mode: VoicePlaybackMode) => void;
   onSpeakingChange?: (speaking: boolean) => void;
   onErrorNotice?: (message: string | null) => void;
+  onAudioBlocked?: (blocked: boolean) => void;
   onComplete?: () => void;
 }
 
@@ -26,7 +27,7 @@ export function detectTextLanguage(text: string): string {
 
 export function cleanTextForNaturalSpeech(raw: string, lang: string): string {
   let s = raw
-    .replace(/[*#_`~>|•📌📐⭕⚛️🌧️🧠🃏✅📝🧮✨📚⭐🗺️⚖️🎯💡🔥]/g, " ")
+    .replace(/[*#_`~>|•📌📐⭕⚛️🌧️🧠🃏✅📝🧮✨📚⭐🗺️⚖️🎯💡🔥🧑‍🏫]/g, " ")
     .replace(/\[([^\]]+)\]/g, " $1 ")
     .replace(/\s+/g, " ")
     .trim();
@@ -74,10 +75,10 @@ export function cleanTextForNaturalSpeech(raw: string, lang: string): string {
 }
 
 /**
- * Splits long text into natural phrases (<= maxChars) so Android WebView
- * never truncates Web Speech API utterances after ~15 seconds.
+ * Splits long text into short natural sentences (<= maxChars) so Android WebView
+ * and mobile browsers never truncate Web Speech API utterances after ~15 seconds.
  */
-export function splitTextIntoNaturalChunks(text: string, maxChars = 115): string[] {
+export function splitTextIntoNaturalChunks(text: string, maxChars = 100): string[] {
   const clean = text.replace(/\s+/g, " ").trim();
   if (!clean) return [];
   if (clean.length <= maxChars) return [clean];
@@ -119,8 +120,8 @@ function scoreVoice(voice: SpeechSynthesisVoice, targetLang: string): number {
 
   let score = 10;
   if (vLang === tLang) score += 20;
-  if (prefix === "ar" && (vLang.includes("sa") || vLang.includes("eg") || vLang.includes("ae"))) {
-    score += 12;
+  if (prefix === "ar" && (vLang.includes("eg") || vLang.includes("sa") || vLang.includes("ae"))) {
+    score += 14;
   }
   if (/natural|neural|wavenet|online/i.test(voice.name)) score += 60;
   if (/google|microsoft|apple|samsung|premium|enhanced/i.test(voice.name)) score += 40;
@@ -129,7 +130,7 @@ function scoreVoice(voice: SpeechSynthesisVoice, targetLang: string): number {
   return score;
 }
 
-export async function waitForSystemVoices(timeoutMs = 450): Promise<SpeechSynthesisVoice[]> {
+export async function waitForSystemVoices(timeoutMs = 500): Promise<SpeechSynthesisVoice[]> {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return [];
   const synth = window.speechSynthesis;
   const immediate = synth.getVoices();
@@ -165,16 +166,72 @@ export function pickBestHumanVoice(
   return best;
 }
 
+/**
+ * Call inside a user click/tap gesture so Android WebView, iOS Safari, and desktop
+ * browsers unlock both SpeechSynthesis and HTMLAudioElement playback cleanly.
+ */
+export function unlockTeacherAudio(): void {
+  if (typeof window === "undefined") return;
+  try {
+    if ("speechSynthesis" in window) {
+      const synth = window.speechSynthesis;
+      if (synth.paused) synth.resume();
+      const prime = new SpeechSynthesisUtterance(" ");
+      prime.volume = 0;
+      prime.rate = 1;
+      synth.speak(prime);
+      window.setTimeout(() => {
+        try {
+          if (synth.pending && !synth.speaking) synth.cancel();
+        } catch {
+          // Ignore
+        }
+      }, 60);
+    }
+  } catch {
+    // Ignore SpeechSynthesis unlock issues
+  }
+
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
+      }
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(0);
+      osc.stop(ctx.currentTime + 0.01);
+      window.setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, 150);
+    }
+  } catch {
+    // Ignore AudioContext unlock issues
+  }
+}
+
 export class TeacherSpeechController {
   private segments: SpeechSegmentInput[] = [];
   private callbacks: SpeechControllerCallbacks = {};
   private rate = 1.0;
+  private muted = false;
   private segIdx = 0;
+  private chunkIdx = 0;
+  private lastReportedSeg = -1;
   private paused = false;
   private stopped = true;
   private runToken = 0;
   private activeAudio: HTMLAudioElement | null = null;
   private activeTimer: ReturnType<typeof setTimeout> | null = null;
+  private startWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private keepAliveInterval: ReturnType<typeof setInterval> | null = null;
   private voiceMode: VoicePlaybackMode = "native";
 
   constructor(callbacks: SpeechControllerCallbacks = {}) {
@@ -189,27 +246,81 @@ export class TeacherSpeechController {
     return this.paused;
   }
 
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public setMuted(muted: boolean) {
+    if (this.muted === muted) return;
+    this.muted = muted;
+    if (muted) {
+      this.setMode("muted");
+      if (!this.stopped && !this.paused) {
+        this.cancelActiveUtteranceOnly();
+        this.runToken += 1;
+        this.callbacks.onSpeakingChange?.(false);
+        void this.playFromCurrentPosition(this.runToken);
+      }
+    } else {
+      this.callbacks.onAudioBlocked?.(false);
+      this.callbacks.onErrorNotice?.(null);
+      this.setMode("native");
+      if (!this.stopped && !this.paused) {
+        this.cancelActiveUtteranceOnly();
+        this.runToken += 1;
+        void this.playFromCurrentPosition(this.runToken);
+      }
+    }
+  }
+
   public setRate(newRate: number) {
     const clamped = Math.max(0.65, Math.min(1.5, newRate));
     if (Math.abs(clamped - this.rate) < 0.01) return;
     this.rate = clamped;
-    if (!this.stopped && !this.paused) {
+    if (this.activeAudio) {
+      try {
+        this.activeAudio.playbackRate = Math.max(0.75, Math.min(1.5, clamped));
+      } catch {
+        // Ignore
+      }
+    }
+    if (!this.stopped && !this.paused && !this.muted) {
       this.cancelActiveUtteranceOnly();
       this.runToken += 1;
-      void this.playFromCurrentSegment(this.runToken);
+      void this.playFromCurrentPosition(this.runToken);
     }
   }
 
-  public start(segments: SpeechSegmentInput[], rate = 1.0) {
+  public start(segments: SpeechSegmentInput[], rate = 1.0, muted = false) {
     this.stop();
     this.segments = segments.filter((s) => s.text.trim().length > 0);
     this.rate = Math.max(0.65, Math.min(1.5, rate));
+    this.muted = muted;
     this.segIdx = 0;
+    this.chunkIdx = 0;
+    this.lastReportedSeg = -1;
     this.paused = false;
     this.stopped = false;
     this.runToken += 1;
+    this.callbacks.onAudioBlocked?.(false);
     this.callbacks.onErrorNotice?.(null);
-    void this.playFromCurrentSegment(this.runToken);
+    if (muted) {
+      this.setMode("muted");
+    }
+    void this.playFromCurrentPosition(this.runToken);
+  }
+
+  public jumpToSegment(targetSegmentIndex: number) {
+    if (this.segments.length === 0) return;
+    const clamped = Math.max(0, Math.min(this.segments.length - 1, targetSegmentIndex));
+    this.segIdx = clamped;
+    this.chunkIdx = 0;
+    this.lastReportedSeg = -1;
+    this.stopped = false;
+    this.paused = false;
+    this.runToken += 1;
+    this.cancelActiveUtteranceOnly();
+    void this.playFromCurrentPosition(this.runToken);
   }
 
   public pause() {
@@ -224,16 +335,20 @@ export class TeacherSpeechController {
     if (this.stopped || !this.paused) return;
     this.paused = false;
     this.runToken += 1;
-    void this.playFromCurrentSegment(this.runToken);
+    void this.playFromCurrentPosition(this.runToken);
   }
 
   public retryVoice() {
     if (this.stopped) return;
+    unlockTeacherAudio();
+    this.muted = false;
     this.paused = false;
     this.runToken += 1;
     this.cancelActiveUtteranceOnly();
+    this.callbacks.onAudioBlocked?.(false);
     this.callbacks.onErrorNotice?.(null);
-    void this.playFromCurrentSegment(this.runToken);
+    this.setMode("native");
+    void this.playFromCurrentPosition(this.runToken);
   }
 
   public stop() {
@@ -248,6 +363,14 @@ export class TeacherSpeechController {
     if (this.activeTimer) {
       clearTimeout(this.activeTimer);
       this.activeTimer = null;
+    }
+    if (this.startWatchdogTimer) {
+      clearTimeout(this.startWatchdogTimer);
+      this.startWatchdogTimer = null;
+    }
+    if (this.keepAliveInterval) {
+      clearInterval(this.keepAliveInterval);
+      this.keepAliveInterval = null;
     }
     if (this.activeAudio) {
       try {
@@ -274,27 +397,60 @@ export class TeacherSpeechController {
     }
   }
 
-  private async playFromCurrentSegment(token: number) {
+  private async waitMs(ms: number, token: number): Promise<boolean> {
+    if (ms <= 0) return !this.stopped && !this.paused && token === this.runToken;
+    return new Promise((resolve) => {
+      const t = setTimeout(() => {
+        if (this.activeTimer === t) this.activeTimer = null;
+        resolve(!this.stopped && !this.paused && token === this.runToken);
+      }, ms);
+      this.activeTimer = t;
+    });
+  }
+
+  private async playFromCurrentPosition(token: number) {
     if (this.stopped || this.paused || token !== this.runToken) return;
 
     while (this.segIdx < this.segments.length) {
       if (this.stopped || this.paused || token !== this.runToken) return;
 
       const seg = this.segments[this.segIdx];
-      this.callbacks.onSegmentStart?.(this.segIdx, seg.boardItemIndex);
-      this.callbacks.onSpeakingChange?.(true);
+      if (this.lastReportedSeg !== this.segIdx) {
+        this.lastReportedSeg = this.segIdx;
+        this.callbacks.onSegmentStart?.(this.segIdx, seg.boardItemIndex);
+      }
 
       const lang = detectTextLanguage(seg.text);
       const clean = cleanTextForNaturalSpeech(seg.text, lang);
-      const chunks = splitTextIntoNaturalChunks(clean, 115);
+      const chunks = splitTextIntoNaturalChunks(clean, 100);
 
-      for (const chunk of chunks) {
-        if (this.stopped || this.paused || token !== this.runToken) return;
-        await this.speakSingleChunk(chunk, lang, token);
+      if (this.muted) {
+        this.callbacks.onSpeakingChange?.(false);
+        this.setMode("muted");
+        while (this.chunkIdx < chunks.length) {
+          if (this.stopped || this.paused || token !== this.runToken) return;
+          await this.waitVisualSyncDuration(chunks[this.chunkIdx], token);
+          if (this.stopped || this.paused || token !== this.runToken) return;
+          this.chunkIdx += 1;
+        }
+      } else {
+        this.callbacks.onSpeakingChange?.(true);
+        while (this.chunkIdx < chunks.length) {
+          if (this.stopped || this.paused || token !== this.runToken) return;
+          await this.speakSingleChunk(chunks[this.chunkIdx], lang, token);
+          if (this.stopped || this.paused || token !== this.runToken) return;
+          this.chunkIdx += 1;
+        }
       }
 
       if (this.stopped || this.paused || token !== this.runToken) return;
       this.segIdx += 1;
+      this.chunkIdx = 0;
+
+      // Tiny natural breathing pause between steps
+      if (this.segIdx < this.segments.length) {
+        await this.waitMs(260, token);
+      }
     }
 
     if (!this.stopped && !this.paused && token === this.runToken) {
@@ -307,10 +463,10 @@ export class TeacherSpeechController {
   private async speakSingleChunk(text: string, lang: string, token: number): Promise<void> {
     if (this.stopped || this.paused || token !== this.runToken) return;
 
-    // 1) Try native Web Speech API if available and has matching voice (or voices list is unknown/empty)
+    // 1) Try native Web Speech API if available and has matching voice (or voices list still loading)
     const hasWebSpeech = typeof window !== "undefined" && "speechSynthesis" in window;
     if (hasWebSpeech) {
-      const voices = await waitForSystemVoices(350);
+      const voices = await waitForSystemVoices(450);
       if (this.stopped || this.paused || token !== this.runToken) return;
       const bestVoice = pickBestHumanVoice(voices, lang);
       const canUseNative = bestVoice !== null || voices.length === 0;
@@ -321,25 +477,35 @@ export class TeacherSpeechController {
           return;
         }
       } else {
-        // System has voices, but zero voices for this language (e.g. Arabic missing in Android WebView)
+        // System has voices, but none for this language (common in Android WebView for Arabic)
         this.setMode("network");
       }
     }
 
     // 2) Network TTS Audio fallback (/api/tts)
-    const networkOk = await this.speakNetworkAudioChunk(text, lang, token);
-    if (networkOk || this.stopped || this.paused || token !== this.runToken) {
+    const networkResult = await this.speakNetworkAudioChunk(text, lang, token);
+    if (networkResult === "played" || this.stopped || this.paused || token !== this.runToken) {
       return;
     }
 
-    // 3) Visual-Sync Timed Pacing Fallback (never leaves board frozen or silent-stalled)
+    // 3) Visual-Sync Timed Pacing Fallback + clear user notice (muted / blocked / offline)
     this.setMode("visual-sync");
+    this.callbacks.onSpeakingChange?.(false);
     const isAr = lang.startsWith("ar");
-    this.callbacks.onErrorNotice?.(
-      isAr
-        ? "تعذر العثور على صوت عربي في الجهاز أو الشبكة — الشرح المرئي المتزامن يعمل تلقائياً."
-        : "Device/network speech unavailable — synchronized visual pacing is active."
-    );
+    if (networkResult === "blocked") {
+      this.callbacks.onAudioBlocked?.(true);
+      this.callbacks.onErrorNotice?.(
+        isAr
+          ? "صوت الجهاز أو المتصفح مكتوم تلقائياً — اضغط «تفعيل الصوت» للاستماع إلى المعلم."
+          : "Browser/device audio is blocked or muted — tap Enable Audio to hear the teacher."
+      );
+    } else {
+      this.callbacks.onErrorNotice?.(
+        isAr
+          ? "تعذر تشغيل الصوت (تأكد أن صوت الجهاز غير مكتوم وأن الإنترنت متصل) — الشرح المرئي المتزامن يعمل تلقائياً."
+          : "Unable to play voice (check that your device is not muted and you are online) — visual sync is active."
+      );
+    }
     await this.waitVisualSyncDuration(text, token);
   }
 
@@ -354,63 +520,139 @@ export class TeacherSpeechController {
         resolve(false);
         return;
       }
-      try {
-        const synth = window.speechSynthesis;
-        const utter = new SpeechSynthesisUtterance(text);
-        utter.lang = lang;
-        if (voice) utter.voice = voice;
-        utter.rate = (lang.startsWith("ar") ? 0.96 : 1.0) * this.rate;
-        utter.pitch = 1.02;
 
-        let done = false;
-        const finish = (ok: boolean) => {
-          if (done) return;
-          done = true;
-          if (this.activeTimer) {
-            clearTimeout(this.activeTimer);
-            this.activeTimer = null;
-          }
-          resolve(ok);
-        };
+      let done = false;
+      let started = false;
 
-        // Watchdog so Android WebView cannot hang forever if onend never fires
-        const maxWait = Math.max(4500, Math.min(22000, Math.round((text.length * 140) / this.rate) + 3500));
-        this.activeTimer = setTimeout(() => finish(true), maxWait);
+      const clearLocalTimers = () => {
+        if (this.activeTimer) {
+          clearTimeout(this.activeTimer);
+          this.activeTimer = null;
+        }
+        if (this.startWatchdogTimer) {
+          clearTimeout(this.startWatchdogTimer);
+          this.startWatchdogTimer = null;
+        }
+        if (this.keepAliveInterval) {
+          clearInterval(this.keepAliveInterval);
+          this.keepAliveInterval = null;
+        }
+      };
 
-        utter.onstart = () => {
-          this.setMode("native");
-        };
-        utter.onend = () => finish(true);
-        utter.onerror = (ev) => {
-          // If interrupted by pause/stop, return cleanly without error fallback
-          if (this.stopped || this.paused || token !== this.runToken || ev.error === "interrupted" || ev.error === "canceled") {
-            finish(true);
-            return;
-          }
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        clearLocalTimers();
+        resolve(ok);
+      };
+
+      // Small yield after cancel() prevents Android WebView from dropping the utterance
+      setTimeout(() => {
+        if (done || this.stopped || this.paused || token !== this.runToken) {
           finish(false);
-        };
+          return;
+        }
+        try {
+          const synth = window.speechSynthesis;
+          if (synth.paused) {
+            try {
+              synth.resume();
+            } catch {
+              // Ignore
+            }
+          }
 
-        synth.speak(utter);
-      } catch {
-        resolve(false);
-      }
+          const utter = new SpeechSynthesisUtterance(text);
+          utter.lang = voice?.lang || lang;
+          if (voice) utter.voice = voice;
+          utter.rate = Math.max(0.65, Math.min(1.5, (lang.startsWith("ar") ? 0.96 : 1.0) * this.rate));
+          utter.pitch = 1.02;
+          utter.volume = 1;
+
+          // If onstart never fires in 2.8s (silent/broken Android WebView TTS), fall back to /api/tts
+          this.startWatchdogTimer = setTimeout(() => {
+            if (!started && !done) {
+              try {
+                synth.cancel();
+              } catch {
+                // Ignore
+              }
+              finish(false);
+            }
+          }, 2800);
+
+          // Hard completion watchdog so WebView can never hang if onend never fires
+          const maxWait = Math.max(
+            4500,
+            Math.min(19000, Math.round((text.length * 135) / this.rate) + 3200)
+          );
+          this.activeTimer = setTimeout(() => finish(started), maxWait);
+
+          utter.onstart = () => {
+            started = true;
+            if (this.startWatchdogTimer) {
+              clearTimeout(this.startWatchdogTimer);
+              this.startWatchdogTimer = null;
+            }
+            this.callbacks.onAudioBlocked?.(false);
+            this.setMode("native");
+            // Keep-alive prevents Chromium/WebView from pausing silently around 14s
+            this.keepAliveInterval = setInterval(() => {
+              try {
+                if (synth.speaking && synth.paused && !this.paused) {
+                  synth.resume();
+                }
+              } catch {
+                // Ignore
+              }
+            }, 4000);
+          };
+
+          utter.onend = () => finish(true);
+          utter.onerror = (ev) => {
+            if (
+              this.stopped ||
+              this.paused ||
+              token !== this.runToken ||
+              ev.error === "interrupted" ||
+              ev.error === "canceled"
+            ) {
+              finish(true);
+              return;
+            }
+            finish(false);
+          };
+
+          synth.speak(utter);
+        } catch {
+          finish(false);
+        }
+      }, 55);
     });
   }
 
-  private speakNetworkAudioChunk(text: string, lang: string, token: number): Promise<boolean> {
+  private speakNetworkAudioChunk(
+    text: string,
+    lang: string,
+    token: number
+  ): Promise<"played" | "blocked" | "failed"> {
     return new Promise((resolve) => {
       if (this.stopped || this.paused || token !== this.runToken || typeof Audio === "undefined") {
-        resolve(false);
+        resolve("failed");
         return;
       }
       const tl = lang.slice(0, 2).toLowerCase();
       const url = `/api/tts?tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(text)}`;
       const audio = new Audio(url);
+      audio.preload = "auto";
       audio.playbackRate = Math.max(0.75, Math.min(1.5, this.rate));
+      if ("preservesPitch" in audio) {
+        (audio as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
+      }
       this.activeAudio = audio;
 
       let done = false;
-      const finish = (ok: boolean) => {
+      const finish = (status: "played" | "blocked" | "failed") => {
         if (done) return;
         done = true;
         if (this.activeTimer) {
@@ -420,19 +662,27 @@ export class TeacherSpeechController {
         if (this.activeAudio === audio) {
           this.activeAudio = null;
         }
-        resolve(ok);
+        resolve(status);
       };
 
-      const maxWait = Math.max(5000, Math.min(22000, Math.round((text.length * 140) / this.rate) + 4000));
-      this.activeTimer = setTimeout(() => finish(false), maxWait);
+      const maxWait = Math.max(
+        5000,
+        Math.min(19000, Math.round((text.length * 135) / this.rate) + 3800)
+      );
+      this.activeTimer = setTimeout(() => finish("failed"), maxWait);
 
       audio.onplay = () => {
+        this.callbacks.onAudioBlocked?.(false);
+        this.callbacks.onErrorNotice?.(null);
         this.setMode("network");
       };
-      audio.onended = () => finish(true);
-      audio.onerror = () => finish(false);
+      audio.onended = () => finish("played");
+      audio.onerror = () => finish("failed");
 
-      audio.play().catch(() => finish(false));
+      audio.play().catch((err: unknown) => {
+        const name = err instanceof Error ? err.name : "";
+        finish(name === "NotAllowedError" ? "blocked" : "failed");
+      });
     });
   }
 
@@ -442,7 +692,7 @@ export class TeacherSpeechController {
         resolve();
         return;
       }
-      const baseMs = Math.max(1500, Math.min(7200, text.length * 68));
+      const baseMs = Math.max(1500, Math.min(6800, text.length * 64));
       const scaledMs = Math.round(baseMs / this.rate);
       this.activeTimer = setTimeout(() => {
         this.activeTimer = null;
@@ -457,6 +707,7 @@ let simpleController: TeacherSpeechController | null = null;
 
 export function speakAsHumanTeacher(rawText: string, onEnd?: () => void, rateMultiplier = 1) {
   if (typeof window === "undefined") return;
+  unlockTeacherAudio();
   if (simpleController) simpleController.stop();
   simpleController = new TeacherSpeechController({
     onComplete: onEnd,

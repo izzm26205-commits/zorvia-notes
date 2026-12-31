@@ -446,7 +446,14 @@ export function DashboardShell() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveSection(item.id)}
+                onClick={() => {
+                  if (item.id === "ai") {
+                    setDashWbOpen(true);
+                    setSidebarOpen(false);
+                  } else {
+                    setActiveSection(item.id);
+                  }
+                }}
                 className={`w-full h-9 px-3.5 rounded-2xl flex items-center gap-3 text-xs sm:text-sm font-medium transition-all cursor-pointer ${
                   active
                     ? "zorvia-btn-primary font-semibold"
@@ -1205,7 +1212,7 @@ export function DashboardShell() {
             )}
             {/* ZORVIA_MAIN_QUICK_TOOLS */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-3">
-              <button type="button" onClick={() => setDashWbOpen(true)} className="p-3 rounded-2xl bg-emerald-600/15 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-emerald-600/25">🧑‍🏫 السبورة الذكية AI</button>
+              <button type="button" data-testid="dashboard-open-ai-whiteboard-button" title="السبورة التفاعلية بالذكاء الاصطناعي" aria-label="السبورة التفاعلية بالذكاء الاصطناعي" onClick={() => setDashWbOpen(true)} className="p-3 rounded-2xl bg-emerald-600/15 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-emerald-600/25 cursor-pointer">🧑‍🏫 السبورة التفاعلية AI</button>
               <button type="button" onClick={() => setDashPdfOpen(true)} className="p-3 rounded-2xl bg-amber-600/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-amber-600/25">📄 استوديو PDF</button>
               <button type="button" onClick={() => setDashQrOpen(true)} className="p-3 rounded-2xl bg-sky-600/15 border border-sky-500/35 text-sky-700 dark:text-sky-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-sky-600/25">📷 قارئ QR وباركود</button>
               <button type="button" onClick={() => setFbOpen(true)} className="p-3 rounded-2xl bg-violet-600/15 border border-violet-500/35 text-violet-700 dark:text-violet-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-violet-600/25">💬 رأيك أو شكوى</button>

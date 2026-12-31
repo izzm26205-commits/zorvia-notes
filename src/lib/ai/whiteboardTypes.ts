@@ -47,33 +47,33 @@ export const STAGE_LEVELS: StageLevelOption[] = [
   },
   {
     id: "secondary",
-    labelAr: "المرحلة الثانوية (عام / أزهري)",
+    labelAr: "ثانوي عام / أزهري",
     labelEn: "Secondary (General / Azhar)",
-    shortAr: "ثانوي",
+    shortAr: "ثانوي عام/أزهري",
     defaultTrack: "sci_bio",
   },
   {
     id: "university",
-    labelAr: "الجامعة والدراسات العليا",
+    labelAr: "جامعي / دراسات عليا",
     labelEn: "University & Postgraduate",
-    shortAr: "جامعي",
+    shortAr: "جامعي/دراسات عليا",
     defaultTrack: "engineering",
   },
 ];
 
 export const ACADEMIC_TRACKS: AcademicTrackOption[] = [
-  { id: "general", labelAr: "منهج عام", labelEn: "General Curriculum", stages: ["primary", "prep", "secondary"] },
-  { id: "languages", labelAr: "لغات وتجريبي", labelEn: "Languages / STEM", stages: ["primary", "prep", "secondary", "university"] },
-  { id: "azhar", labelAr: "أزهري / شرعي", stages: ["primary", "prep", "secondary", "university"], labelEn: "Al-Azhar / Sharia" },
   { id: "sci_bio", labelAr: "علمي علوم", labelEn: "Science (Biology)", stages: ["secondary"] },
   { id: "sci_math", labelAr: "علمي رياضة", labelEn: "Science (Math)", stages: ["secondary"] },
   { id: "literary", labelAr: "أدبي", labelEn: "Literary", stages: ["secondary"] },
   { id: "engineering", labelAr: "هندسة", labelEn: "Engineering", stages: ["university"] },
   { id: "medicine", labelAr: "طب وصيدلة", labelEn: "Medicine & Pharmacy", stages: ["university"] },
-  { id: "cs", labelAr: "حاسبات وذكاء اصطناعي", labelEn: "Computer Science & AI", stages: ["university"] },
+  { id: "cs", labelAr: "حاسبات ومعلومات", labelEn: "Computer Science & IT", stages: ["university"] },
   { id: "science", labelAr: "علوم", labelEn: "Pure Sciences", stages: ["university"] },
-  { id: "commerce", labelAr: "تجارة واقتصاد", labelEn: "Commerce & Economics", stages: ["university"] },
-  { id: "law", labelAr: "حقوق وقانون", labelEn: "Law", stages: ["university"] },
+  { id: "commerce", labelAr: "تجارة", labelEn: "Commerce & Economics", stages: ["university"] },
+  { id: "law", labelAr: "حقوق", labelEn: "Law", stages: ["university"] },
+  { id: "general", labelAr: "عام", labelEn: "General Curriculum", stages: ["primary", "prep", "secondary", "university"] },
+  { id: "languages", labelAr: "لغات وتجريبي", labelEn: "Languages / STEM", stages: ["primary", "prep", "secondary"] },
+  { id: "azhar", labelAr: "أزهري / شرعي", labelEn: "Al-Azhar / Sharia", stages: ["primary", "prep", "secondary"] },
   { id: "arts", labelAr: "آداب وتربية", labelEn: "Arts & Education", stages: ["university"] },
 ];
 
@@ -178,12 +178,12 @@ export interface WhiteboardPageContext {
 }
 
 const SCENE_ACCENTS = [
-  "#38bdf8", // Sky cyan
-  "#fbbf24", // Amber gold
-  "#34d399", // Emerald mint
-  "#60a5fa", // Crisp blue
-  "#fb7185", // Coral rose
-  "#2dd4bf", // Teal
+  "#38bdf8", // Sky cyan (formulas & core concepts)
+  "#fbbf24", // Golden yellow (titles & highlights)
+  "#34d399", // Emerald green (results & solutions)
+  "#2dd4bf", // Calm teal (visuals & flows)
+  "#7dd3fc", // Soft sky (steps)
+  "#6ee7b7", // Mint emerald (summary)
 ];
 
 const VALID_DIAGRAMS = new Set<DiagramKind>([

@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   BookMarked,
@@ -21,15 +22,19 @@ import {
   SkipForward,
   Sparkles,
   Trash2,
+  Undo2,
   Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import {
+  ACADEMIC_TRACKS,
   generateWhiteboardLesson,
   getTracksForStage,
   STAGE_LEVELS,
   stopTeacherVoice,
   TeacherSpeechController,
+  unlockTeacherAudio,
   type AcademicTrackId,
   type LessonPlan,
   type LessonScene,
@@ -47,10 +52,11 @@ export interface AiInteractiveWhiteboardModalProps {
   open: boolean;
   onClose: () => void;
   pageContext?: WhiteboardPageContext;
+  initialPrompt?: string;
   onSaveSummaryToNotebook?: (plan: LessonPlan) => Promise<void> | void;
 }
 
-const CHALK_COLORS = ["#38bdf8", "#fbbf24", "#34d399", "#fb7185", "#ffffff"];
+const CHALK_COLORS = ["#f8fafc", "#fbbf24", "#38bdf8", "#34d399", "#fb7185"];
 const SPEED_OPTIONS = [0.8, 1.0, 1.25] as const;
 
 const QUICK_PROMPTS: Record<StageLevelId, string[]> = {
@@ -124,23 +130,50 @@ function buildSegmentsForScene(scene: LessonScene, language: "ar" | "en"): Speec
   return segments;
 }
 
-function VoiceEqualizer({ active, paused }: { active: boolean; paused: boolean }) {
-  const isAnimating = active && !paused;
+function VoiceEqualizer({
+  active,
+  paused,
+  muted,
+}: {
+  active: boolean;
+  paused: boolean;
+  muted: boolean;
+}) {
+  const isAnimating = active && !paused && !muted;
+  const barHeights = [10, 18, 13, 20, 12];
   return (
     <div
-      aria-label={isAnimating ? "المعلم يتحدث الآن" : "الصوت متوقف مؤقتاً"}
-      className="flex items-end gap-0.5 h-5 px-2 py-1 rounded-full bg-emerald-500/10 border border-emerald-400/30"
+      aria-label={
+        muted
+          ? "الصوت مكتوم"
+          : isAnimating
+            ? "المعلم يتحدث الآن"
+            : "الصوت متوقف مؤقتاً"
+      }
+      className={`flex items-center gap-[3px] h-7 px-2.5 rounded-full border transition-colors ${
+        muted
+          ? "bg-amber-500/12 border-amber-400/40"
+          : isAnimating
+            ? "bg-emerald-500/14 border-emerald-400/45"
+            : "bg-white/[0.04] border-white/12"
+      }`}
     >
-      {[0, 1, 2, 3, 4].map((bar) => (
+      {barHeights.map((h, i) => (
         <span
-          key={bar}
-          className={`w-1 rounded-full transition-all ${
-            isAnimating ? "bg-emerald-400 animate-pulse" : "bg-slate-500/60"
+          key={i}
+          className={`w-[3px] rounded-full transition-colors ${
+            muted
+              ? "bg-amber-300/75"
+              : isAnimating
+                ? "bg-[#34d399]"
+                : "bg-slate-400/60"
           }`}
           style={{
-            height: isAnimating ? `${8 + ((bar * 5) % 10)}px` : "4px",
-            animationDelay: `${bar * 120}ms`,
-            animationDuration: "650ms",
+            height: `${isAnimating ? h : 5}px`,
+            transformOrigin: "center",
+            animation: isAnimating
+              ? `wbEqWave ${680 + i * 90}ms ease-in-out ${i * 100}ms infinite`
+              : "none",
           }}
         />
       ))}
@@ -152,14 +185,23 @@ export function AiInteractiveWhiteboardModal({
   open,
   onClose,
   pageContext,
+  initialPrompt,
   onSaveSummaryToNotebook,
 }: AiInteractiveWhiteboardModalProps) {
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
+
   // Setup Inputs
   const [stageLevel, setStageLevel] = useState<StageLevelId>("secondary");
   const [track, setTrack] = useState<AcademicTrackId>("sci_bio");
-  const [prompt, setPrompt] = useState("");
+  const [showAllTracks, setShowAllTracks] = useState(false);
+  const [prompt, setPrompt] = useState(() => initialPrompt?.trim() || "");
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [importedPageText, setImportedPageText] = useState<string>("");
+  const [setupHint, setSetupHint] = useState<string>("");
 
   // Generation & Playback State
   const [viewMode, setViewMode] = useState<"setup" | "loading" | "error" | "teaching">("setup");
@@ -167,6 +209,8 @@ export function AiInteractiveWhiteboardModal({
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [lessonPlan, setLessonPlan] = useState<LessonPlan | null>(null);
   const [sceneIdx, setSceneIdx] = useState(0);
+  const [titleRevealed, setTitleRevealed] = useState(true);
+  const [isTitleActive, setIsTitleActive] = useState(true);
   const [revealedCount, setRevealedCount] = useState(0);
   const [activeItemIndex, setActiveItemIndex] = useState<number | null>(null);
   const [activeSubtitle, setActiveSubtitle] = useState("");
@@ -174,6 +218,8 @@ export function AiInteractiveWhiteboardModal({
   const [isPaused, setIsPaused] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [rate, setRate] = useState<number>(1.0);
+  const [muted, setMuted] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const [voiceMode, setVoiceMode] = useState<VoicePlaybackMode>("native");
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
 
@@ -181,6 +227,7 @@ export function AiInteractiveWhiteboardModal({
   const [drawTool, setDrawTool] = useState<StudentDrawTool>("none");
   const [penColor, setPenColor] = useState<string>("#38bdf8");
   const [clearSignal, setClearSignal] = useState(0);
+  const [undoSignal, setUndoSignal] = useState(0);
   const [savingNotebook, setSavingNotebook] = useState(false);
   const [savedToNotebook, setSavedToNotebook] = useState(false);
 
@@ -189,7 +236,9 @@ export function AiInteractiveWhiteboardModal({
   const lessonPlanRef = useRef<LessonPlan | null>(null);
   const sceneIdxRef = useRef(0);
   const rateRef = useRef(1.0);
+  const mutedRef = useRef(false);
   const requestAbortRef = useRef(false);
+  const startScenePlaybackRef = useRef<((plan: LessonPlan, targetIdx: number) => void) | null>(null);
 
   useEffect(() => {
     lessonPlanRef.current = lessonPlan;
@@ -203,12 +252,19 @@ export function AiInteractiveWhiteboardModal({
     rateRef.current = rate;
   }, [rate]);
 
-  const availableTracks = useMemo(() => getTracksForStage(stageLevel), [stageLevel]);
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+
+  const availableTracks = useMemo(
+    () => (showAllTracks ? ACADEMIC_TRACKS : getTracksForStage(stageLevel)),
+    [showAllTracks, stageLevel]
+  );
 
   const handleStageChange = (nextStage: StageLevelId) => {
     setStageLevel(nextStage);
     const tracks = getTracksForStage(nextStage);
-    if (!tracks.some((t) => t.id === track)) {
+    if (!showAllTracks && !tracks.some((t) => t.id === track)) {
       const stageInfo = STAGE_LEVELS.find((s) => s.id === nextStage);
       setTrack(stageInfo?.defaultTrack || tracks[0]?.id || "general");
     }
@@ -228,105 +284,203 @@ export function AiInteractiveWhiteboardModal({
     onClose();
   }, [onClose, stopAllTeachingAudio]);
 
-  const startScenePlaybackRef = useRef<((plan: LessonPlan, targetIdx: number) => void) | null>(null);
+  const startScenePlayback = useCallback((plan: LessonPlan, targetIdx: number) => {
+    const sc = plan.scenes[targetIdx];
+    if (!sc) return;
 
-  // Cleanup when modal closes or unmounts
+    speechCtrlRef.current?.stop();
+    setSceneIdx(targetIdx);
+    sceneIdxRef.current = targetIdx;
+    setTitleRevealed(true);
+    setIsTitleActive(true);
+    setRevealedCount(0);
+    setActiveItemIndex(null);
+    setActiveSubtitle(sc.title);
+    setIsPlaying(true);
+    setIsPaused(false);
+    setAudioBlocked(false);
+    setVoiceNotice(null);
+
+    const segments = buildSegmentsForScene(sc, plan.language);
+
+    const ctrl = new TeacherSpeechController({
+      onSegmentStart: (segIndex, boardItemIdx) => {
+        const seg = segments[segIndex];
+        if (seg) setActiveSubtitle(seg.text);
+        if (boardItemIdx !== null) {
+          setIsTitleActive(false);
+          setRevealedCount((prev) => Math.max(prev, boardItemIdx + 1));
+          setActiveItemIndex(boardItemIdx);
+        } else {
+          setTitleRevealed(true);
+          setIsTitleActive(true);
+          setActiveItemIndex(null);
+        }
+      },
+      onSpeakingChange: (speaking) => {
+        setIsSpeaking(speaking);
+      },
+      onModeChange: (mode) => {
+        setVoiceMode(mode);
+      },
+      onAudioBlocked: (blocked) => {
+        setAudioBlocked(blocked);
+      },
+      onErrorNotice: (msg) => {
+        setVoiceNotice(msg);
+      },
+      onComplete: () => {
+        setIsTitleActive(false);
+        setActiveItemIndex(null);
+        setRevealedCount(sc.boardItems.length);
+        const currentPlan = lessonPlanRef.current;
+        const nextIdx = sceneIdxRef.current + 1;
+        if (currentPlan && nextIdx < currentPlan.scenes.length) {
+          startScenePlaybackRef.current?.(currentPlan, nextIdx);
+        } else {
+          setIsPlaying(false);
+          setIsPaused(false);
+          setIsSpeaking(false);
+        }
+      },
+    });
+
+    speechCtrlRef.current = ctrl;
+    ctrl.start(segments, rateRef.current, mutedRef.current);
+  }, []);
+
+  useEffect(() => {
+    startScenePlaybackRef.current = startScenePlayback;
+  }, [startScenePlayback]);
+
+  const handleTogglePlayPause = useCallback(() => {
+    if (!lessonPlan) return;
+    unlockTeacherAudio();
+    if (!isPlaying) {
+      startScenePlayback(lessonPlan, sceneIdx);
+      return;
+    }
+    if (isPaused) {
+      setIsPaused(false);
+      speechCtrlRef.current?.resume();
+    } else {
+      setIsPaused(true);
+      speechCtrlRef.current?.pause();
+    }
+  }, [isPaused, isPlaying, lessonPlan, sceneIdx, startScenePlayback]);
+
+  const handleSelectSpeed = (nextSpeed: number) => {
+    setRate(nextSpeed);
+    rateRef.current = nextSpeed;
+    speechCtrlRef.current?.setRate(nextSpeed);
+  };
+
+  const handleToggleMute = () => {
+    const nextMuted = !muted;
+    setMuted(nextMuted);
+    mutedRef.current = nextMuted;
+    if (!nextMuted) {
+      unlockTeacherAudio();
+      setAudioBlocked(false);
+      setVoiceNotice(null);
+    }
+    speechCtrlRef.current?.setMuted(nextMuted);
+  };
+
+  const handleEnableAudio = () => {
+    unlockTeacherAudio();
+    setMuted(false);
+    mutedRef.current = false;
+    setAudioBlocked(false);
+    setVoiceNotice(null);
+    if (speechCtrlRef.current && isPlaying && !isPaused) {
+      speechCtrlRef.current.retryVoice();
+    } else if (lessonPlan && !isPlaying) {
+      startScenePlayback(lessonPlan, sceneIdx);
+    }
+  };
+
+  const handleJumpToItem = (itemIdx: number) => {
+    if (!lessonPlan) return;
+    const sc = lessonPlan.scenes[sceneIdx];
+    if (!sc) return;
+    unlockTeacherAudio();
+    setIsTitleActive(false);
+    setRevealedCount((prev) => Math.max(prev, itemIdx + 1));
+    setActiveItemIndex(itemIdx);
+    if (speechCtrlRef.current && isPlaying) {
+      setIsPaused(false);
+      // segment 0 is title, board items start at segment index 1
+      speechCtrlRef.current.jumpToSegment(itemIdx + 1);
+    } else {
+      setActiveSubtitle(sc.boardItems[itemIdx]?.speechCue || sc.narration);
+    }
+  };
+
+  // Cleanup & keyboard shortcuts when open
   useEffect(() => {
     if (!open) {
       speechCtrlRef.current?.stop();
       stopTeacherVoice();
       return;
     }
+
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable);
+
       if (e.key === "Escape") {
         handleSafeExit();
+        return;
+      }
+
+      if (viewMode !== "teaching" || isTyping || !lessonPlanRef.current) return;
+
+      if (e.key === " " || e.code === "Space") {
+        e.preventDefault();
+        handleTogglePlayPause();
+      } else if (e.key === "ArrowRight" && sceneIdxRef.current > 0) {
+        startScenePlaybackRef.current?.(lessonPlanRef.current, sceneIdxRef.current - 1);
+      } else if (
+        e.key === "ArrowLeft" &&
+        sceneIdxRef.current + 1 < lessonPlanRef.current.scenes.length
+      ) {
+        startScenePlaybackRef.current?.(lessonPlanRef.current, sceneIdxRef.current + 1);
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       speechCtrlRef.current?.stop();
       stopTeacherVoice();
     };
-  }, [open, handleSafeExit]);
-
-  const startScenePlayback = useCallback(
-    (plan: LessonPlan, targetIdx: number) => {
-      const sc = plan.scenes[targetIdx];
-      if (!sc) return;
-
-      speechCtrlRef.current?.stop();
-      setSceneIdx(targetIdx);
-      sceneIdxRef.current = targetIdx;
-      setRevealedCount(0);
-      setActiveItemIndex(null);
-      setActiveSubtitle(sc.title);
-      setIsPlaying(true);
-      setIsPaused(false);
-      setVoiceNotice(null);
-
-      const segments = buildSegmentsForScene(sc, plan.language);
-
-      const ctrl = new TeacherSpeechController({
-        onSegmentStart: (segIndex, boardItemIdx) => {
-          const seg = segments[segIndex];
-          if (seg) setActiveSubtitle(seg.text);
-          if (boardItemIdx !== null) {
-            setRevealedCount((prev) => Math.max(prev, boardItemIdx + 1));
-            setActiveItemIndex(boardItemIdx);
-          } else {
-            setActiveItemIndex(null);
-          }
-        },
-        onSpeakingChange: (speaking) => {
-          setIsSpeaking(speaking);
-        },
-        onModeChange: (mode) => {
-          setVoiceMode(mode);
-        },
-        onErrorNotice: (msg) => {
-          setVoiceNotice(msg);
-        },
-        onComplete: () => {
-          setActiveItemIndex(null);
-          setRevealedCount(sc.boardItems.length);
-          const currentPlan = lessonPlanRef.current;
-          const nextIdx = sceneIdxRef.current + 1;
-          if (currentPlan && nextIdx < currentPlan.scenes.length) {
-            startScenePlaybackRef.current?.(currentPlan, nextIdx);
-          } else {
-            setIsPlaying(false);
-            setIsPaused(false);
-            setIsSpeaking(false);
-          }
-        },
-      });
-
-      speechCtrlRef.current = ctrl;
-      ctrl.start(segments, rateRef.current);
-    },
-    []
-  );
-
-  useEffect(() => {
-    startScenePlaybackRef.current = startScenePlayback;
-  }, [startScenePlayback]);
+  }, [open, viewMode, handleSafeExit, handleTogglePlayPause]);
 
   const handleStartLesson = async () => {
     const cleanPrompt = prompt.trim();
     if (!cleanPrompt && !attachedImage && !importedPageText.trim()) {
-      setErrorMsg("يرجى كتابة السؤال أو اسم الدرس، أو إرفاق صورة كتاب، أو استيراد سياق الصفحة.");
-      setViewMode("error");
+      setSetupHint("اكتب السؤال أو اسم الدرس، أو ارفع صورة صفحة كتاب، أو استورد نص الصفحة الحالية.");
       return;
     }
 
+    // Unlock WebView/Browser audio inside the direct user tap gesture
+    unlockTeacherAudio();
+
+    setSetupHint("");
     requestAbortRef.current = false;
     stopAllTeachingAudio();
     setSavedToNotebook(false);
-    setClearSignal((c) => c + 1);
+    setDrawTool("none");
     setErrorMsg("");
+    setAudioBlocked(false);
+    setVoiceNotice(null);
     setViewMode("loading");
-    setLoadingText("جاري تحليل السؤال والسياق الأكاديمي...");
+    setLoadingText("جاري تحليل السؤال وتجهيز خطة الشرح التفاعلي...");
 
     try {
       const plan = await generateWhiteboardLesson({
@@ -357,36 +511,13 @@ export function AiInteractiveWhiteboardModal({
     }
   };
 
-  const handleTogglePlayPause = () => {
-    if (!lessonPlan) return;
-    if (!isPlaying) {
-      // Finished or stopped -> replay current scene
-      startScenePlayback(lessonPlan, sceneIdx);
-      return;
-    }
-    if (isPaused) {
-      setIsPaused(false);
-      speechCtrlRef.current?.resume();
-    } else {
-      setIsPaused(true);
-      speechCtrlRef.current?.pause();
-    }
-  };
-
-  const handleCycleSpeed = () => {
-    const idx = SPEED_OPTIONS.findIndex((s) => Math.abs(s - rate) < 0.05);
-    const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
-    setRate(next);
-    rateRef.current = next;
-    speechCtrlRef.current?.setRate(next);
-  };
-
   const handleImportCurrentPage = () => {
     const extracted = buildContextPreview(pageContext);
     if (!extracted) {
-      setErrorMsg("الصفحة الحالية لا تحتوي على نصوص أو بطاقات بعد — يمكنك كتابة السؤال أو إرفاق صورة.");
+      setSetupHint("الصفحة الحالية لا تحتوي على نصوص بعد — يمكنك كتابة السؤال أو رفع صورة كتاب.");
       return;
     }
+    setSetupHint("");
     setImportedPageText(extracted);
     if (!prompt.trim() && pageContext?.notebookTitle) {
       setPrompt(`اشرح محتوى صفحة ${pageContext.pageNumber || 1} من دفتر "${pageContext.notebookTitle}"`);
@@ -400,8 +531,9 @@ export function AiInteractiveWhiteboardModal({
     try {
       const compressed = await compressImageToDataUrl(file, 1024);
       setAttachedImage(compressed);
+      setSetupHint("");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "تعذر تحميل الصورة.");
+      setSetupHint(err instanceof Error ? err.message : "تعذر تحميل الصورة.");
     }
   };
 
@@ -416,20 +548,29 @@ export function AiInteractiveWhiteboardModal({
     }
   };
 
-  if (!open) return null;
+  if (!open || !mounted) return null;
 
   const activeScene = lessonPlan?.scenes[sceneIdx] || lessonPlan?.scenes[0] || null;
   const hasPageContext = Boolean(buildContextPreview(pageContext));
+  const showAudioBanner =
+    viewMode === "teaching" && (muted || audioBlocked || Boolean(voiceNotice));
 
-  return (
+  const content = (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="السبورة التفاعلية بالذكاء الاصطناعي"
       dir="rtl"
-      className="fixed inset-0 z-[130] bg-[#060c10] text-slate-100 flex flex-col h-[100dvh] w-full overflow-hidden select-none"
+      data-testid="ai-whiteboard-fullscreen"
+      className="fixed inset-0 z-[140] bg-[#071318] text-[#f8fafc] flex flex-col h-[100dvh] w-full overflow-hidden select-none"
+      style={{
+        paddingTop: "env(safe-area-inset-top)",
+        paddingBottom: "env(safe-area-inset-bottom)",
+        backgroundImage:
+          "radial-gradient(circle at 12% 0%, rgba(56,189,248,0.12) 0%, transparent 40%), radial-gradient(circle at 88% 100%, rgba(52,211,153,0.10) 0%, transparent 42%)",
+      }}
     >
-      {/* Hidden File Input for Textbook / Whiteboard Image */}
+      {/* Hidden File Input for Textbook / Problem Image */}
       <input
         ref={fileInputRef}
         type="file"
@@ -438,37 +579,58 @@ export function AiInteractiveWhiteboardModal({
         onChange={handleImageFileSelected}
       />
 
-      {/* Top Full-Screen Teaching Header */}
-      <header className="shrink-0 px-3 sm:px-5 py-2.5 bg-[#0a1319]/95 border-b border-emerald-500/20 flex flex-wrap items-center justify-between gap-2">
+      {/* TOP BAR */}
+      <header className="shrink-0 px-3 sm:px-5 py-2.5 bg-[#051015]/95 border-b border-sky-400/20 flex items-center justify-between gap-2 backdrop-blur-md">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center shrink-0">
-            <Presentation className="w-5 h-5 text-emerald-400" />
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-sky-400/20 to-emerald-400/20 border border-sky-400/40 flex items-center justify-center shrink-0 shadow-[0_0_20px_-6px_rgba(56,189,248,0.45)]">
+            <Presentation className="w-5 h-5 text-[#38bdf8]" />
           </div>
           <div className="min-w-0">
-            <h2 className="font-extrabold text-xs sm:text-sm text-white truncate">
+            <h2 className="font-black text-xs sm:text-sm md:text-base text-[#fbbf24] truncate">
               {viewMode === "teaching" && lessonPlan
                 ? lessonPlan.lessonTitle
-                : "المعلم الذكي — السبورة التفاعلية"}
+                : "السبورة التفاعلية بالذكاء الاصطناعي"}
             </h2>
-            <p className="text-[10.5px] text-slate-400 truncate">
+            <p className="text-[10.5px] sm:text-[11px] text-slate-300/90 truncate">
               {viewMode === "teaching" && lessonPlan
-                ? `${lessonPlan.stageLabel} · ${lessonPlan.trackLabel}`
-                : "شرح صوتي بشري متزامن مع الرسم التدريجي للسبورة"}
+                ? `${lessonPlan.stageLabel} · ${lessonPlan.trackLabel} · ${
+                    voiceMode === "network"
+                      ? "صوت بشري سحابي"
+                      : voiceMode === "muted"
+                        ? "صوت مكتوم"
+                        : voiceMode === "visual-sync"
+                          ? "وضع مرئي متزامن"
+                          : "صوت المعلم النشط"
+                  }`
+                : "شرح تفاعلي ذكي خطوة بخطوة بالصوت والسبورة"}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {viewMode === "teaching" && (
             <>
-              <VoiceEqualizer active={isSpeaking} paused={isPaused} />
+              <VoiceEqualizer active={isSpeaking} paused={isPaused} muted={muted} />
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                aria-label={muted ? "تشغيل الصوت" : "كتم الصوت"}
+                title={muted ? "تشغيل الصوت" : "كتم الصوت"}
+                className={`p-2 rounded-xl border transition-colors cursor-pointer ${
+                  muted
+                    ? "bg-amber-500/20 border-amber-400/55 text-[#fde68a]"
+                    : "bg-white/[0.06] hover:bg-white/[0.12] border-white/12 text-[#7dd3fc]"
+                }`}
+              >
+                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   stopAllTeachingAudio();
                   setViewMode("setup");
                 }}
-                className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-bold text-sky-200 cursor-pointer"
+                className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 text-[11px] sm:text-xs font-bold text-[#7dd3fc] cursor-pointer"
               >
                 درس جديد
               </button>
@@ -478,44 +640,58 @@ export function AiInteractiveWhiteboardModal({
             type="button"
             data-testid="whiteboard-exit-button"
             onClick={handleSafeExit}
-            className="px-3 py-1.5 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow"
+            className="px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-rose-500/90 hover:bg-rose-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow"
           >
             <X className="w-4 h-4" />
-            <span>خروج</span>
+            <span className="hidden sm:inline">خروج</span>
           </button>
         </div>
       </header>
 
-      {/* Non-blocking Voice Notice Banner (if fallback/notice occurs) */}
-      {viewMode === "teaching" && voiceNotice && (
-        <div className="shrink-0 bg-amber-500/15 border-b border-amber-400/30 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
-          <div className="flex items-center gap-2">
-            <Volume2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span>{voiceNotice}</span>
+      {/* NON-BLOCKING MUTED / BLOCKED AUDIO WARNING BANNER */}
+      {showAudioBanner && (
+        <div className="shrink-0 bg-amber-500/14 border-b border-amber-400/35 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs text-[#fef3c7]">
+          <div className="flex items-center gap-2 min-w-0">
+            <VolumeX className="w-4 h-4 text-[#fbbf24] shrink-0" />
+            <span className="leading-snug">
+              {muted
+                ? "تم كتم صوت المعلم — تأكد من رفع صوت الجهاز أو اضغط «تفعيل الصوت» للاستماع للشرح."
+                : voiceNotice ||
+                  "صوت الجهاز أو المتصفح مكتوم — اضغط «تفعيل الصوت» للاستماع إلى المعلم."}
+            </span>
           </div>
           <button
             type="button"
-            onClick={() => speechCtrlRef.current?.retryVoice()}
-            className="px-2.5 py-0.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 font-bold text-amber-100 cursor-pointer"
+            onClick={handleEnableAudio}
+            className="px-3 py-1 rounded-lg bg-[#fbbf24] hover:brightness-110 text-[#071318] font-black text-[11px] cursor-pointer shrink-0"
           >
-            إعادة تشغيل الصوت
+            تفعيل الصوت
           </button>
         </div>
       )}
 
-      {/* MAIN BODY AREA */}
+      {/* MAIN BODY */}
       <main className="flex-1 min-h-0 flex flex-col p-2.5 sm:p-4 overflow-hidden">
-        {/* 1) SETUP VIEW */}
+        {/* 1) ELEGANT KNOWUNITY / GPA4AI STYLE SETUP SCREEN */}
         {viewMode === "setup" && (
-          <div className="flex-1 overflow-y-auto flex items-start sm:items-center justify-center py-2">
-            <div className="w-full max-w-3xl rounded-3xl bg-[#0c161d] border border-emerald-500/25 p-4 sm:p-6 shadow-2xl space-y-5">
-              {/* Step 1: Stage & Track */}
-              <div className="space-y-3">
-                <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold text-emerald-300">
-                  <GraduationCap className="w-4 h-4" />
-                  <span>1. اختر مرحلتك الدراسية والقسم / التخصص</span>
-                </div>
+          <div className="flex-1 overflow-y-auto flex items-start sm:items-center justify-center py-2 sm:py-4">
+            <div className="w-full max-w-3xl rounded-3xl bg-[#0a1b22]/95 border border-sky-400/30 p-4 sm:p-7 shadow-[0_24px_70px_-20px_rgba(0,0,0,0.85),0_0_40px_-14px_rgba(56,189,248,0.28)] space-y-5">
+              {/* Calm Welcome Title */}
+              <div className="text-center space-y-1.5">
+                <h1 className="text-lg sm:text-2xl font-black text-[#fbbf24] tracking-tight">
+                  حوّل أي درس أو مسألة إلى شرح حيّ على السبورة
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-300 max-w-xl mx-auto">
+                  يُقسّم المعلم الذكي درسك إلى مشاهد منظمة تُرسم وتُشرح بالصوت خطوة بخطوة مع قوانين وأمثلة واضحة.
+                </p>
+              </div>
 
+              {/* 1. Stage Selection */}
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold text-[#fbbf24]">
+                  <GraduationCap className="w-4 h-4 text-[#fbbf24]" />
+                  <span>1. اختر المرحلة الدراسية</span>
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {STAGE_LEVELS.map((st) => {
                     const selected = stageLevel === st.id;
@@ -524,10 +700,10 @@ export function AiInteractiveWhiteboardModal({
                         key={st.id}
                         type="button"
                         onClick={() => handleStageChange(st.id)}
-                        className={`p-2.5 rounded-2xl border text-center transition-all cursor-pointer ${
+                        className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${
                           selected
-                            ? "bg-emerald-500/20 border-emerald-400 text-white shadow"
-                            : "bg-white/[0.04] border-white/10 text-slate-300 hover:bg-white/[0.08]"
+                            ? "bg-sky-400/18 border-[#38bdf8] text-[#f8fafc] shadow-[0_0_20px_-6px_rgba(56,189,248,0.45)]"
+                            : "bg-[#071318]/80 border-white/10 text-slate-300 hover:border-white/25 hover:bg-white/[0.04]"
                         }`}
                       >
                         <div className="text-xs font-extrabold">{st.shortAr}</div>
@@ -538,7 +714,22 @@ export function AiInteractiveWhiteboardModal({
                     );
                   })}
                 </div>
+              </div>
 
+              {/* 2. Section / Track Selection */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-extrabold text-[#7dd3fc]">
+                    2. القسم / التخصص
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllTracks((v) => !v)}
+                    className="text-[11px] font-bold text-[#34d399] hover:underline cursor-pointer"
+                  >
+                    {showAllTracks ? "عرض تخصصات المرحلة فقط" : "عرض جميع التخصصات"}
+                  </button>
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {availableTracks.map((tr) => {
                     const active = track === tr.id;
@@ -549,8 +740,8 @@ export function AiInteractiveWhiteboardModal({
                         onClick={() => setTrack(tr.id)}
                         className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                           active
-                            ? "bg-sky-500/20 border-sky-400 text-sky-200"
-                            : "bg-white/[0.03] border-white/10 text-slate-300 hover:bg-white/[0.08]"
+                            ? "bg-emerald-400/18 border-[#34d399] text-[#6ee7b7] shadow-[0_0_16px_-6px_rgba(52,211,153,0.45)]"
+                            : "bg-[#071318]/75 border-white/10 text-slate-300 hover:border-white/25"
                         }`}
                       >
                         {tr.labelAr}
@@ -560,29 +751,29 @@ export function AiInteractiveWhiteboardModal({
                 </div>
               </div>
 
-              {/* Step 2: Question / Image / Page Context */}
+              {/* 3. Question / Lesson / Image / Context */}
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs sm:text-sm font-extrabold text-sky-300">
-                    2. اكتب السؤال أو اسم الدرس (أو أرفق صورة / استورد سياق الصفحة)
+                  <span className="text-xs sm:text-sm font-extrabold text-[#f8fafc]">
+                    3. اكتب السؤال أو اسم الدرس أو المسألة
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-slate-100 flex items-center gap-1.5 cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-amber-400/35 text-[11px] font-bold text-[#fde68a] flex items-center gap-1.5 cursor-pointer"
                     >
-                      <ImagePlus className="w-3.5 h-3.5 text-amber-300" />
-                      <span>إرفاق صورة كتاب</span>
+                      <ImagePlus className="w-3.5 h-3.5 text-[#fbbf24]" />
+                      <span>رفع صورة صفحة كتاب</span>
                     </button>
                     {hasPageContext && (
                       <button
                         type="button"
                         onClick={handleImportCurrentPage}
-                        className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-[11px] font-bold text-sky-200 flex items-center gap-1.5 cursor-pointer"
+                        className="px-3 py-1.5 rounded-xl bg-sky-400/14 hover:bg-sky-400/24 border border-[#38bdf8]/40 text-[11px] font-bold text-[#7dd3fc] flex items-center gap-1.5 cursor-pointer"
                       >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>استيراد سياق الصفحة</span>
+                        <FileText className="w-3.5 h-3.5 text-[#38bdf8]" />
+                        <span>استيراد نص الصفحة الحالية</span>
                       </button>
                     )}
                   </div>
@@ -590,21 +781,34 @@ export function AiInteractiveWhiteboardModal({
 
                 <textarea
                   value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
+                  onChange={(e) => {
+                    setPrompt(e.target.value);
+                    if (setupHint) setSetupHint("");
+                  }}
                   rows={3}
-                  placeholder="مثال: اشرح نظرية فيثاغورس مع مثال محلول، أو اكتب نص المسألة التي تريد حلها خطوة بخطوة..."
-                  className="w-full rounded-2xl bg-[#070d12] border border-white/15 focus:border-emerald-400 outline-none p-3.5 text-xs sm:text-sm text-white placeholder:text-slate-500 leading-relaxed resize-none"
+                  placeholder="مثال: اشرح نظرية فيثاغورس مع مثال محلول، أو اكتب نص المسألة التي تريد فهمها خطوة بخطوة..."
+                  className="w-full rounded-2xl bg-[#051015] border border-sky-400/25 focus:border-[#38bdf8] outline-none p-3.5 text-xs sm:text-sm text-[#f8fafc] placeholder:text-slate-500 leading-relaxed resize-none select-text transition-colors"
                 />
 
-                {/* Quick Example Chips */}
+                {/* Inline gentle validation hint */}
+                {setupHint && (
+                  <p className="text-[11.5px] font-bold text-[#fde68a] bg-amber-500/10 border border-amber-400/35 rounded-xl px-3 py-2">
+                    {setupHint}
+                  </p>
+                )}
+
+                {/* Quick Examples */}
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10.5px] text-slate-400">أمثلة سريعة:</span>
+                  <span className="text-[10.5px] text-slate-400 font-semibold">أمثلة مقترحة:</span>
                   {QUICK_PROMPTS[stageLevel].map((q) => (
                     <button
                       key={q}
                       type="button"
-                      onClick={() => setPrompt(q)}
-                      className="px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-emerald-500/15 border border-white/10 text-[10.5px] text-slate-300 hover:text-emerald-200 cursor-pointer"
+                      onClick={() => {
+                        setPrompt(q);
+                        setSetupHint("");
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-sky-400/14 border border-white/10 hover:border-sky-400/35 text-[10.5px] text-slate-300 hover:text-[#7dd3fc] cursor-pointer transition-colors"
                     >
                       {q}
                     </button>
@@ -613,16 +817,16 @@ export function AiInteractiveWhiteboardModal({
 
                 {/* Attachments Preview */}
                 {(attachedImage || importedPageText) && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     {attachedImage && (
-                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-amber-500/10 border border-amber-400/35">
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-amber-400/12 border border-[#fbbf24]/40">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={attachedImage}
-                          alt="صفحة كتاب مرفقة"
+                          alt="صورة صفحة كتاب مرفقة"
                           className="w-9 h-9 rounded-lg object-cover border border-white/20"
                         />
-                        <span className="text-[11px] font-bold text-amber-200">تم إرفاق صورة</span>
+                        <span className="text-[11px] font-bold text-[#fde68a]">تم إرفاق الصورة</span>
                         <button
                           type="button"
                           onClick={() => setAttachedImage(null)}
@@ -634,16 +838,16 @@ export function AiInteractiveWhiteboardModal({
                       </div>
                     )}
                     {importedPageText && (
-                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-sky-500/10 border border-sky-400/35">
-                        <FileText className="w-4 h-4 text-sky-300" />
-                        <span className="text-[11px] font-bold text-sky-200">
-                          تم استيراد سياق الصفحة ({pageContext?.pageNumber || 1})
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-sky-400/12 border border-[#38bdf8]/40">
+                        <FileText className="w-4 h-4 text-[#38bdf8]" />
+                        <span className="text-[11px] font-bold text-[#7dd3fc]">
+                          تم استيراد نص الصفحة ({pageContext?.pageNumber || 1})
                         </span>
                         <button
                           type="button"
                           onClick={() => setImportedPageText("")}
                           className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
-                          aria-label="إزالة السياق"
+                          aria-label="إزالة النص المستورد"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -653,12 +857,12 @@ export function AiInteractiveWhiteboardModal({
                 )}
               </div>
 
-              {/* Step 3: Start CTA */}
+              {/* 4. Prominent Primary CTA */}
               <button
                 type="button"
                 data-testid="start-interactive-whiteboard-btn"
                 onClick={handleStartLesson}
-                className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-sky-600 hover:brightness-110 text-slate-950 font-black text-sm sm:text-base flex items-center justify-center gap-2 shadow-xl cursor-pointer transition-all"
+                className="w-full py-3.5 sm:py-4 rounded-2xl bg-gradient-to-l from-[#34d399] via-[#2dd4bf] to-[#38bdf8] hover:brightness-108 active:scale-[0.99] text-[#051218] font-black text-sm sm:text-base flex items-center justify-center gap-2 shadow-[0_14px_34px_-10px_rgba(52,211,153,0.55)] cursor-pointer transition-all"
               >
                 <Sparkles className="w-5 h-5" />
                 <span>ابدأ الشرح التفاعلي بالصوت والسبورة</span>
@@ -670,18 +874,18 @@ export function AiInteractiveWhiteboardModal({
         {/* 2) LOADING VIEW */}
         {viewMode === "loading" && (
           <div className="flex-1 flex items-center justify-center p-4">
-            <div className="w-full max-w-md rounded-3xl bg-[#0c161d] border border-emerald-400/30 p-6 sm:p-8 text-center space-y-4 shadow-2xl">
-              <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center">
-                <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
+            <div className="w-full max-w-md rounded-3xl bg-[#0a1b22] border border-sky-400/35 p-6 sm:p-8 text-center space-y-4 shadow-2xl">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-sky-400/12 border border-[#38bdf8]/45 flex items-center justify-center">
+                <Loader2 className="w-8 h-8 text-[#38bdf8] animate-spin" />
               </div>
               <div className="space-y-1.5">
-                <h3 className="text-base font-extrabold text-white">
-                  يستعد المعلم الذكي لبدء الدرس...
+                <h3 className="text-base sm:text-lg font-black text-[#fbbf24]">
+                  يُجهّز المعلم الذكي السبورة الآن...
                 </h3>
-                <p className="text-xs sm:text-sm text-emerald-300 font-medium">{loadingText}</p>
+                <p className="text-xs sm:text-sm text-[#6ee7b7] font-medium">{loadingText}</p>
               </div>
               <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
-                <div className="h-full w-2/3 rounded-full bg-gradient-to-r from-emerald-400 to-sky-400 animate-pulse" />
+                <div className="h-full w-2/3 rounded-full bg-gradient-to-l from-[#34d399] to-[#38bdf8] animate-pulse" />
               </div>
               <button
                 type="button"
@@ -689,7 +893,7 @@ export function AiInteractiveWhiteboardModal({
                   requestAbortRef.current = true;
                   setViewMode("setup");
                 }}
-                className="px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-300 cursor-pointer"
+                className="px-4 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-bold text-slate-300 cursor-pointer"
               >
                 إلغاء والعودة
               </button>
@@ -697,22 +901,22 @@ export function AiInteractiveWhiteboardModal({
           </div>
         )}
 
-        {/* 3) ERROR VIEW (No blank screens, no fake AI results) */}
+        {/* 3) ERROR VIEW */}
         {viewMode === "error" && (
           <div className="flex-1 flex items-center justify-center p-4">
-            <div className="w-full max-w-md rounded-3xl bg-[#0c161d] border border-rose-500/40 p-6 text-center space-y-4 shadow-2xl">
+            <div className="w-full max-w-md rounded-3xl bg-[#0a1b22] border border-rose-500/45 p-6 text-center space-y-4 shadow-2xl">
               <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-500/15 border border-rose-400/40 flex items-center justify-center">
                 <AlertTriangle className="w-6 h-6 text-rose-400" />
               </div>
               <div className="space-y-1.5">
-                <h3 className="text-base font-extrabold text-white">تعذر إتمام تجهيز الدرس</h3>
+                <h3 className="text-base font-black text-[#f8fafc]">تعذر تجهيز الدرس حالياً</h3>
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{errorMsg}</p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                 <button
                   type="button"
                   onClick={handleStartLesson}
-                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-[#34d399] hover:brightness-110 text-[#051218] text-xs font-black flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>إعادة المحاولة</span>
@@ -720,7 +924,7 @@ export function AiInteractiveWhiteboardModal({
                 <button
                   type="button"
                   onClick={() => setViewMode("setup")}
-                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/16 text-[#f8fafc] text-xs font-bold cursor-pointer"
                 >
                   تعديل السؤال
                 </button>
@@ -729,10 +933,10 @@ export function AiInteractiveWhiteboardModal({
           </div>
         )}
 
-        {/* 4) FULL-SCREEN TEACHING BOARD */}
+        {/* 4) FULL-SCREEN INTERACTIVE TEACHING BOARD */}
         {viewMode === "teaching" && lessonPlan && activeScene && (
           <div className="flex-1 min-h-0 flex flex-col gap-2.5">
-            {/* Scene Timeline Progress Bar (Scene 1 / N) */}
+            {/* Interactive Scene Timeline Strip */}
             <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {lessonPlan.scenes.map((sc, idx) => {
                 const isCurrent = idx === sceneIdx;
@@ -741,20 +945,28 @@ export function AiInteractiveWhiteboardModal({
                   <button
                     key={sc.id}
                     type="button"
-                    onClick={() => startScenePlayback(lessonPlan, idx)}
-                    className={`shrink-0 px-3 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                    onClick={() => {
+                      unlockTeacherAudio();
+                      startScenePlayback(lessonPlan, idx);
+                    }}
+                    className={`shrink-0 px-3 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-2 transition-all cursor-pointer ${
                       isCurrent
-                        ? "bg-emerald-500/20 border-emerald-400 text-white shadow"
+                        ? "bg-sky-400/18 border-[#38bdf8] text-[#f8fafc] shadow-[0_0_16px_-6px_rgba(56,189,248,0.5)]"
                         : isVisited
-                          ? "bg-white/10 border-white/15 text-emerald-200"
-                          : "bg-white/[0.04] border-white/10 text-slate-400 hover:bg-white/10"
+                          ? "bg-emerald-500/12 border-[#34d399]/40 text-[#6ee7b7]"
+                          : "bg-[#0a1b22]/80 border-white/10 text-slate-300 hover:bg-white/[0.06]"
                     }`}
                   >
                     <span
-                      className="w-4 h-4 rounded-full text-[10px] font-black flex items-center justify-center text-slate-950"
-                      style={{ backgroundColor: isCurrent ? sc.accent : "#94a3b8" }}
+                      className={`w-5 h-5 rounded-full text-[10px] font-black flex items-center justify-center shrink-0 ${
+                        isCurrent
+                          ? "bg-[#fbbf24] text-[#071318]"
+                          : isVisited
+                            ? "bg-[#34d399] text-[#071318]"
+                            : "bg-white/15 text-slate-200"
+                      }`}
                     >
-                      {idx + 1}
+                      {isVisited ? "✓" : idx + 1}
                     </span>
                     <span className="max-w-[140px] truncate">{sc.title}</span>
                   </button>
@@ -762,64 +974,77 @@ export function AiInteractiveWhiteboardModal({
               })}
             </div>
 
-            {/* Progressive Whiteboard + Student Drawing Canvas */}
+            {/* Smartboard Stage with Progressive Reveal & Student Ink */}
             <WhiteboardSceneStage
               scene={activeScene}
               totalScenes={lessonPlan.scenes.length}
               language={lessonPlan.language}
+              titleRevealed={titleRevealed}
+              isTitleActive={isTitleActive}
               revealedCount={revealedCount}
               activeItemIndex={activeItemIndex}
               activeSubtitle={activeSubtitle}
+              isSpeaking={isSpeaking}
+              isPaused={isPaused}
               drawTool={drawTool}
               penColor={penColor}
               clearSignal={clearSignal}
+              undoSignal={undoSignal}
+              onRevealAll={() => setRevealedCount(activeScene.boardItems.length)}
+              onJumpToItem={handleJumpToItem}
             />
 
-            {/* Bottom Controls Dock: Playback + Student Chalk Tools + Save Summary */}
-            <footer className="shrink-0 rounded-2xl bg-[#0a1319] border border-white/15 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            {/* Bottom Learner Controls Dock */}
+            <footer className="shrink-0 rounded-2xl bg-[#051015]/95 border border-sky-400/20 px-2.5 sm:px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 backdrop-blur-md">
               {/* Student Drawing Tools */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setDrawTool("none")}
-                  title="وضع التصفح والتمرير"
-                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 border cursor-pointer ${
+                  title="وضع التمرير والتصفح"
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition-colors ${
                     drawTool === "none"
-                      ? "bg-sky-500/20 border-sky-400 text-sky-200"
-                      : "bg-white/5 border-white/10 text-slate-300"
+                      ? "bg-sky-400/20 border-[#38bdf8] text-[#7dd3fc]"
+                      : "bg-white/[0.04] border-white/10 text-slate-300 hover:bg-white/[0.09]"
                   }`}
                 >
                   <MousePointer className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">تصفح</span>
                 </button>
 
-                {CHALK_COLORS.map((c) => {
-                  const selected = drawTool === "pen" && penColor === c;
-                  return (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => {
-                        setPenColor(c);
-                        setDrawTool("pen");
-                      }}
-                      title="قلم الطالب"
-                      style={{ backgroundColor: c }}
-                      className={`w-6 h-6 rounded-full border-2 cursor-pointer transition-transform ${
-                        selected ? "border-white scale-115 ring-2 ring-emerald-400" : "border-white/30"
-                      }`}
-                    />
-                  );
-                })}
+                <div className="flex items-center gap-1 px-1">
+                  {CHALK_COLORS.map((c) => {
+                    const selected = drawTool === "pen" && penColor === c;
+                    return (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => {
+                          setPenColor(c);
+                          setDrawTool("pen");
+                        }}
+                        aria-label={`قلم لون ${c}`}
+                        title="قلم الطالب"
+                        style={{ backgroundColor: c }}
+                        className={`w-5 h-5 sm:w-6 sm:h-6 rounded-full border-2 cursor-pointer transition-transform ${
+                          selected
+                            ? "border-white scale-115 ring-2 ring-[#34d399]"
+                            : "border-white/30"
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
 
                 <button
                   type="button"
                   onClick={() => setDrawTool("pen")}
                   title="قلم السبورة"
+                  aria-label="قلم السبورة"
                   className={`p-1.5 rounded-xl border cursor-pointer ${
                     drawTool === "pen"
-                      ? "bg-emerald-500/20 border-emerald-400 text-emerald-200"
-                      : "bg-white/5 border-white/10 text-slate-300"
+                      ? "bg-emerald-500/20 border-[#34d399] text-[#6ee7b7]"
+                      : "bg-white/[0.04] border-white/10 text-slate-300 hover:bg-white/[0.09]"
                   }`}
                 >
                   <PenTool className="w-3.5 h-3.5" />
@@ -827,12 +1052,15 @@ export function AiInteractiveWhiteboardModal({
 
                 <button
                   type="button"
-                  onClick={() => setDrawTool((prev) => (prev === "eraser" ? "none" : "eraser"))}
+                  onClick={() =>
+                    setDrawTool((prev) => (prev === "eraser" ? "none" : "eraser"))
+                  }
                   title="ممحاة الطالب"
-                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1 cursor-pointer ${
+                  aria-label="ممحاة الطالب"
+                  className={`px-2 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1 cursor-pointer ${
                     drawTool === "eraser"
-                      ? "bg-rose-600/80 border-rose-400 text-white"
-                      : "bg-white/5 border-white/10 text-slate-300"
+                      ? "bg-rose-500/85 border-rose-400 text-white"
+                      : "bg-white/[0.04] border-white/10 text-slate-300 hover:bg-white/[0.09]"
                   }`}
                 >
                   <Eraser className="w-3.5 h-3.5" />
@@ -841,32 +1069,48 @@ export function AiInteractiveWhiteboardModal({
 
                 <button
                   type="button"
+                  onClick={() => setUndoSignal((u) => u + 1)}
+                  title="تراجع عن آخر خط"
+                  aria-label="تراجع عن آخر خط"
+                  className="p-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-slate-300 cursor-pointer"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setClearSignal((c) => c + 1)}
-                  title="مسح رسومات الطالب"
-                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 flex items-center gap-1 cursor-pointer"
+                  title="مسح رسومات المشهد الحالي"
+                  aria-label="مسح رسومات المشهد الحالي"
+                  className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-slate-300 flex items-center gap-1 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span className="hidden lg:inline">مسح الرسم</span>
+                  <span className="hidden lg:inline">مسح</span>
                 </button>
               </div>
 
-              {/* Playback Controls */}
+              {/* Playback + Speed Controls */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   disabled={sceneIdx <= 0}
-                  onClick={() => startScenePlayback(lessonPlan, sceneIdx - 1)}
+                  onClick={() => {
+                    unlockTeacherAudio();
+                    startScenePlayback(lessonPlan, sceneIdx - 1);
+                  }}
                   title="المشهد السابق"
-                  className="p-2 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-35 cursor-pointer"
+                  aria-label="المشهد السابق"
+                  className="px-2 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
                   <SkipForward className="w-4 h-4" />
+                  <span className="hidden lg:inline">السابق</span>
                 </button>
 
                 <button
                   type="button"
                   data-testid="whiteboard-play-pause-btn"
                   onClick={handleTogglePlayPause}
-                  className="px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-sky-500 hover:bg-sky-400 text-slate-950 flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-black bg-[#38bdf8] hover:brightness-110 text-[#051218] flex items-center gap-1.5 cursor-pointer shadow"
                 >
                   {isPlaying && !isPaused ? (
                     <>
@@ -883,42 +1127,68 @@ export function AiInteractiveWhiteboardModal({
 
                 <button
                   type="button"
-                  onClick={() => startScenePlayback(lessonPlan, sceneIdx)}
+                  onClick={() => {
+                    unlockTeacherAudio();
+                    startScenePlayback(lessonPlan, sceneIdx);
+                  }}
                   title="إعادة شرح المشهد الحالي"
-                  className="p-2 rounded-xl bg-white/10 hover:bg-white/15 cursor-pointer"
+                  aria-label="إعادة شرح المشهد الحالي"
+                  className="px-2 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
-                  <RotateCcw className="w-4 h-4" />
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">إعادة</span>
                 </button>
 
                 <button
                   type="button"
                   disabled={sceneIdx + 1 >= lessonPlan.scenes.length}
-                  onClick={() => startScenePlayback(lessonPlan, sceneIdx + 1)}
+                  onClick={() => {
+                    unlockTeacherAudio();
+                    startScenePlayback(lessonPlan, sceneIdx + 1);
+                  }}
                   title="المشهد التالي"
-                  className="p-2 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-35 cursor-pointer"
+                  aria-label="المشهد التالي"
+                  className="px-2 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
+                  <span className="hidden lg:inline">التالي</span>
                   <SkipBack className="w-4 h-4" />
                 </button>
 
-                <button
-                  type="button"
-                  data-testid="whiteboard-speed-btn"
-                  onClick={handleCycleSpeed}
-                  title="سرعة الشرح"
-                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-mono font-extrabold bg-amber-500/20 text-amber-300 border border-amber-400/40 cursor-pointer"
+                {/* Explicit Segmented Voice Speed Control */}
+                <div
+                  role="group"
+                  aria-label="سرعة صوت المعلم"
+                  data-testid="whiteboard-speed-control"
+                  className="inline-flex items-center rounded-xl bg-[#0a1b22] border border-amber-400/35 p-0.5"
                 >
-                  {rate}x
-                </button>
+                  {SPEED_OPTIONS.map((spd) => {
+                    const active = Math.abs(rate - spd) < 0.05;
+                    return (
+                      <button
+                        key={spd}
+                        type="button"
+                        onClick={() => handleSelectSpeed(spd)}
+                        className={`px-2 py-1 rounded-lg text-[10.5px] font-mono font-extrabold cursor-pointer transition-colors ${
+                          active
+                            ? "bg-[#fbbf24] text-[#071318]"
+                            : "text-[#fde68a]/80 hover:text-[#fde68a]"
+                        }`}
+                      >
+                        {spd === 1 ? "1.0x" : `${spd}x`}
+                      </button>
+                    );
+                  })}
+                </div>
 
                 {onSaveSummaryToNotebook && (
                   <button
                     type="button"
                     disabled={savingNotebook}
                     onClick={handleSaveToNotebook}
-                    className={`px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-all ${
+                    className={`px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all ${
                       savedToNotebook
-                        ? "bg-emerald-500/25 border border-emerald-400 text-emerald-200"
-                        : "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
+                        ? "bg-emerald-500/22 border border-[#34d399] text-[#6ee7b7]"
+                        : "bg-[#34d399] hover:brightness-110 text-[#051218]"
                     }`}
                   >
                     {savingNotebook ? (
@@ -928,20 +1198,11 @@ export function AiInteractiveWhiteboardModal({
                     ) : (
                       <BookMarked className="w-3.5 h-3.5" />
                     )}
-                    <span>{savedToNotebook ? "تم الحفظ في الدفتر" : "حفظ ملخص الدرس في الدفتر"}</span>
+                    <span>
+                      {savedToNotebook ? "تم الحفظ في الدفتر" : "حفظ ملخص الدرس في الدفتر"}
+                    </span>
                   </button>
                 )}
-              </div>
-
-              {/* Subtle Voice Mode Indicator */}
-              <div className="hidden xl:flex items-center gap-1.5 text-[10px] text-slate-400">
-                <span>
-                  {voiceMode === "native"
-                    ? "صوت المعلم النشط"
-                    : voiceMode === "network"
-                      ? "صوت سحابي"
-                      : "مزامنة مرئية"}
-                </span>
               </div>
             </footer>
           </div>
@@ -949,4 +1210,6 @@ export function AiInteractiveWhiteboardModal({
       </main>
     </div>
   );
+
+  return createPortal(content, document.body);
 }

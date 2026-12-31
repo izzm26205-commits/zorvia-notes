@@ -251,12 +251,53 @@ input[type="search"]::-webkit-search-results-decoration {
   }
 }
 
+@keyframes wbChalkIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+    filter: blur(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes wbEqWave {
+  0%, 100% {
+    transform: scaleY(0.3);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes wbGlowPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 1.5px rgba(56, 189, 248, 0.55), 0 14px 32px -12px rgba(56, 189, 248, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.7), 0 16px 38px -10px rgba(52, 211, 153, 0.42);
+  }
+}
+
 .animate-float-slow {
   animation: floatSlow 4.2s ease-in-out infinite;
 }
 
 .animate-pulse-ring {
   animation: pulseRing 2.6s ease-in-out infinite;
+}
+
+.wb-chalk-in {
+  animation: wbChalkIn 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wb-active-glow {
+  animation: wbGlowPulse 2.4s ease-in-out infinite;
 }
 
 /* ============================================================================

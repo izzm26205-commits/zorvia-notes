@@ -1,4 +1,4 @@
-const CACHE_NAME = "zorvia-notes-v2-pdf-offline";
+const CACHE_NAME = "zorvia-notes-v3-smartboard";
 const APP_SHELL_ASSETS = [
   "/",
   "/manifest.json",
