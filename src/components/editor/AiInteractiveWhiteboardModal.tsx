@@ -113,19 +113,49 @@ function buildSegmentsForScene(scene: LessonScene, language: "ar" | "en"): Speec
     {
       id: `${scene.id}_title`,
       text: isAr
-        ? `المشهد ${scene.index + 1}: ${scene.title}`
-        : `Scene ${scene.index + 1}: ${scene.title}`,
+        ? `الخطوة ${scene.index + 1}: ${scene.title}`
+        : `Step ${scene.index + 1}: ${scene.title}`,
       boardItemIndex: null,
     },
   ];
 
   scene.boardItems.forEach((item, idx) => {
+    let fallbackText = "";
+    switch (item.kind) {
+      case "concept":
+        fallbackText = `${item.title}. ${item.body}`;
+        break;
+      case "formula":
+        fallbackText = `${item.label}. ${item.formula}`;
+        break;
+      case "step":
+        fallbackText = `${item.title}: ${item.content}`;
+        break;
+      case "comparison":
+        fallbackText = `${item.title}`;
+        break;
+      case "diagram":
+        fallbackText = `${item.title}. ${item.caption}`;
+        break;
+      case "summary":
+        fallbackText = `${item.title}. ${item.goldenRule}`;
+        break;
+    }
+
     segments.push({
       id: item.id,
-      text: item.speechCue || scene.narration,
+      text: (item.speechCue || fallbackText || scene.narration).trim(),
       boardItemIndex: idx,
     });
   });
+
+  if (segments.length === 1 && scene.narration.trim()) {
+    segments.push({
+      id: `${scene.id}_narration`,
+      text: scene.narration.trim(),
+      boardItemIndex: 0,
+    });
+  }
 
   return segments;
 }
@@ -221,7 +251,6 @@ export function AiInteractiveWhiteboardModal({
   const [muted, setMuted] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [voiceMode, setVoiceMode] = useState<VoicePlaybackMode>("native");
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
 
   // Student Board Interaction & Save State
   const [drawTool, setDrawTool] = useState<StudentDrawTool>("none");
@@ -299,7 +328,6 @@ export function AiInteractiveWhiteboardModal({
     setIsPlaying(true);
     setIsPaused(false);
     setAudioBlocked(false);
-    setVoiceNotice(null);
 
     const segments = buildSegmentsForScene(sc, plan.language);
 
@@ -325,9 +353,6 @@ export function AiInteractiveWhiteboardModal({
       },
       onAudioBlocked: (blocked) => {
         setAudioBlocked(blocked);
-      },
-      onErrorNotice: (msg) => {
-        setVoiceNotice(msg);
       },
       onComplete: () => {
         setIsTitleActive(false);
@@ -382,7 +407,6 @@ export function AiInteractiveWhiteboardModal({
     if (!nextMuted) {
       unlockTeacherAudio();
       setAudioBlocked(false);
-      setVoiceNotice(null);
     }
     speechCtrlRef.current?.setMuted(nextMuted);
   };
@@ -392,7 +416,6 @@ export function AiInteractiveWhiteboardModal({
     setMuted(false);
     mutedRef.current = false;
     setAudioBlocked(false);
-    setVoiceNotice(null);
     if (speechCtrlRef.current && isPlaying && !isPaused) {
       speechCtrlRef.current.retryVoice();
     } else if (lessonPlan && !isPlaying) {
@@ -478,7 +501,6 @@ export function AiInteractiveWhiteboardModal({
     setDrawTool("none");
     setErrorMsg("");
     setAudioBlocked(false);
-    setVoiceNotice(null);
     setViewMode("loading");
     setLoadingText("جاري تحليل السؤال وتجهيز خطة الشرح التفاعلي...");
 
@@ -552,8 +574,7 @@ export function AiInteractiveWhiteboardModal({
 
   const activeScene = lessonPlan?.scenes[sceneIdx] || lessonPlan?.scenes[0] || null;
   const hasPageContext = Boolean(buildContextPreview(pageContext));
-  const showAudioBanner =
-    viewMode === "teaching" && (muted || audioBlocked || Boolean(voiceNotice));
+  const showAudioBanner = viewMode === "teaching" && (muted || audioBlocked);
 
   const content = (
     <div
@@ -593,7 +614,11 @@ export function AiInteractiveWhiteboardModal({
             </h2>
             <p className="text-[10.5px] sm:text-[11px] text-slate-300/90 truncate">
               {viewMode === "teaching" && lessonPlan
-                ? `${lessonPlan.stageLabel} · ${lessonPlan.trackLabel} · ${
+                ? `${lessonPlan.stageLabel} · ${lessonPlan.trackLabel}${
+                    lessonPlan.activeModels.length > 0
+                      ? ` · ${lessonPlan.activeModels[0]}`
+                      : ""
+                  } · ${
                     voiceMode === "network"
                       ? "صوت بشري سحابي"
                       : voiceMode === "muted"
@@ -648,16 +673,15 @@ export function AiInteractiveWhiteboardModal({
         </div>
       </header>
 
-      {/* NON-BLOCKING MUTED / BLOCKED AUDIO WARNING BANNER */}
+      {/* NON-BLOCKING MUTED / AUTOPLAY AUDIO BANNER */}
       {showAudioBanner && (
-        <div className="shrink-0 bg-amber-500/14 border-b border-amber-400/35 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs text-[#fef3c7]">
+        <div className="shrink-0 bg-amber-500/12 border-b border-amber-400/30 px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs text-[#fef3c7]">
           <div className="flex items-center gap-2 min-w-0">
             <VolumeX className="w-4 h-4 text-[#fbbf24] shrink-0" />
             <span className="leading-snug">
               {muted
-                ? "تم كتم صوت المعلم — تأكد من رفع صوت الجهاز أو اضغط «تفعيل الصوت» للاستماع للشرح."
-                : voiceNotice ||
-                  "صوت الجهاز أو المتصفح مكتوم — اضغط «تفعيل الصوت» للاستماع إلى المعلم."}
+                ? "تم كتم صوت المعلم — اضغط «تفعيل الصوت» للاستماع للشرح."
+                : "اضغط «تفعيل الصوت» للسماح بتشغيل صوت المعلم بالتزامن مع السبورة."}
             </span>
           </div>
           <button

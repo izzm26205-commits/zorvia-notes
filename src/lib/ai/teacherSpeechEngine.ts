@@ -468,7 +468,9 @@ export class TeacherSpeechController {
     if (hasWebSpeech) {
       const voices = await waitForSystemVoices(450);
       if (this.stopped || this.paused || token !== this.runToken) return;
-      const bestVoice = pickBestHumanVoice(voices, lang);
+      const bestVoice = lang.startsWith("ar")
+        ? pickBestHumanVoice(voices, "ar-EG") || pickBestHumanVoice(voices, "ar-SA")
+        : pickBestHumanVoice(voices, lang);
       const canUseNative = bestVoice !== null || voices.length === 0;
 
       if (canUseNative) {
@@ -488,23 +490,12 @@ export class TeacherSpeechController {
       return;
     }
 
-    // 3) Visual-Sync Timed Pacing Fallback + clear user notice (muted / blocked / offline)
+    // 3) Silent Visual-Sync Timed Pacing Fallback (never freezes board or shows annoying error banners)
     this.setMode("visual-sync");
     this.callbacks.onSpeakingChange?.(false);
-    const isAr = lang.startsWith("ar");
+    this.callbacks.onErrorNotice?.(null);
     if (networkResult === "blocked") {
       this.callbacks.onAudioBlocked?.(true);
-      this.callbacks.onErrorNotice?.(
-        isAr
-          ? "صوت الجهاز أو المتصفح مكتوم تلقائياً — اضغط «تفعيل الصوت» للاستماع إلى المعلم."
-          : "Browser/device audio is blocked or muted — tap Enable Audio to hear the teacher."
-      );
-    } else {
-      this.callbacks.onErrorNotice?.(
-        isAr
-          ? "تعذر تشغيل الصوت (تأكد أن صوت الجهاز غير مكتوم وأن الإنترنت متصل) — الشرح المرئي المتزامن يعمل تلقائياً."
-          : "Unable to play voice (check that your device is not muted and you are online) — visual sync is active."
-      );
     }
     await this.waitVisualSyncDuration(text, token);
   }

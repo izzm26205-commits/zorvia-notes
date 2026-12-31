@@ -4,12 +4,16 @@ export * from "@/lib/ai/teacherSpeechEngine";
 import {
   ACADEMIC_TRACKS,
   buildLessonSystemPrompt,
+  buildNotebookSummaryText,
   detectLessonLanguage,
   extractJsonFromAiText,
   normalizeLessonPlan,
   STAGE_LEVELS,
   type AcademicTrackId,
+  type BoardItem,
   type LessonPlan,
+  type LessonScene,
+  type SceneKind,
   type StageLevelId,
 } from "@/lib/ai/whiteboardTypes";
 
@@ -370,6 +374,436 @@ export async function runMultiModelEnsemble(opts: {
   return { answer: fallbackText, activeModels: ["Offline Fallback"], usedFallback: true };
 }
 
+const LESSON_ACCENTS = ["#38bdf8", "#fbbf24", "#34d399", "#2dd4bf", "#7dd3fc", "#6ee7b7"];
+
+function parseMarkdownToLessonPlan(
+  markdown: string,
+  meta: {
+    topicFallback: string;
+    language: "ar" | "en";
+    stageLabel: string;
+    trackLabel: string;
+    activeModels: string[];
+  }
+): LessonPlan | null {
+  const isAr = meta.language === "ar";
+  const cleaned = markdown.replace(/\r/g, "").trim();
+  if (cleaned.length < 40) return null;
+
+  // Split by markdown headings (## or ###) or bold standalone headings
+  const sections: Array<{ title: string; body: string }> = [];
+  const lines = cleaned.split("\n");
+  let currentTitle = "";
+  let currentLines: string[] = [];
+
+  const flush = () => {
+    const body = currentLines.join("\n").trim();
+    if (body) {
+      sections.push({
+        title: currentTitle.trim() || (isAr ? `الخطوة ${sections.length + 1}` : `Step ${sections.length + 1}`),
+        body,
+      });
+    }
+    currentLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const headingMatch = trimmed.match(/^#{1,3}\s+(.+)$/);
+    if (headingMatch) {
+      flush();
+      currentTitle = headingMatch[1].replace(/\*\*/g, "").trim();
+      continue;
+    }
+    if (trimmed.length > 0 && trimmed.length < 70 && /^\*\*[^*]+\*\*:?$/.test(trimmed)) {
+      flush();
+      currentTitle = trimmed.replace(/\*\*/g, "").replace(/:$/, "").trim();
+      continue;
+    }
+    currentLines.push(rawLine);
+  }
+  flush();
+
+  // If no headings were found, chunk paragraphs into 4-6 logical steps
+  let workingSections = sections;
+  if (workingSections.length < 2) {
+    const paragraphs = cleaned
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter((p) => p.length > 15);
+    if (paragraphs.length < 2) {
+      const sentences = cleaned
+        .split(/(?<=[.!?؟])\s+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 15);
+      const chunkSize = Math.max(2, Math.ceil(sentences.length / 4));
+      workingSections = [];
+      for (let i = 0; i < sentences.length; i += chunkSize) {
+        const chunk = sentences.slice(i, i + chunkSize).join(" ");
+        if (chunk) {
+          workingSections.push({
+            title: isAr
+              ? i === 0
+                ? "مقدمة ومفهوم أساسي"
+                : i + chunkSize >= sentences.length
+                  ? "الخلاصة والتطبيق"
+                  : `شرح وتوضيح (${workingSections.length + 1})`
+              : i === 0
+                ? "Core Concept"
+                : i + chunkSize >= sentences.length
+                  ? "Summary & Takeaway"
+                  : `Step ${workingSections.length + 1}`,
+            body: chunk,
+          });
+        }
+      }
+    } else {
+      workingSections = paragraphs.map((p, idx) => ({
+        title: isAr
+          ? idx === 0
+            ? "مقدمة وفكرة الدرس"
+            : idx === paragraphs.length - 1
+              ? "الخلاصة السريعة"
+              : `الخطوة ${idx + 1}`
+          : idx === 0
+            ? "Introduction"
+            : idx === paragraphs.length - 1
+              ? "Quick Summary"
+              : `Step ${idx + 1}`,
+        body: p,
+      }));
+    }
+  }
+
+  if (workingSections.length < 2) return null;
+
+  const limited = workingSections.slice(0, 8);
+  const scenes: LessonScene[] = limited.map((sec, sIdx) => {
+    const isLast = sIdx === limited.length - 1;
+    const isFormulaSection = /قانون|معادل|formula|equation|law|رمز|syntax/i.test(sec.title);
+    const isSummarySection = isLast || /خلاص|ملخص|مراجع|summary|recap|takeaway/i.test(sec.title);
+
+    const boardItems: BoardItem[] = [];
+    const equations: string[] = [];
+    const secLines = sec.body
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    // Extract code blocks / inline equations / numbered steps / bullets
+    let inCode = false;
+    let codeBuf: string[] = [];
+    const bulletLines: string[] = [];
+    const stepLines: Array<{ num: number; text: string }> = [];
+    const proseLines: string[] = [];
+
+    for (const ln of secLines) {
+      if (ln.startsWith("```")) {
+        if (inCode) {
+          const codeText = codeBuf.join("\n").trim();
+          if (codeText) {
+            equations.push(codeText);
+            boardItems.push({
+              id: `sc${sIdx}_eq${boardItems.length}`,
+              kind: "formula",
+              label: isAr ? "مثال برمجي / معادلة" : "Code / Formula",
+              formula: codeText,
+              speechCue: isAr
+                ? "نلاحظ الصيغة المكتوبة على السبورة خطوة بخطوة."
+                : "Notice the expression written on the board step by step.",
+            });
+          }
+          codeBuf = [];
+          inCode = false;
+        } else {
+          inCode = true;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuf.push(ln);
+        continue;
+      }
+
+      const numMatch = ln.match(/^(\d+)[.)\-]\s+(.+)$/);
+      if (numMatch) {
+        stepLines.push({ num: Number(numMatch[1]), text: numMatch[2].replace(/\*\*/g, "").trim() });
+        continue;
+      }
+
+      const bulletMatch = ln.match(/^[-*•]\s+(.+)$/);
+      if (bulletMatch) {
+        bulletLines.push(bulletMatch[1].replace(/\*\*/g, "").trim());
+        continue;
+      }
+
+      // Standalone equation heuristic
+      const cleanLn = ln.replace(/\*\*/g, "").replace(/`/g, "").trim();
+      if (
+        cleanLn.length >= 3 &&
+        cleanLn.length <= 90 &&
+        /[=+\-×÷√²³∑∫→⇒]/.test(cleanLn) &&
+        !/[\u0600-\u06FF]{18,}/.test(cleanLn)
+      ) {
+        equations.push(cleanLn);
+        continue;
+      }
+
+      proseLines.push(cleanLn);
+    }
+
+    if (proseLines.length > 0 && !isSummarySection) {
+      const text = proseLines.join(" ").slice(0, 320);
+      boardItems.push({
+        id: `sc${sIdx}_c${boardItems.length}`,
+        kind: "concept",
+        tag: isAr ? `الخطوة ${sIdx + 1}` : `Step ${sIdx + 1}`,
+        title: sec.title,
+        body: text,
+        speechCue: text,
+      });
+    }
+
+    equations.slice(0, 3).forEach((eq) => {
+      if (boardItems.length >= 5) return;
+      boardItems.push({
+        id: `sc${sIdx}_f${boardItems.length}`,
+        kind: "formula",
+        label: isAr ? "المعادلة / العلاقة" : "Equation / Relation",
+        formula: eq,
+        speechCue: isAr ? `نكتب على السبورة: ${eq}` : `We write on the board: ${eq}`,
+      });
+    });
+
+    stepLines.slice(0, 4).forEach((st) => {
+      if (boardItems.length >= 5) return;
+      const parts = st.text.split(":");
+      const stTitle = parts.length > 1 && parts[0].length < 48 ? parts[0].trim() : isAr ? `خطوة ${st.num}` : `Step ${st.num}`;
+      const stBody = parts.length > 1 && parts[0].length < 48 ? parts.slice(1).join(":").trim() : st.text;
+      boardItems.push({
+        id: `sc${sIdx}_s${boardItems.length}`,
+        kind: "step",
+        stepNumber: st.num,
+        title: stTitle,
+        content: stBody,
+        speechCue: `${stTitle}: ${stBody}`,
+      });
+    });
+
+    if (isSummarySection) {
+      const bullets = [...bulletLines, ...stepLines.map((s) => s.text), ...proseLines]
+        .filter((b) => b.length > 4)
+        .slice(0, 4);
+      if (bullets.length > 0) {
+        boardItems.push({
+          id: `sc${sIdx}_sum${boardItems.length}`,
+          kind: "summary",
+          title: sec.title,
+          bullets,
+          goldenRule: bullets[0],
+          speechCue: isAr
+            ? `في الخلاصة: ${bullets.join(". ")}`
+            : `In summary: ${bullets.join(". ")}`,
+        });
+      }
+    } else if (bulletLines.length > 0) {
+      bulletLines.slice(0, 3).forEach((b, bIdx) => {
+        if (boardItems.length >= 5) return;
+        boardItems.push({
+          id: `sc${sIdx}_b${boardItems.length}`,
+          kind: "step",
+          stepNumber: bIdx + 1,
+          title: isAr ? `نقطة ${bIdx + 1}` : `Point ${bIdx + 1}`,
+          content: b,
+          speechCue: b,
+        });
+      });
+    }
+
+    if (boardItems.length === 0) {
+      const plain = sec.body.replace(/[*#`]/g, "").trim().slice(0, 280);
+      boardItems.push({
+        id: `sc${sIdx}_it0`,
+        kind: "concept",
+        title: sec.title,
+        body: plain,
+        speechCue: plain,
+      });
+    }
+
+    const sceneKind: SceneKind = isSummarySection
+      ? "summary"
+      : isFormulaSection || equations.length > 0
+        ? "formula"
+        : stepLines.length > 0
+          ? "steps"
+          : "concept";
+
+    const narration = boardItems
+      .map((it) => it.speechCue)
+      .filter(Boolean)
+      .join(" ")
+      .slice(0, 600);
+
+    return {
+      id: `scene_${sIdx + 1}`,
+      index: sIdx,
+      title: sec.title,
+      sceneKind,
+      accent: LESSON_ACCENTS[sIdx % LESSON_ACCENTS.length],
+      narration,
+      boardText: sec.body.slice(0, 500),
+      equations: equations.length > 0 ? equations : undefined,
+      boardItems,
+    };
+  });
+
+  const lessonTitle = meta.topicFallback.slice(0, 72) || scenes[0]?.title || (isAr ? "درس تفاعلي" : "Interactive Lesson");
+  return {
+    lessonTitle,
+    language: meta.language,
+    stageLabel: meta.stageLabel,
+    trackLabel: meta.trackLabel,
+    activeModels: meta.activeModels,
+    scenes,
+    summaryText: buildNotebookSummaryText(
+      lessonTitle,
+      meta.stageLabel,
+      meta.trackLabel,
+      scenes,
+      meta.language
+    ),
+  };
+}
+
+function buildWikiStructuredLesson(
+  wiki: { summary: string; related: string[] },
+  meta: {
+    topicFallback: string;
+    language: "ar" | "en";
+    stageLabel: string;
+    trackLabel: string;
+  }
+): LessonPlan | null {
+  if (!wiki.summary || wiki.summary.trim().length < 40) return null;
+  const isAr = meta.language === "ar";
+  const sentences = wiki.summary
+    .split(/(?<=[.!?؟])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 10);
+
+  const intro = sentences.slice(0, 2).join(" ") || wiki.summary.slice(0, 220);
+  const details = sentences.slice(2, 6);
+  const scenes: LessonScene[] = [
+    {
+      id: "scene_1",
+      index: 0,
+      title: isAr ? "مقدمة وتعريف أساسي" : "Introduction & Definition",
+      sceneKind: "concept",
+      accent: "#38bdf8",
+      narration: intro,
+      boardText: intro,
+      boardItems: [
+        {
+          id: "sc0_it0",
+          kind: "concept",
+          tag: isAr ? "تعريف" : "Definition",
+          title: meta.topicFallback.slice(0, 56),
+          body: intro,
+          speechCue: intro,
+        },
+      ],
+    },
+  ];
+
+  if (details.length > 0) {
+    scenes.push({
+      id: "scene_2",
+      index: scenes.length,
+      title: isAr ? "تفاصيل ومفاهيم رئيسية" : "Key Details & Concepts",
+      sceneKind: "steps",
+      accent: "#fbbf24",
+      narration: details.join(" "),
+      boardText: details.join("\n"),
+      boardItems: details.slice(0, 3).map((d, i) => ({
+        id: `sc1_st${i}`,
+        kind: "step",
+        stepNumber: i + 1,
+        title: isAr ? `نقطة ${i + 1}` : `Point ${i + 1}`,
+        content: d,
+        speechCue: d,
+      })),
+    });
+  }
+
+  if (wiki.related.length > 0) {
+    const relatedItems = wiki.related.slice(0, 3).map((r, i) => {
+      const clean = r.replace(/\*\*/g, "");
+      const [label, ...rest] = clean.split(":");
+      return {
+        id: `sc2_rel${i}`,
+        kind: "step" as const,
+        stepNumber: i + 1,
+        title: (label || (isAr ? "مفهوم مرتبط" : "Related")).trim(),
+        content: rest.join(":").trim() || clean,
+        speechCue: clean,
+      };
+    });
+    scenes.push({
+      id: `scene_${scenes.length + 1}`,
+      index: scenes.length,
+      title: isAr ? "مفاهيم وموضوعات مرتبطة" : "Related Concepts",
+      sceneKind: "visual",
+      accent: "#2dd4bf",
+      narration: relatedItems.map((it) => it.speechCue).join(" "),
+      boardItems: relatedItems,
+    });
+  }
+
+  const recapBullets = [
+    intro.slice(0, 140),
+    ...details.slice(0, 2).map((d) => d.slice(0, 140)),
+  ].filter(Boolean);
+
+  scenes.push({
+    id: `scene_${scenes.length + 1}`,
+    index: scenes.length,
+    title: isAr ? "الخلاصة السريعة" : "Quick Summary",
+    sceneKind: "summary",
+    accent: "#34d399",
+    narration: isAr
+      ? `في خلاصة هذا الدرس: ${recapBullets[0]}. يمكنك إعادة المحاولة بعد لحظات للحصول على شرح أوسع وأمثلة تطبيقية إضافية من المحرك السحابي.`
+      : `Quick summary: ${recapBullets[0]}. You can retry in a moment for deeper worked examples from the cloud AI engine.`,
+    boardItems: [
+      {
+        id: `sc_sum_0`,
+        kind: "summary",
+        title: isAr ? "أهم ما تعلمناه" : "Key Takeaways",
+        bullets: recapBullets,
+        goldenRule: recapBullets[0],
+        speechCue: recapBullets[0],
+      },
+    ],
+  });
+
+  const lessonTitle = meta.topicFallback.slice(0, 72);
+  return {
+    lessonTitle,
+    language: meta.language,
+    stageLabel: meta.stageLabel,
+    trackLabel: meta.trackLabel,
+    activeModels: ["Wiki-Knowledge Search"],
+    scenes,
+    summaryText: buildNotebookSummaryText(
+      lessonTitle,
+      meta.stageLabel,
+      meta.trackLabel,
+      scenes,
+      meta.language
+    ),
+  };
+}
+
 export async function generateWhiteboardLesson(opts: {
   topic: string;
   stageLevel: StageLevelId;
@@ -394,25 +828,20 @@ export async function generateWhiteboardLesson(opts: {
   const isAr = language === "ar";
   const stageObj = STAGE_LEVELS.find((s) => s.id === opts.stageLevel) || STAGE_LEVELS[2];
   const trackObj = ACADEMIC_TRACKS.find((t) => t.id === opts.track) || ACADEMIC_TRACKS[0];
+  const stageLabel = isAr ? stageObj.labelAr : stageObj.labelEn;
+  const trackLabel = isAr ? trackObj.labelAr : trackObj.labelEn;
+  const topicFallback = topic || (isAr ? "شرح الصورة المرفقة" : "Textbook Visual Lesson");
 
   opts.onProgress?.(
     isAr
-      ? "جاري تحليل السؤال والسياق الأكاديمي..."
+      ? "جاري تحليل السؤال والبحث عن السياق الأكاديمي..."
       : "Analyzing question and academic context..."
-  );
-
-  const wikiSnippet = topic ? (await queryWikiCurriculum(topic.replace(/[؟?!.]/g, " ").trim(), isAr)).summary : "";
-
-  opts.onProgress?.(
-    isAr
-      ? "جاري تجهيز مشاهد السبورة التفاعلية والرسوم والمعادلات..."
-      : "Designing interactive whiteboard scenes, formulas, and diagrams..."
   );
 
   const systemPrompt = buildLessonSystemPrompt(language);
   const userParts: string[] = [
-    `Academic Stage: ${isAr ? stageObj.labelAr : stageObj.labelEn}`,
-    `Track / Major: ${isAr ? trackObj.labelAr : trackObj.labelEn}`,
+    `Academic Stage: ${stageLabel}`,
+    `Track / Major: ${trackLabel}`,
   ];
   if (topic) userParts.push(`Student Question / Lesson Topic:\n${topic}`);
   if (pageContextText) {
@@ -421,7 +850,7 @@ export async function generateWhiteboardLesson(opts: {
   if (imageDataUrl && !topic) {
     userParts.push(
       isAr
-        ? "قم بتحليل صورة صفحة الكتاب أو المسألة المرفقة وشرحها بالكامل في مشاهد سبورة متتابعة."
+        ? "قم بتحليل صورة صفحة الكتاب أو المسألة المرفقة وشرحها بالكامل في خطوات سبورة متتابعة."
         : "Analyze the attached textbook/whiteboard image and explain it step-by-step in progressive whiteboard scenes."
     );
   } else if (imageDataUrl) {
@@ -429,40 +858,149 @@ export async function generateWhiteboardLesson(opts: {
       "An image of the textbook page / problem is also attached. Inspect it carefully and incorporate its content."
     );
   }
-  if (wikiSnippet) {
-    userParts.push(`Curriculum Reference Fact:\n${wikiSnippet.slice(0, 500)}`);
+
+  const wikiPromise = topic
+    ? queryWikiCurriculum(topic.replace(/[؟?!.]/g, " ").trim(), isAr)
+    : Promise.resolve({ summary: "", related: [] as string[] });
+
+  const wiki = await wikiPromise;
+  if (wiki.summary) {
+    userParts.push(`Curriculum Reference Fact:\n${wiki.summary.slice(0, 500)}`);
   }
 
-  const directRes = await queryFreeModel(
-    userParts.join("\n\n"),
-    "openai",
-    systemPrompt,
-    imageDataUrl
-  );
+  const finalUserPrompt = userParts.join("\n\n");
 
-  if (directRes.text) {
+  const tryParseJsonPlan = (rawText: string, modelTag: string): LessonPlan | null => {
     try {
-      const parsed = extractJsonFromAiText(directRes.text);
+      const parsed = extractJsonFromAiText(rawText);
       return normalizeLessonPlan(parsed, {
-        topicFallback:
-          topic || (isAr ? "شرح الصورة المرفقة" : "Textbook Visual Lesson"),
+        topicFallback,
         language,
-        stageLabel: isAr ? stageObj.labelAr : stageObj.labelEn,
-        trackLabel: isAr ? trackObj.labelAr : trackObj.labelEn,
-        activeModels: wikiSnippet
-          ? ["Pollinations-Direct", "Wiki-Curriculum"]
-          : ["Pollinations-Direct"],
+        stageLabel,
+        trackLabel,
+        activeModels: wiki.summary ? [modelTag, "Wiki-Knowledge"] : [modelTag],
       });
     } catch {
-      // Fall through to explicit error
+      return null;
+    }
+  };
+
+  opts.onProgress?.(
+    isAr
+      ? "جاري إعداد خطة الشرح والمعادلات والخطوات بالذكاء الاصطناعي السحابي..."
+      : "Generating step-by-step lesson, formulas, and explanations..."
+  );
+
+  let rawCloudFallbackText = "";
+  let rawCloudModelTag = "";
+  let sawRateLimit = false;
+  let retryAfterSec = 45;
+
+  // 1) Primary Cloud AI: Pollinations /openai (openai model)
+  const m1 = await queryFreeModel(finalUserPrompt, "openai", systemPrompt, imageDataUrl);
+  if (m1.rateLimited) {
+    sawRateLimit = true;
+    retryAfterSec = m1.retryAfterSec ?? 45;
+  }
+  if (m1.text) {
+    const plan = tryParseJsonPlan(m1.text, "Pollinations Cloud AI");
+    if (plan) return plan;
+    rawCloudFallbackText = m1.text;
+    rawCloudModelTag = "Pollinations Cloud AI";
+  }
+
+  // 2) Secondary Cloud AI: Pollinations /openai (mistral model)
+  opts.onProgress?.(
+    isAr
+      ? "جاري توليد الدرس عبر المسار السحابي الاحتياطي..."
+      : "Generating lesson via backup cloud AI model..."
+  );
+  const m2 = await queryFreeModel(finalUserPrompt, "mistral", systemPrompt, imageDataUrl);
+  if (m2.rateLimited) {
+    sawRateLimit = true;
+    retryAfterSec = m2.retryAfterSec ?? retryAfterSec;
+  }
+  if (m2.text) {
+    const plan = tryParseJsonPlan(m2.text, "Pollinations Cloud AI (Mistral)");
+    if (plan) return plan;
+    if (!rawCloudFallbackText) {
+      rawCloudFallbackText = m2.text;
+      rawCloudModelTag = "Pollinations Cloud AI (Mistral)";
     }
   }
 
-  if (directRes.rateLimited) {
+  // 3) Tertiary Cloud AI: Pollinations plain POST endpoint
+  const m3 = await queryPollinationsTextEndpoint(finalUserPrompt, systemPrompt);
+  if (m3) {
+    const plan = tryParseJsonPlan(m3, "Pollinations Cloud AI (Backup)");
+    if (plan) return plan;
+    if (!rawCloudFallbackText) {
+      rawCloudFallbackText = m3;
+      rawCloudModelTag = "Pollinations Cloud AI (Backup)";
+    }
+  }
+
+  // 4) If any cloud AI model responded with rich Markdown/prose instead of strict JSON, structure it!
+  if (rawCloudFallbackText) {
+    const mdPlan = parseMarkdownToLessonPlan(rawCloudFallbackText, {
+      topicFallback,
+      language,
+      stageLabel,
+      trackLabel,
+      activeModels: wiki.summary ? [rawCloudModelTag, "Wiki-Knowledge"] : [rawCloudModelTag],
+    });
+    if (mdPlan) return mdPlan;
+  }
+
+  // 5) Try the full academic tutor ensemble (Markdown mode) and structure it into scenes
+  if (topic) {
+    const ensemble = await runMultiModelEnsemble({
+      topic,
+      stage:
+        opts.stageLevel === "university"
+          ? opts.track === "engineering"
+            ? "uni_engineering"
+            : opts.track === "medicine"
+              ? "uni_medicine"
+              : opts.track === "cs"
+                ? "uni_cs"
+                : opts.track === "science"
+                  ? "uni_science"
+                  : opts.track === "commerce"
+                    ? "uni_commerce"
+                    : "uni_arts"
+          : opts.stageLevel,
+      rawQuery: finalUserPrompt,
+      subject: trackLabel,
+      mode: "explain",
+    });
+
+    if (!ensemble.usedFallback && ensemble.answer) {
+      const mdPlan = parseMarkdownToLessonPlan(ensemble.answer, {
+        topicFallback,
+        language,
+        stageLabel,
+        trackLabel,
+        activeModels: ensemble.activeModels,
+      });
+      if (mdPlan) return mdPlan;
+    }
+  }
+
+  // 6) Smart structured Wiki-Knowledge fallback when cloud AI is temporarily unreachable
+  const wikiPlan = buildWikiStructuredLesson(wiki, {
+    topicFallback,
+    language,
+    stageLabel,
+    trackLabel,
+  });
+  if (wikiPlan) return wikiPlan;
+
+  if (sawRateLimit) {
     throw new Error(
       isAr
-        ? `تم بلوغ الحد المؤقت للطلبات المجانية — يرجى الانتظار ${directRes.retryAfterSec ?? 45} ثانية ثم الضغط على «إعادة المحاولة».`
-        : `Temporary free rate limit reached — please wait ${directRes.retryAfterSec ?? 45}s and tap Retry.`
+        ? `تم بلوغ الحد المؤقت للطلبات المجانية — يرجى الانتظار ${retryAfterSec} ثانية ثم الضغط على «إعادة المحاولة».`
+        : `Temporary free rate limit reached — please wait ${retryAfterSec}s and tap Retry.`
     );
   }
 

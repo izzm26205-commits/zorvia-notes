@@ -155,6 +155,8 @@ export interface LessonScene {
   sceneKind: SceneKind;
   accent: string;
   narration: string;
+  boardText?: string;
+  equations?: string[];
   boardItems: BoardItem[];
 }
 
@@ -211,11 +213,11 @@ export function detectLessonLanguage(text: string): "ar" | "en" {
 
 export function buildLessonSystemPrompt(language: "ar" | "en"): string {
   return `You are an elite interactive smartboard teacher (inspired by Knowunity & GPA4AI).
-Your task is to break down the student's topic, problem, or textbook image into a structured 4 to 6 scene interactive whiteboard lesson.
+Your task is to break down the student's topic, problem, or textbook image (in math, physics, chemistry, programming, biology, languages, or any academic subject) into a thorough, structured 4 to 8 scene interactive whiteboard lesson depending on the topic's complexity.
 
 LANGUAGE RULE:
-- Respond strictly in ${language === "ar" ? "clear, warm, natural Modern Standard Arabic (العربية الفصحى السلسة المبسطة)" : "clear, encouraging, crystal-clear English"} for all titles, narrations, explanations, and labels.
-- Keep mathematical equations and scientific symbols in clean standard notation (e.g., E = mc^2, a^2 + b^2 = c^2, F = m * a, H2O).
+- Respond strictly in ${language === "ar" ? "clear, warm, natural Modern Standard Arabic (العربية الفصحى الواضحة والمبسطة)" : "clear, encouraging, crystal-clear English"} for all titles, narrations, explanations, and labels.
+- Keep mathematical equations, chemical formulas, code snippets, and scientific symbols in clean standard notation (e.g., E = mc², a² + b² = c², F = m × a, H₂O, O(n log n)).
 
 OUTPUT RULE:
 Return ONLY valid JSON (no markdown fences, no commentary) matching this exact schema:
@@ -223,15 +225,17 @@ Return ONLY valid JSON (no markdown fences, no commentary) matching this exact s
   "lessonTitle": "Short clear title of the lesson",
   "scenes": [
     {
-      "title": "Scene title",
+      "title": "Clear step/scene title",
       "sceneKind": "concept" | "formula" | "steps" | "visual" | "summary",
-      "narration": "Natural spoken script as a human teacher speaking aloud for this scene (2-4 clear sentences).",
+      "boardText": "Core structured board text written on the whiteboard for this step",
+      "equations": ["Optional equation or formula 1", "Optional equation 2"],
+      "narration": "Natural spoken script as a human teacher speaking aloud for this step (2-4 clear, engaging sentences in simple Modern Standard Arabic).",
       "boardItems": [
         {
           "kind": "concept",
           "tag": "Short badge",
           "title": "Concept name",
-          "body": "Concise board-ready explanation (1-2 lines)",
+          "body": "Clear board-ready explanation or definition (1-3 lines)",
           "speechCue": "Exact natural teacher sentence explaining this concept aloud."
         },
         {
@@ -247,7 +251,7 @@ Return ONLY valid JSON (no markdown fences, no commentary) matching this exact s
           "stepNumber": 1,
           "title": "Step heading",
           "content": "Clear action in this step",
-          "math": "Optional short calculation",
+          "math": "Optional short calculation or code snippet",
           "arrowLabel": "Optional short transition label",
           "speechCue": "Exact spoken explanation of this step."
         },
@@ -280,15 +284,15 @@ Return ONLY valid JSON (no markdown fences, no commentary) matching this exact s
 }
 
 STRICT QUALITY RULES:
-1. Produce 4, 5, or 6 scenes in logical pedagogical order:
+1. Produce 4 to 8 sequential scenes scaled to the complexity of the question (4-5 for simple concepts, 6-8 for complex problems, proofs, or full lessons):
    - Scene 1 ("concept"): Big picture, core definition, and intuition.
-   - Scene 2 ("formula" or "visual"): Key laws/rules/principles or structured diagram/comparison.
-   - Scene 3 & 4 ("steps" / "visual"): Worked example with numbered steps + connector arrows + visual diagram or comparison.
-   - Final Scene ("summary"): Recap bullets + Golden Rule.
-2. Each scene MUST have 2 to 4 boardItems.
-3. Every boardItem MUST have a rich, natural "speechCue" so the voice and board write each item synchronously.
-4. Adapt depth, vocabulary, and rigor accurately to the student's Academic Stage and Track!
-5. Keep board text crisp and scannable (not walls of prose); put the rich conversational explanation in "speechCue" and "narration".`;
+   - Scene 2 ("formula" or "visual"): Key laws/rules/equations/syntax or structured diagram/comparison.
+   - Middle Scenes ("steps" / "visual"): Detailed worked example(s) with numbered steps, substitutions, code trace, connector arrows, or visual diagrams.
+   - Final Scene ("summary"): Clear recap bullets + Golden Rule.
+2. Each scene MUST have 2 to 4 boardItems with rich, accurate content tailored to the student's Academic Stage and Track.
+3. Every boardItem MUST have a natural, helpful "speechCue" so the teacher's voice and board write each item synchronously.
+4. Keep board text crisp, structured, and scannable (definitions, equations, numbered steps, bullets); put the warm conversational explanation in "speechCue" and "narration".
+5. NEVER return canned placeholders or vague generic sentences — write real, subject-accurate equations, steps, and worked numbers.`;
 }
 
 export function extractJsonFromAiText(raw: string): unknown {
@@ -532,17 +536,42 @@ export function normalizeLessonPlan(
   const lessonTitle = asStr(obj.lessonTitle, meta.topicFallback.slice(0, 72));
   const scenes: LessonScene[] = [];
 
-  rawScenes.slice(0, 6).forEach((rawSc, sIdx) => {
+  rawScenes.slice(0, 8).forEach((rawSc, sIdx) => {
     if (!rawSc || typeof rawSc !== "object") return;
     const sc = rawSc as Record<string, unknown>;
     const rawKind = asStr(sc.sceneKind, "concept") as SceneKind;
     const sceneKind: SceneKind = VALID_SCENE_KINDS.has(rawKind) ? rawKind : "concept";
-    const title = asStr(sc.title, isAr ? `المشهد ${sIdx + 1}` : `Scene ${sIdx + 1}`);
+    const title = asStr(sc.title, isAr ? `الخطوة ${sIdx + 1}` : `Step ${sIdx + 1}`);
+    const boardText = asStr(sc.boardText);
+    const equations = Array.isArray(sc.equations)
+      ? sc.equations.map((eq) => asStr(eq)).filter(Boolean).slice(0, 4)
+      : [];
     const rawItems = Array.isArray(sc.boardItems) ? sc.boardItems : [];
     const boardItems = rawItems
       .map((it, itIdx) => normalizeBoardItem(it, itIdx, sIdx, isAr))
       .filter((x): x is BoardItem => x !== null)
-      .slice(0, 5);
+      .slice(0, 6);
+
+    if (boardItems.length === 0) {
+      if (boardText) {
+        boardItems.push({
+          id: `sc${sIdx}_it0`,
+          kind: "concept",
+          title,
+          body: boardText,
+          speechCue: asStr(sc.narration, boardText),
+        });
+      }
+      equations.forEach((eq, eqIdx) => {
+        boardItems.push({
+          id: `sc${sIdx}_eq${eqIdx}`,
+          kind: "formula",
+          label: isAr ? `المعادلة ${eqIdx + 1}` : `Equation ${eqIdx + 1}`,
+          formula: eq,
+          speechCue: isAr ? `نكتب المعادلة: ${eq}` : `We write the equation: ${eq}`,
+        });
+      });
+    }
 
     if (boardItems.length === 0) {
       const fallbackText = asStr(sc.narration);
@@ -571,6 +600,8 @@ export function normalizeLessonPlan(
       sceneKind,
       accent: SCENE_ACCENTS[scenes.length % SCENE_ACCENTS.length],
       narration,
+      boardText: boardText || undefined,
+      equations: equations.length > 0 ? equations : undefined,
       boardItems,
     });
   });
