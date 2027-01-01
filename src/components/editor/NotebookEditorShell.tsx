@@ -1,5 +1,5 @@
 "use client";
-import { AiInteractiveWhiteboardModal } from "@/components/editor/AiInteractiveWhiteboardModal";
+import { TestYourselfModal } from "@/components/quiz/TestYourselfModal";
 import { ZorviaAiSuiteModal } from "@/components/editor/ZorviaAiSuiteModal";
 import { PdfStudioModal } from "@/components/editor/PdfStudioModal";
 import { SmartDocumentScannerModal } from "@/components/editor/SmartDocumentScannerModal";
@@ -47,7 +47,6 @@ import {
   PanelLeft,
   PanelTop,
   Plus,
-  Presentation,
   RectangleHorizontal,
   RectangleVertical,
   Redo2,
@@ -56,6 +55,7 @@ import {
   Share2,
   SlidersHorizontal,
   Sparkles,
+  Target,
   Trash2,
   Type,
   Undo2,
@@ -66,7 +66,6 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { LessonPlan } from "@/lib/ai/zorviaMultiAiEngine";
 import { BackOfHandEraseIcon } from "@/components/editor/BackOfHandEraseIcon";
 import { CanvasDrawingLayer } from "@/components/editor/CanvasDrawingLayer";
 import { CanvasTextBoxItem } from "@/components/editor/CanvasTextBoxItem";
@@ -347,7 +346,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   });
   const [lastSidePageColor, setLastSidePageColor] = useState("#FDF6E3");
   const [aiModalOpen, setAiModalOpen] = useState(false);
-  const [wbModalOpen, setWbModalOpen] = useState(false);
+  const [quizModalOpen, setQuizModalOpen] = useState(false);
   const [livePaperColor, setLivePaperColor] = useState<{
     pageId: string;
     hex: string;
@@ -2380,55 +2379,6 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     [pages, showToast, t.editor.canvas.textBoxDeletedToast]
   );
 
-  const handleSaveWhiteboardSummary = useCallback(
-    async (plan: LessonPlan) => {
-      if (!notebook) return;
-      const now = Date.now();
-      const targetCanReuse =
-        activePage &&
-        !activePageIsPdf &&
-        activePageStrokes.length === 0 &&
-        !(activePage.textBoxes && activePage.textBoxes.length > 0) &&
-        !(activePage.textContent && activePage.textContent.trim().length > 0);
-
-      let targetPage = activePage;
-      if (!targetCanReuse || !targetPage) {
-        targetPage = await createPage({
-          notebookId: notebook.id,
-          pageType: "blank",
-          templateId: "lined",
-          backgroundColor: "#FAF6EE",
-          orientation: activePage?.orientation ?? notebook.orientation ?? "landscape",
-          insertAfterPageNumber: activePage?.pageNumber,
-        });
-      }
-
-      const summaryBox: PageTextBoxRecord = {
-        id: genId("txt"),
-        text: plan.summaryText,
-        x: 48,
-        y: 52,
-        width: Math.max(420, Math.min(720, (targetPage.width || 900) - 96)),
-        fontSize: 16,
-        color: isDarkPaperColor(targetPage.backgroundColor) ? "#F8FAFC" : "#0F172A",
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      const existing = targetPage.textBoxes ?? [];
-      await updatePage(targetPage.id, {
-        textBoxes: [...existing, summaryBox],
-        bookmarkLabel: plan.lessonTitle.slice(0, 48),
-      });
-      setSelectedTextBoxId(summaryBox.id);
-      if (!targetCanReuse) {
-        setTimeout(() => handleJumpToPage(targetPage.id), 60);
-      }
-      showToast("تم حفظ ملخص الدرس في الدفتر بنجاح");
-    },
-    [activePage, activePageIsPdf, activePageStrokes.length, handleJumpToPage, notebook, showToast]
-  );
-
   const handleToggleToolbarDock = () => {
     const nextDock = toolbarDockPosition === "top" ? "left" : "top";
     toggleToolbarDockPosition();
@@ -4167,16 +4117,19 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             />
           </button>
 
-          {/* Open AI Interactive Whiteboard */}
+          {/* Open Test Yourself (Full-Screen Quiz Setup) */}
           <button
             type="button"
-            data-testid="open-ai-whiteboard-button"
-            onClick={() => setWbModalOpen(true)}
-            title="السبورة التفاعلية بالذكاء الاصطناعي"
-            aria-label="السبورة التفاعلية بالذكاء الاصطناعي"
-            className="h-9 w-9 min-h-[36px] min-w-[36px] rounded-full zorvia-glass flex items-center justify-center text-emerald-500 hover:border-emerald-400/60 cursor-pointer shrink-0"
+            data-testid="open-test-yourself-button"
+            onClick={() => setQuizModalOpen(true)}
+            title={locale === "ar" ? "اختبر نفسك" : "Test Yourself"}
+            aria-label={locale === "ar" ? "اختبر نفسك" : "Test Yourself"}
+            className="h-9 min-h-[36px] px-2.5 sm:px-3 rounded-full zorvia-glass border border-emerald-500/40 bg-emerald-500/12 flex items-center justify-center gap-1.5 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20 hover:border-emerald-400/70 transition cursor-pointer shrink-0 text-xs font-bold"
           >
-            <Presentation className="w-[18px] h-[18px]" />
+            <Target className="w-[17px] h-[17px] shrink-0" />
+            <span className="hidden md:inline whitespace-nowrap">
+              {locale === "ar" ? "اختبر نفسك" : "Test Yourself"}
+            </span>
           </button>
 
           {/* Open / Import PDF Studio */}
@@ -5155,20 +5108,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       )}
 
       {/* Paper Settings Popover (Edge-to-Edge Toggle, Color Tint, Spacing, Opacity, Orientation, Current/All Pages) */}
-      <AiInteractiveWhiteboardModal
-        open={wbModalOpen}
-        onClose={() => setWbModalOpen(false)}
-        pageContext={{
+      <TestYourselfModal
+        open={quizModalOpen}
+        onClose={() => setQuizModalOpen(false)}
+        onOpenPlans={() => setUpgradePlansOpen(true)}
+        context={{
           notebookTitle: notebook.title,
           subjectTag: notebook.subjectTag,
           pageNumber: activePage?.pageNumber,
-          textContent: activePage ? (noteDrafts[activePage.id] ?? activePage.textContent ?? "") : "",
-          textBoxesText: (activePage?.textBoxes ?? []).map((b) => b.text).filter(Boolean),
-          stampsText: (activePage?.stamps ?? [])
-            .map((s) => `${s.title}: ${s.expression || ""} ${s.resultText}`.trim())
-            .filter(Boolean),
         }}
-        onSaveSummaryToNotebook={handleSaveWhiteboardSummary}
       />
         <ZorviaAiSuiteModal open={aiModalOpen} onClose={() => setAiModalOpen(false)} notebookTitle={notebook?.title} />
         <PdfStudioModal open={pdfModalOpen} onClose={() => setPdfModalOpen(false)} notebookId={notebook.id} notebookTitle={notebook?.title} />

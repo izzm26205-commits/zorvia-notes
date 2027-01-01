@@ -385,6 +385,7 @@ export function SubscriptionPlansModal({
       storage: `${config.freeStorageGb}GB تخزين سحابي مجاني`,
       perks: [
         `${config.freeStorageGb}GB مساحة سحابية مجانية`,
+        `اختبر نفسك (Test Yourself): ${config.freeWeeklyQuizzes} اختبارات أسبوعياً`,
         `${config.freeAiDailyCredits} رصيد ذكاء اصطناعي يومياً`,
         "14 قلماً احترافياً مجانياً + 38 شكلاً هندسياً",
         "عمل كامل أوفلاين",
@@ -400,6 +401,7 @@ export function SubscriptionPlansModal({
       storage: `${config.vipStorageGb}GB تخزين سحابي مشفّر`,
       perks: [
         `${config.vipStorageGb}GB سحابة ومزامنة فورية`,
+        `اختبر نفسك (Test Yourself): ${config.vipWeeklyQuizzes} اختباراً أسبوعياً`,
         `${config.vipAiDailyCredits} رصيد ذكاء اصطناعي يومياً`,
         "100% من الأقلام الـ 36 ثلاثية الأبعاد",
         "جميع قوالب الورق الـ 105 + إزالة الإعلانات",
@@ -415,8 +417,8 @@ export function SubscriptionPlansModal({
       storage: "مساحة سحابية غير محدودة",
       perks: [
         `مساحة سحابية حتى ${config.unlimitedStorageGb}GB+`,
+        "اختبر نفسك (Test Yourself): بلا حدود (غير محدود)",
         "أدوات الذكاء الاصطناعي بلا حدود يومية",
-        "السبورة التفاعلية الذكية AI بالكامل",
         "أولوية التحديثات والدعم المباشر",
       ],
     },
@@ -485,10 +487,10 @@ export function SubscriptionPlansModal({
           </span>
           <span className="font-mono text-slate-200">
             {currentPlan === "FREE"
-              ? `${config.freeStorageGb} GB مجاني · ${config.freeAiDailyCredits} AI/يوم`
+              ? `${config.freeStorageGb} GB مجاني · ${config.freeWeeklyQuizzes} اختبارات/أسبوع · ${config.freeAiDailyCredits} AI/يوم`
               : currentPlan === "VIP"
-                ? `${config.vipStorageGb} GB · ${config.vipAiDailyCredits} AI/يوم`
-                : `${config.unlimitedStorageGb} GB+ · AI غير محدود`}
+                ? `${config.vipStorageGb} GB · ${config.vipWeeklyQuizzes} اختباراً/أسبوع · ${config.vipAiDailyCredits} AI/يوم`
+                : `${config.unlimitedStorageGb} GB+ · اختبارات بلا حدود · AI غير محدود`}
           </span>
         </div>
 

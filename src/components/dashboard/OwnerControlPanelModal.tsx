@@ -1174,7 +1174,7 @@ export function OwnerControlPanelModal({
             {/* FREE & Paid Plan Limits */}
             <div className="rounded-2xl bg-white/5 border border-white/10 p-3.5 space-y-3">
               <div className="font-black text-sky-300">حدود باقة FREE والباقات المدفوعة</div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2">
                 <label className="space-y-1">
                   <span className="text-slate-400">FREE سحابة (GB)</span>
                   <input
@@ -1192,6 +1192,16 @@ export function OwnerControlPanelModal({
                     min={0}
                     value={configDraft.freeAiDailyCredits}
                     onChange={(e) => setConfigDraft({ ...configDraft, freeAiDailyCredits: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-400">FREE اختبارات/أسبوع</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={configDraft.freeWeeklyQuizzes}
+                    onChange={(e) => setConfigDraft({ ...configDraft, freeWeeklyQuizzes: Number(e.target.value) })}
                     className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 font-mono"
                   />
                 </label>
@@ -1215,6 +1225,16 @@ export function OwnerControlPanelModal({
                     className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 font-mono"
                   />
                 </label>
+                <label className="space-y-1">
+                  <span className="text-slate-400">VIP اختبارات/أسبوع</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={configDraft.vipWeeklyQuizzes}
+                    onChange={(e) => setConfigDraft({ ...configDraft, vipWeeklyQuizzes: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 font-mono"
+                  />
+                </label>
                 <label className="space-y-1 col-span-2 sm:col-span-1">
                   <span className="text-slate-400">UNL سحابة (GB)</span>
                   <input
@@ -1233,8 +1253,10 @@ export function OwnerControlPanelModal({
                     {
                       freeStorageGb: configDraft.freeStorageGb,
                       freeAiDailyCredits: configDraft.freeAiDailyCredits,
+                      freeWeeklyQuizzes: configDraft.freeWeeklyQuizzes,
                       vipStorageGb: configDraft.vipStorageGb,
                       vipAiDailyCredits: configDraft.vipAiDailyCredits,
+                      vipWeeklyQuizzes: configDraft.vipWeeklyQuizzes,
                       unlimitedStorageGb: configDraft.unlimitedStorageGb,
                     },
                     "✅ تم تحديث حدود الباقات بنجاح"

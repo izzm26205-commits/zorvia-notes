@@ -13,7 +13,7 @@ import {
   planTypeToTelemetryTier,
 } from "@/lib/subscriptions/ownerAccess";
 import { ZorviaAiSuiteModal } from "@/components/editor/ZorviaAiSuiteModal";
-import { AiInteractiveWhiteboardModal } from "@/components/editor/AiInteractiveWhiteboardModal";
+import { TestYourselfModal } from "@/components/quiz/TestYourselfModal";
 import { BarcodeQrScannerModal } from "@/components/editor/BarcodeQrScannerModal";
 import { PdfStudioModal } from "@/components/editor/PdfStudioModal";
 import { PdfGeneratorModal } from "@/components/editor/PdfGeneratorModal";
@@ -51,11 +51,11 @@ import {
   Paperclip,
   Pencil,
   Plus,
-  Presentation,
   QrCode,
   Settings,
   Sparkles,
   Star,
+  Target,
   Trash2,
   User,
   Wand2,
@@ -136,7 +136,7 @@ export function DashboardShell() {
   const [ownerOpen, setOwnerOpen] = useState(false);
   const [fbOpen, setFbOpen] = useState(false);
   const [dashAiOpen, setDashAiOpen] = useState(false);
-  const [dashWbOpen, setDashWbOpen] = useState(false);
+  const [dashQuizOpen, setDashQuizOpen] = useState(false);
   const [dashQrOpen, setDashQrOpen] = useState(false);
   const [dashPdfOpen, setDashPdfOpen] = useState(false);
   const [dashPdfGenOpen, setDashPdfGenOpen] = useState(false);
@@ -1192,18 +1192,18 @@ export function DashboardShell() {
                         onClick: () => setDashAiOpen(true),
                       },
                       {
-                        key: "smart-whiteboard",
+                        key: "test-yourself",
                         label:
                           locale === "ar"
-                            ? "السبورة التفاعلية"
-                            : "Smart Board",
-                        sub: locale === "ar" ? "شرح ورسم AI" : "AI interactive",
-                        icon: Presentation,
-                        testId: "dashboard-open-ai-whiteboard-button",
+                            ? "اختبر نفسك"
+                            : "Test Yourself",
+                        sub: locale === "ar" ? "اختبارات ذكية شاملة" : "Smart quiz setup",
+                        icon: Target,
+                        testId: "dashboard-open-test-yourself-button",
                         cardTint:
                           "from-emerald-500/18 via-teal-500/6 to-transparent border-emerald-500/35 hover:border-emerald-400/70",
                         iconTint: "bg-emerald-500/18 text-emerald-600 dark:text-emerald-300",
-                        onClick: () => setDashWbOpen(true),
+                        onClick: () => setDashQuizOpen(true),
                       },
                       {
                         key: "qr-scanner",
@@ -1695,11 +1695,12 @@ export function DashboardShell() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDashWbOpen(true)}
+                  data-testid="dashboard-pill-test-yourself-button"
+                  onClick={() => setDashQuizOpen(true)}
                   className="h-8 px-3 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-emerald-500/20 cursor-pointer"
                 >
-                  <Presentation className="w-3.5 h-3.5" />
-                  <span>{locale === "ar" ? "السبورة التفاعلية" : "Smart Board"}</span>
+                  <Target className="w-3.5 h-3.5" />
+                  <span>{locale === "ar" ? "اختبر نفسك" : "Test Yourself"}</span>
                 </button>
                 <button
                   type="button"
@@ -2092,38 +2093,10 @@ export function DashboardShell() {
         }}
       />
     <ZorviaAiSuiteModal open={dashAiOpen} onClose={() => setDashAiOpen(false)} />
-      <AiInteractiveWhiteboardModal
-        open={dashWbOpen}
-        onClose={() => setDashWbOpen(false)}
-        onSaveSummaryToNotebook={async (plan) => {
-          const now = Date.now();
-          const { firstPage } = await createNotebook({
-            title: `ملخص: ${plan.lessonTitle}`.slice(0, 64),
-            subjectTag: plan.trackLabel,
-            coverDesignId: "emerald-executive",
-            templateId: "lined",
-            paperColor: "#FAF6EE",
-            orientation: "landscape",
-          });
-          await updatePage(firstPage.id, {
-            textBoxes: [
-              {
-                id: genId("txt"),
-                text: plan.summaryText,
-                x: 48,
-                y: 52,
-                width: Math.max(420, Math.min(720, (firstPage.width || 900) - 96)),
-                fontSize: 16,
-                color: "#0F172A",
-                createdAt: now,
-                updatedAt: now,
-              },
-            ],
-            bookmarkLabel: plan.lessonTitle.slice(0, 48),
-          });
-          await refreshUserProfile();
-          showToast("تم حفظ ملخص الدرس في دفتر جديد بنجاح");
-        }}
+      <TestYourselfModal
+        open={dashQuizOpen}
+        onClose={() => setDashQuizOpen(false)}
+        onOpenPlans={() => setPlansOpen(true)}
       />
       <BarcodeQrScannerModal open={dashQrOpen} onClose={() => setDashQrOpen(false)} />
       <PdfStudioModal open={dashPdfOpen} onClose={() => setDashPdfOpen(false)} />

@@ -105,8 +105,10 @@ export interface AppControlConfig {
   // Limits
   freeStorageGb: number;
   freeAiDailyCredits: number;
+  freeWeeklyQuizzes: number;
   vipStorageGb: number;
   vipAiDailyCredits: number;
+  vipWeeklyQuizzes: number;
   unlimitedStorageGb: number;
   // Ads (AdMob / AppLovin)
   adsEnabled: boolean;
@@ -153,8 +155,10 @@ export const DEFAULT_CONTROL_CONFIG: AppControlConfig = {
   cardGatewayNote: "أرسل آخر 4 أرقام من البطاقة ومرجع التحويل للمراجعة اليدوية وتفعيل الباقة فوراً.",
   freeStorageGb: 10,
   freeAiDailyCredits: 2,
+  freeWeeklyQuizzes: 3,
   vipStorageGb: 100,
   vipAiDailyCredits: 50,
+  vipWeeklyQuizzes: 15,
   unlimitedStorageGb: 1000,
   adsEnabled: true,
   admobEnabled: true,
@@ -177,7 +181,7 @@ const DEFAULT_STATE: CloudPayload = {
       lastActive: "نشط الآن",
       lastActiveTs: Date.now(),
       actionsCount: 150,
-      favoriteFeature: "السبورة التفاعلية AI + الأقلام الـ 36",
+      favoriteFeature: "اختبر نفسك (Test Yourself) + الأقلام الـ 36",
       suspended: false,
       lifetimePaidEgp: 0,
       lifetimePaidUsd: 0,
@@ -188,7 +192,7 @@ const DEFAULT_STATE: CloudPayload = {
   ],
   stats: {
     "الأقلام والكتابة الحرة": { daily: 18, weekly: 94, monthly: 380 },
-    "السبورة التفاعلية AI": { daily: 12, weekly: 61, monthly: 240 },
+    "اختبر نفسك (Test Yourself)": { daily: 12, weekly: 61, monthly: 240 },
     "مساعد الذكاء الاصطناعي (12 أداة)": { daily: 15, weekly: 72, monthly: 290 },
     "استوديو PDF": { daily: 8, weekly: 44, monthly: 175 },
     "مسجل المحاضرات الصوتي": { daily: 6, weekly: 33, monthly: 130 },
@@ -260,11 +264,23 @@ function sanitizeConfig(raw: unknown): AppControlConfig {
       0,
       100
     ),
+    freeWeeklyQuizzes: num(
+      c.freeWeeklyQuizzes,
+      DEFAULT_CONTROL_CONFIG.freeWeeklyQuizzes,
+      0,
+      500
+    ),
     vipStorageGb: num(c.vipStorageGb, DEFAULT_CONTROL_CONFIG.vipStorageGb, 10, 5000),
     vipAiDailyCredits: num(
       c.vipAiDailyCredits,
       DEFAULT_CONTROL_CONFIG.vipAiDailyCredits,
       5,
+      1000
+    ),
+    vipWeeklyQuizzes: num(
+      c.vipWeeklyQuizzes,
+      DEFAULT_CONTROL_CONFIG.vipWeeklyQuizzes,
+      1,
       1000
     ),
     unlimitedStorageGb: num(
