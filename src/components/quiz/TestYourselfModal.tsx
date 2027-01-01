@@ -15,6 +15,7 @@ import {
   Globe2,
   GraduationCap,
   Languages,
+  Loader2,
   Lock,
   MessageSquareText,
   Minus,
@@ -43,12 +44,24 @@ import {
   type WorkSessionTypeId,
 } from "@/lib/quiz/testYourselfConfig";
 import {
+  generatePracticalAdviceSession,
+  generateTestYourselfQuiz,
+  type PracticalAdviceSessionData,
+  type QuizGenerationProgress,
+  type QuizSessionData,
+} from "@/lib/ai/testYourselfGenerator";
+import {
+  PracticalAdviceRunner,
+  TestYourselfExamRunner,
+} from "@/components/quiz/TestYourselfExamRunner";
+import {
   OWNER_STATE_EVENT,
   readLocalCloudState,
 } from "@/lib/analytics/ownerTelemetry";
 import { isVerifiedOwnerProfile } from "@/lib/subscriptions/ownerAccess";
 import {
   TEST_YOURSELF_QUOTA_EVENT,
+  consumeQuizQuota,
   formatNextResetHint,
   formatQuizQuotaLabel,
   getQuizQuotaStatus,
@@ -104,11 +117,39 @@ export function TestYourselfModal({
   const [readyBlueprint, setReadyBlueprint] =
     useState<QuizSetupBlueprint | null>(null);
   const [quotaTick, setQuotaTick] = useState(0);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generationProgress, setGenerationProgress] =
+    useState<QuizGenerationProgress | null>(null);
+  const [generationError, setGenerationError] = useState<string | null>(null);
+  const [activeQuizSession, setActiveQuizSession] =
+    useState<QuizSessionData | null>(null);
+  const [activeAdviceSession, setActiveAdviceSession] =
+    useState<PracticalAdviceSessionData | null>(null);
 
   const topicRef = useRef<HTMLTextAreaElement | null>(null);
   const workFieldRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const blueprintRef = useRef<HTMLElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Abort any in-flight generation when modal closes or unmounts
+  useEffect(() => {
+    if (!open) {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      setIsGenerating(false);
+      setGenerationProgress(null);
+      setGenerationError(null);
+      setActiveQuizSession(null);
+      setActiveAdviceSession(null);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   // Scroll reliably to confirmation card whenever blueprint is rendered
   useEffect(() => {
@@ -140,14 +181,16 @@ export function TestYourselfModal({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !activeQuizSession && !activeAdviceSession && !isGenerating) {
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, onClose]);
+  }, [open, onClose, activeQuizSession, activeAdviceSession, isGenerating]);
 
   const isOwner = isVerifiedOwnerProfile(userProfile);
   const cloudConfig = useMemo(() => {
@@ -222,8 +265,16 @@ export function TestYourselfModal({
     setQuestionCount(clampQuestionCount(value, isProfessional));
   };
 
-  const handleConfirmBlueprint = () => {
+  const handleCancelGeneration = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsGenerating(false);
+    setGenerationProgress(null);
+  };
+
+  const handleStartExam = async () => {
     setValidationError(null);
+    setGenerationError(null);
 
     if (!quotaStatus.canStart) {
       setValidationError(
@@ -276,10 +327,132 @@ export function TestYourselfModal({
       strictScopeOnly: true,
       createdAt: Date.now(),
     };
-    setReadyBlueprint(blueprint);
+
+    abortControllerRef.current?.abort();
+    const ctrl = new AbortController();
+    abortControllerRef.current = ctrl;
+
+    setReadyBlueprint(null);
+    setIsGenerating(true);
+    setGenerationProgress({
+      phase: "researching",
+      batchIndex: 0,
+      totalBatches: Math.ceil(blueprint.questionCount / (blueprint.questionCount <= 40 ? 10 : 12)),
+      generatedCount: 0,
+      targetCount: blueprint.questionCount,
+      duplicatesFiltered: 0,
+      visualsAttached: 0,
+      percent: 5,
+      statusLabelAr: `جارٍ تجهيز محرك الأسئلة الصارم لموضوع «${blueprint.topic.slice(0, 42)}»...`,
+      statusLabelEn: `Preparing strict quiz engine for "${blueprint.topic.slice(0, 42)}"...`,
+      activeModels: [],
+    });
+
+    try {
+      if (blueprint.isProfessional && blueprint.workSessionType === "practical_advice") {
+        const advice = await generatePracticalAdviceSession({
+          blueprint,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return;
+
+        // Deduct weekly quota strictly when the actual session launches successfully
+        consumeQuizQuota({
+          userEmail: userProfile?.email,
+          planType: userProfile?.plan_type ?? "FREE",
+          isOwner,
+          freeVipEvent: cloudConfig.freeVipEvent,
+          freeWeeklyLimit: cloudConfig.freeWeeklyQuizzes,
+          vipWeeklyLimit: cloudConfig.vipWeeklyQuizzes,
+        });
+        setQuotaTick((t) => t + 1);
+        setActiveAdviceSession(advice);
+        setIsGenerating(false);
+        return;
+      }
+
+      const session = await generateTestYourselfQuiz({
+        blueprint,
+        signal: ctrl.signal,
+        onProgress: (prog) => {
+          if (!ctrl.signal.aborted) {
+            setGenerationProgress(prog);
+          }
+        },
+      });
+      if (ctrl.signal.aborted) return;
+
+      // Deduct 1 from weekly quota immediately upon actual successful exam start
+      consumeQuizQuota({
+        userEmail: userProfile?.email,
+        planType: userProfile?.plan_type ?? "FREE",
+        isOwner,
+        freeVipEvent: cloudConfig.freeVipEvent,
+        freeWeeklyLimit: cloudConfig.freeWeeklyQuizzes,
+        vipWeeklyLimit: cloudConfig.vipWeeklyQuizzes,
+      });
+      setQuotaTick((t) => t + 1);
+      setActiveQuizSession(session);
+      setIsGenerating(false);
+    } catch (err) {
+      if (ctrl.signal.aborted) return;
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : isAr
+            ? "حدث خطأ أثناء توليد الأسئلة. لم يتم خصم أي اختبار من رصيدك."
+            : "Failed to generate questions. No weekly quota was deducted.";
+      setGenerationError(msg);
+      setIsGenerating(false);
+      setGenerationProgress(null);
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
+      }
+    } finally {
+      if (abortControllerRef.current === ctrl) {
+        abortControllerRef.current = null;
+      }
+    }
   };
 
   if (!open) return null;
+
+  // Render live Full-Screen Interactive Exam Runner once generated
+  if (activeQuizSession) {
+    return (
+      <TestYourselfExamRunner
+        session={activeQuizSession}
+        locale={locale}
+        onExit={() => {
+          setActiveQuizSession(null);
+          onClose();
+        }}
+        onNewExam={() => {
+          setActiveQuizSession(null);
+          setReadyBlueprint(null);
+          setGenerationProgress(null);
+        }}
+      />
+    );
+  }
+
+  // Render Practical Advice Runner for working professionals
+  if (activeAdviceSession) {
+    return (
+      <PracticalAdviceRunner
+        data={activeAdviceSession}
+        locale={locale}
+        onClose={() => {
+          setActiveAdviceSession(null);
+          onClose();
+        }}
+        onNewSession={() => {
+          setActiveAdviceSession(null);
+          setReadyBlueprint(null);
+        }}
+      />
+    );
+  }
 
   const filteredUniSearch = uniSearch.trim().toLowerCase();
 
@@ -314,7 +487,7 @@ export function TestYourselfModal({
                 {isAr ? "اختبر نفسك" : "Test Yourself"}
               </h1>
               <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/15 border border-violet-500/30 text-violet-600 dark:text-violet-300">
-                {isAr ? "المرحلة 1 من 3 · إعداد الاختبار" : "Phase 1 of 3 · Setup"}
+                {isAr ? "المرحلة 2 من 3 · توليد ذكي وامتحان حي" : "Phase 2 of 3 · Live Exam"}
               </span>
             </div>
             <p className="text-[11px] sm:text-xs text-[var(--text-secondary)] truncate">
@@ -510,6 +683,27 @@ export function TestYourselfModal({
                 </div>
               </div>
             </section>
+          )}
+
+          {/* Generation Error Banner (zero quota deducted) */}
+          {generationError && (
+            <div
+              role="alert"
+              data-testid="quiz-generation-error"
+              className="rounded-2xl border border-amber-500/50 bg-amber-500/12 px-4 py-3.5 text-xs sm:text-sm font-bold text-amber-800 dark:text-amber-100 flex flex-wrap items-center justify-between gap-3"
+            >
+              <span className="flex items-start gap-2 leading-relaxed">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                <span>{generationError}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleStartExam()}
+                className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-extrabold shrink-0 cursor-pointer"
+              >
+                {isAr ? "إعادة المحاولة" : "Retry"}
+              </button>
+            </div>
           )}
 
           {/* Validation Error Banner */}
@@ -1331,23 +1525,118 @@ export function TestYourselfModal({
 
           <button
             type="button"
-            data-testid="quiz-start-preview-btn"
-            onClick={handleConfirmBlueprint}
-            className="zorvia-btn-primary h-11 px-5 sm:px-6 rounded-2xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer shrink-0 w-full sm:w-auto justify-center"
+            data-testid="quiz-start-exam-btn"
+            disabled={isGenerating}
+            onClick={() => void handleStartExam()}
+            className="zorvia-btn-primary h-11 px-5 sm:px-6 rounded-2xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer shrink-0 w-full sm:w-auto justify-center disabled:opacity-60"
           >
-            <Target className="w-4 h-4" />
+            {isGenerating ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Target className="w-4 h-4" />
+            )}
             <span>
               {isAr
                 ? isAdviceMode
-                  ? "تأكيد إعدادات جلسة النصائح والشرح"
-                  : "تأكيد الإعدادات والاستعداد للاختبار"
+                  ? "ابدأ جلسة النصائح والشرح الآن"
+                  : "ابدأ الاختبار الآن"
                 : isAdviceMode
-                  ? "Confirm Advice Session Setup"
-                  : "Confirm Quiz Setup"}
+                  ? "Start Advice Session"
+                  : "Start Exam Now"}
             </span>
           </button>
         </div>
       </footer>
+
+      {/* Live Sequential Batch Generation Progress Overlay */}
+      {isGenerating && generationProgress && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="quiz-generating-overlay"
+          className="fixed inset-0 z-[140] bg-[var(--bg-canvas)]/95 backdrop-blur-xl flex items-center justify-center p-4"
+        >
+          <div className="zorvia-glass rounded-3xl max-w-lg w-full p-6 sm:p-7 space-y-5 border border-violet-500/45 shadow-2xl">
+            <div className="flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-violet-600/20 border border-violet-400/40 text-violet-400 flex items-center justify-center shrink-0">
+                <Loader2 className="w-6 h-6 animate-spin" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base sm:text-lg font-black text-[var(--text-primary)]">
+                  {isAr ? "جارٍ توليد الامتحان الذكي" : "Generating Your Smart Exam"}
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)] truncate">
+                  {topic.trim()}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold">
+                <span className="text-[var(--text-secondary)]">
+                  {isAr ? generationProgress.statusLabelAr : generationProgress.statusLabelEn}
+                </span>
+                <span className="font-mono text-emerald-500 shrink-0 ms-2">
+                  {generationProgress.percent}%
+                </span>
+              </div>
+              <div className="w-full h-3 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-500 via-sky-500 to-violet-500 transition-all duration-300"
+                  style={{ width: `${Math.max(4, generationProgress.percent)}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5 text-center text-xs">
+              <div className="rounded-2xl bg-[var(--bg-input)] border border-[var(--border-subtle)] p-3">
+                <div className="text-lg font-black font-mono text-emerald-500">
+                  {generationProgress.generatedCount}/{generationProgress.targetCount}
+                </div>
+                <div className="text-[10px] font-semibold text-[var(--text-muted)] mt-0.5">
+                  {isAr ? "أسئلة فريدة" : "Unique Qs"}
+                </div>
+              </div>
+              <div className="rounded-2xl bg-[var(--bg-input)] border border-[var(--border-subtle)] p-3">
+                <div className="text-lg font-black font-mono text-violet-400">
+                  {generationProgress.duplicatesFiltered}
+                </div>
+                <div className="text-[10px] font-semibold text-[var(--text-muted)] mt-0.5">
+                  {isAr ? "تكرارات مرفوضة" : "Dupes Blocked"}
+                </div>
+              </div>
+              <div className="rounded-2xl bg-[var(--bg-input)] border border-[var(--border-subtle)] p-3">
+                <div className="text-lg font-black font-mono text-sky-400">
+                  {generationProgress.visualsAttached}
+                </div>
+                <div className="text-[10px] font-semibold text-[var(--text-muted)] mt-0.5">
+                  {isAr ? "صور ومخططات" : "Visuals"}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-200 flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>
+                {isAr
+                  ? "لا يتم خصم أي اختبار من حصتك الأسبوعية إلا بعد اكتمال التوليد وبدء الامتحان فعلياً."
+                  : "Weekly quota is only deducted once the exam successfully starts."}
+              </span>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                data-testid="quiz-cancel-generation-btn"
+                onClick={handleCancelGeneration}
+                className="h-9 px-4 rounded-xl zorvia-glass hover:border-rose-400/50 text-xs font-bold cursor-pointer"
+              >
+                {isAr ? "إلغاء التوليد" : "Cancel"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
