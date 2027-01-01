@@ -32,8 +32,8 @@ const MODE_ITEMS: Array<{
   },
   {
     id: "split",
-    label: "PDF جانبي",
-    title: "وضع PDF جانبي: ملف PDF في نصف والسبورة الحرة في النصف الآخر",
+    label: "صفحة جانبية",
+    title: "وضع صفحة جانبية (Side Page): ملف PDF في نصف والسبورة الحرة في النصف الآخر",
     Icon: Columns2,
   },
 ];

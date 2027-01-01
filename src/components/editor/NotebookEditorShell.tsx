@@ -48,6 +48,8 @@ import {
   PanelTop,
   Plus,
   Presentation,
+  RectangleHorizontal,
+  RectangleVertical,
   Redo2,
   RotateCcw,
   Shapes,
@@ -75,7 +77,6 @@ import {
   type CalcStampInsertPayload,
 } from "@/components/editor/FloatingCalculatorWidget";
 import { FloatingPenWidget } from "@/components/editor/FloatingPenWidget";
-import { FloatingPdfPageBar } from "@/components/editor/FloatingPdfPageBar";
 import { HandErasePopover } from "@/components/editor/HandErasePopover";
 import { PageStampItem } from "@/components/editor/PageStampItem";
 import { PageStrokeThumbnail } from "@/components/editor/PageStrokeThumbnail";
@@ -83,6 +84,7 @@ import { PageTemplateModal } from "@/components/editor/PageTemplateModal";
 import { FloatingPaperSettingsWidget } from "@/components/editor/FloatingPaperSettingsWidget";
 import { PdfMarginPopover } from "@/components/editor/PdfMarginPopover";
 import { PdfModeSwitcher } from "@/components/editor/PdfModeSwitcher";
+import { PdfThumbnailsGridDrawer } from "@/components/editor/PdfThumbnailsGridDrawer";
 import {
   PdfPageRenderLayer,
   PdfPageThumbnailBg,
@@ -188,12 +190,12 @@ function computePdfFitWidthView(
 ): { zoom: number; panX: number; panY: number } {
   const safeW = Math.max(1, pageWidth);
   const safeH = Math.max(1, pageHeight);
-  const sideMargin = containerWidth < 640 ? 16 : 32;
-  const topSafeY = isLeftDock ? 56 : 104;
-  const bottomSafeMargin = 62;
+  const sideMargin = containerWidth < 640 ? 10 : 20;
+  const topSafeY = isLeftDock ? 54 : 106;
+  const bottomSafeMargin = 18;
   const availW = Math.max(200, containerWidth - sideMargin * 2);
   const availH = Math.max(180, containerHeight - topSafeY - bottomSafeMargin);
-  const fitZoom = Math.max(MIN_ZOOM, Math.min(2.2, availW / safeW));
+  const fitZoom = Math.max(MIN_ZOOM, Math.min(2.5, availW / safeW));
   const scaledW = safeW * fitZoom;
   const scaledH = safeH * fitZoom;
   const panX = Math.round((containerWidth - scaledW) * 0.5);
@@ -215,13 +217,13 @@ function computePdfFitPageView(
 ): { zoom: number; panX: number; panY: number } {
   const safeW = Math.max(1, pageWidth);
   const safeH = Math.max(1, pageHeight);
-  const topSafeY = isLeftDock ? 56 : 104;
-  const bottomSafeMargin = 62;
-  const availW = Math.max(200, containerWidth - 32);
+  const topSafeY = isLeftDock ? 54 : 106;
+  const bottomSafeMargin = 18;
+  const availW = Math.max(200, containerWidth - 28);
   const availH = Math.max(180, containerHeight - topSafeY - bottomSafeMargin);
   const fitZoom = Math.max(
     MIN_ZOOM,
-    Math.min(2.0, Math.min(availW / safeW, availH / safeH))
+    Math.min(2.2, Math.min(availW / safeW, availH / safeH))
   );
   const panX = Math.round((containerWidth - safeW * fitZoom) * 0.5);
   const panY = Math.round(topSafeY + (availH - safeH * fitZoom) * 0.5);
@@ -302,6 +304,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const [activePageId, setActivePageId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const [pdfThumbnailsOpen, setPdfThumbnailsOpen] = useState(false);
+  const [pdfViewFitMode, setPdfViewFitMode] = useState<"fit-width" | "fit-page">("fit-width");
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("zorvia_pdf_view_fit_mode_v1");
+      if (saved === "fit-width" || saved === "fit-page") {
+        queueMicrotask(() => setPdfViewFitMode(saved));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [templateModal, setTemplateModal] = useState<{
     open: boolean;
@@ -823,13 +837,29 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           restoredMode === "split" && realW < 768
             ? Math.max(220, realH * restoredSplitRatio)
             : realH;
-        const fit = computePdfFitWidthView(
-          targetPage.width,
-          targetPage.height,
-          paneW,
-          paneH,
-          toolbarDockPosition === "left"
-        );
+        const savedFitMode = (() => {
+          try {
+            return window.localStorage.getItem("zorvia_pdf_view_fit_mode_v1");
+          } catch {
+            return null;
+          }
+        })();
+        const fit =
+          savedFitMode === "fit-page"
+            ? computePdfFitPageView(
+                targetPage.width,
+                targetPage.height,
+                paneW,
+                paneH,
+                toolbarDockPosition === "left"
+              )
+            : computePdfFitWidthView(
+                targetPage.width,
+                targetPage.height,
+                paneW,
+                paneH,
+                toolbarDockPosition === "left"
+              );
         cameraRef.current = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY };
         setZoom(fit.zoom);
         setPan({ x: fit.panX, y: fit.panY });
@@ -2447,13 +2477,22 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           nextMode === "split" && realW < 768
             ? Math.max(220, realH * splitRatio)
             : realH;
-        const fit = computePdfFitWidthView(
-          activePage.width,
-          activePage.height,
-          paneW,
-          paneH,
-          toolbarDockPosition === "left"
-        );
+        const fit =
+          pdfViewFitMode === "fit-page"
+            ? computePdfFitPageView(
+                activePage.width,
+                activePage.height,
+                paneW,
+                paneH,
+                toolbarDockPosition === "left"
+              )
+            : computePdfFitWidthView(
+                activePage.width,
+                activePage.height,
+                paneW,
+                paneH,
+                toolbarDockPosition === "left"
+              );
         cameraRef.current = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY };
         setZoom(fit.zoom);
         setPan({ x: fit.panX, y: fit.panY });
@@ -2495,7 +2534,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       } else if (nextMode === "surround") {
         showToast("وضع PDF + السبورة المحيطة اللانهائية في جميع الجهات");
       } else {
-        showToast("وضع PDF جانبي + السبورة الحرة");
+        showToast("وضع صفحة جانبية + السبورة الحرة");
       }
     },
     [
@@ -2503,6 +2542,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       activePageIsPdf,
       activePdfWorkspaceMode,
       notebook,
+      pdfViewFitMode,
       showToast,
       splitRatio,
       toolbarDockPosition,
@@ -2673,6 +2713,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       cameraRef.current = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY };
       setZoom(fit.zoom);
       setPan({ x: fit.panX, y: fit.panY });
+      setPdfViewFitMode("fit-width");
+      try {
+        window.localStorage.setItem("zorvia_pdf_view_fit_mode_v1", "fit-width");
+      } catch {
+        // ignore storage errors
+      }
       return;
     }
     animateZoomToPreset(1);
@@ -2712,6 +2758,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     cameraRef.current = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY };
     setZoom(fit.zoom);
     setPan({ x: fit.panX, y: fit.panY });
+    setPdfViewFitMode("fit-page");
+    try {
+      window.localStorage.setItem("zorvia_pdf_view_fit_mode_v1", "fit-page");
+    } catch {
+      // ignore storage errors
+    }
   }, [
     activePage,
     activePageIsPdf,
@@ -2722,6 +2774,20 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     viewportSize.height,
     viewportSize.width,
   ]);
+
+  const handleSwitchPdfViewFitMode = useCallback(
+    (mode: "fit-width" | "fit-page") => {
+      if (!activePage || !activePageIsPdf) return;
+      if (mode === "fit-width") {
+        handleFitScreen();
+        showToast("العرض العرضي (ملء عرض الشاشة)");
+      } else {
+        handleFitPdfFullPage();
+        showToast("العرض الطولي (الصفحة كاملة)");
+      }
+    },
+    [activePage, activePageIsPdf, handleFitPdfFullPage, handleFitScreen, showToast]
+  );
 
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
   const PrevIcon = isRTL ? ChevronRight : ChevronLeft;
@@ -3001,17 +3067,195 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     );
   };
 
-  // Shared Dockable Main Toolbar Inner Controls (Samsung-Notes-grade slim profile, 15-20% sleeker, RTL/LTR clean)
+  // Compact PDF-specific controls (mode switcher, landscape/portrait toggle, up/down arrows + counter, thumbnails grid)
+  const renderPdfToolbarControls = (vertical: boolean) => (
+    <>
+      <PdfModeSwitcher
+        mode={activePdfWorkspaceMode}
+        surroundColor={activePdfMarginConfig.color}
+        vertical={vertical}
+        onChangeMode={handleSwitchPdfWorkspaceMode}
+        onOpenBackgroundPicker={() => {
+          setOpenPopover("none");
+          setPdfMarginPopoverOpen((v) => !v);
+        }}
+      />
+
+      {/* Landscape (Fit-Width) / Portrait (Fit-Page) View Toggle */}
+      <div
+        data-testid="pdf-view-fit-switcher"
+        role="radiogroup"
+        aria-label="طريقة عرض صفحات PDF"
+        className={`inline-flex items-center shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5 gap-0.5 ${
+          vertical ? "flex-col rounded-2xl w-9" : "h-7"
+        }`}
+      >
+        <button
+          type="button"
+          role="radio"
+          aria-checked={pdfViewFitMode === "fit-width"}
+          data-testid="pdf-view-landscape"
+          title="عرض عرضي (Landscape / Fit-Width — يملأ عرض الشاشة)"
+          aria-label="عرض عرضي"
+          onClick={() => handleSwitchPdfViewFitMode("fit-width")}
+          className={`flex items-center justify-center gap-1 font-extrabold cursor-pointer transition-all shrink-0 ${
+            vertical
+              ? "w-8 h-7 rounded-xl"
+              : "h-full px-2 rounded-full text-[10px] whitespace-nowrap"
+          } ${
+            pdfViewFitMode === "fit-width"
+              ? "bg-amber-500 text-slate-950 shadow-sm"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10"
+          }`}
+        >
+          <RectangleHorizontal className="w-3.5 h-3.5 shrink-0" />
+          {!vertical && <span>عرضي</span>}
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={pdfViewFitMode === "fit-page"}
+          data-testid="pdf-view-portrait"
+          title="عرض طولي (Portrait / Fit-Page — يعرض الصفحة كاملة بالطول)"
+          aria-label="عرض طولي"
+          onClick={() => handleSwitchPdfViewFitMode("fit-page")}
+          className={`flex items-center justify-center gap-1 font-extrabold cursor-pointer transition-all shrink-0 ${
+            vertical
+              ? "w-8 h-7 rounded-xl"
+              : "h-full px-2 rounded-full text-[10px] whitespace-nowrap"
+          } ${
+            pdfViewFitMode === "fit-page"
+              ? "bg-violet-500 text-white shadow-sm"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10"
+          }`}
+        >
+          <RectangleVertical className="w-3.5 h-3.5 shrink-0" />
+          {!vertical && <span>طولي</span>}
+        </button>
+      </div>
+
+      {/* Up / Down PDF Page Navigation Arrows + Counter (ONLY two arrows) */}
+      <div
+        data-testid="pdf-toolbar-page-nav"
+        role="group"
+        aria-label="التنقل بين صفحات PDF"
+        className={`inline-flex items-center shrink-0 rounded-full border border-amber-400/40 bg-amber-500/10 p-0.5 gap-0.5 ${
+          vertical ? "flex-col rounded-2xl w-9" : "h-7"
+        }`}
+      >
+        <button
+          type="button"
+          data-testid="pdf-toolbar-prev-page"
+          disabled={activeIdx <= 0}
+          onClick={() => {
+            const prev = pages[activeIdx - 1];
+            if (prev) {
+              setSelectedTextBoxId(null);
+              handleJumpToPage(prev.id);
+            }
+          }}
+          aria-label="الصفحة السابقة"
+          title="الصفحة السابقة (↑)"
+          className={`rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-amber-500/25 disabled:opacity-30 cursor-pointer shrink-0 transition-colors ${
+            vertical ? "w-8 h-6" : "w-6 h-6"
+          }`}
+        >
+          <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          data-testid="pdf-toolbar-page-counter"
+          dir="ltr"
+          onClick={() => setPdfThumbnailsOpen((v) => !v)}
+          title={
+            activePage?.pdfSourcePageNumber &&
+            activePage.pdfSourcePageNumber !== activePage.pageNumber
+              ? `صفحة PDF رقم ${activePage.pdfSourcePageNumber} — اضغط لعرض مصغرات الصفحات`
+              : "اضغط لعرض مصغرات جميع صفحات PDF"
+          }
+          aria-label={`الصفحة ${activePage?.pageNumber ?? 1} من ${pages.length}`}
+          className={`rounded-full flex items-center justify-center font-mono font-black tabular-nums text-amber-700 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer shrink-0 transition-colors ${
+            vertical
+              ? "w-8 py-0.5 text-[9px] flex-col leading-tight"
+              : "h-6 px-2 text-[11px] gap-0.5 whitespace-nowrap"
+          }`}
+        >
+          <span>{activePage?.pageNumber ?? 1}</span>
+          <span className="opacity-55">/</span>
+          <span className="opacity-80">{pages.length}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="pdf-toolbar-next-page"
+          disabled={activeIdx >= pages.length - 1}
+          onClick={() => {
+            const next = pages[activeIdx + 1];
+            if (next) {
+              setSelectedTextBoxId(null);
+              handleJumpToPage(next.id);
+            }
+          }}
+          aria-label="الصفحة التالية"
+          title="الصفحة التالية (↓)"
+          className={`rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-amber-500/25 disabled:opacity-30 cursor-pointer shrink-0 transition-colors ${
+            vertical ? "w-8 h-6" : "w-6 h-6"
+          }`}
+        >
+          <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      </div>
+
+      {/* Page Thumbnails Grid Button (Samsung Notes style) */}
+      <button
+        type="button"
+        data-testid="pdf-thumbnails-grid-button"
+        aria-expanded={pdfThumbnailsOpen}
+        aria-haspopup="dialog"
+        title="مصغرات الصفحات (عرض جميع صفحات PDF في شبكة)"
+        aria-label="مصغرات الصفحات"
+        onClick={() => {
+          setOpenPopover("none");
+          setPdfMarginPopoverOpen(false);
+          setPdfThumbnailsOpen((v) => !v);
+        }}
+        className={`rounded-full border flex items-center justify-center gap-1 shrink-0 transition-all cursor-pointer font-extrabold ${
+          vertical
+            ? "w-9 h-9"
+            : "h-7 px-2.5 text-[10px] whitespace-nowrap"
+        } ${
+          pdfThumbnailsOpen
+            ? "bg-amber-500 border-amber-400 text-slate-950 shadow-[0_0_12px_rgba(245,158,11,0.45)]"
+            : "border-amber-400/40 bg-amber-500/12 text-amber-700 dark:text-amber-200 hover:bg-amber-500/25"
+        }`}
+      >
+        <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+        {!vertical && <span className="hidden sm:inline">مصغرات الصفحات</span>}
+      </button>
+    </>
+  );
+
+  // Shared Dockable Main Toolbar Inner Controls (Samsung-Notes-grade slim profile, zero overflow on desktop)
   const renderMainToolbarControls = (vertical: boolean) => (
     <div
       data-testid="editor-main-toolbar"
       data-dock={vertical ? "left" : "top"}
-      className={`zorvia-glass shadow-xl flex items-center gap-0.5 ${
+      className={`zorvia-glass shadow-xl flex ${
         vertical
-          ? "flex-col rounded-2xl px-1 py-1.5 max-h-[calc(100vh-4.5rem)] overflow-y-auto overflow-x-hidden w-[48px]"
-          : "flex-row rounded-full px-1.5 py-1 overflow-x-auto max-w-[96vw]"
+          ? "flex-col items-center gap-0.5 rounded-2xl px-1 py-1.5 max-h-[calc(100vh-4.5rem)] overflow-y-auto overflow-x-hidden w-[48px]"
+          : activePageIsPdf
+            ? "flex-col items-center gap-1 rounded-2xl px-2 py-1 max-w-[96vw]"
+            : "flex-row items-center gap-0.5 rounded-full px-1.5 py-1 overflow-x-auto max-w-[96vw] [scrollbar-width:none]"
       }`}
     >
+      <div
+        className={
+          vertical
+            ? "flex flex-col items-center gap-0.5"
+            : "flex flex-row items-center gap-0.5 overflow-x-auto max-w-full [scrollbar-width:none]"
+        }
+      >
       {/* Toolbar Dock Position Toggle (Top <-> Left) */}
       <button
         type="button"
@@ -3254,19 +3498,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         <Zap className="w-[18px] h-[18px]" />
       </button>
 
-      {/* Unified 3-Mode PDF Workspace Switcher (PDF Only / Infinite Surround / Split Side-by-Side) */}
-      {activePageIsPdf && (
-        <PdfModeSwitcher
-          mode={activePdfWorkspaceMode}
-          surroundColor={activePdfMarginConfig.color}
-          vertical={vertical}
-          onChangeMode={handleSwitchPdfWorkspaceMode}
-          onOpenBackgroundPicker={() => {
-            setOpenPopover("none");
-            setPdfMarginPopoverOpen((v) => !v);
-          }}
-        />
-      )}
+      {/* Vertical left-dock PDF controls stay inline */}
+      {vertical && activePageIsPdf && renderPdfToolbarControls(true)}
 
       {/* Thickness Quick Pill */}
       {!vertical && (activeTool === "pen" || activeTool === "highlighter") && (
@@ -3463,6 +3696,17 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                 : t.editor.savedLabel}
           </span>
         </>
+      )}
+      </div>
+
+      {/* Compact PDF Sub-Row inside Unified Top Toolbar (zero clipping, zero scrollbar at 1280x800) */}
+      {!vertical && activePageIsPdf && (
+        <div
+          data-testid="pdf-toolbar-row"
+          className="w-full pt-1 border-t border-[var(--border-subtle)]/70 flex flex-wrap items-center justify-center gap-1.5"
+        >
+          {renderPdfToolbarControls(false)}
+        </div>
       )}
     </div>
   );
@@ -3721,72 +3965,74 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           )}
         </div>
 
-        {/* Center: Quick PDF Page Jump Navigator (scales smoothly for hundreds/thousands of pages) */}
-        <div
-          data-testid="header-pdf-page-nav"
-          className="hidden md:flex items-center gap-1 px-1.5 h-8 rounded-full zorvia-glass border border-[var(--border-subtle)] shrink-0"
-        >
-          <button
-            type="button"
-            disabled={activeIdx <= 0}
-            onClick={() => {
-              const prev = pages[activeIdx - 1];
-              if (prev) {
-                setSelectedTextBoxId(null);
-                handleJumpToPage(prev.id);
-              }
-            }}
-            aria-label="الصفحة السابقة"
-            title="الصفحة السابقة"
-            className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+        {/* Center: Quick Page Jump Navigator for normal notebooks (PDF uses clean up/down arrows in the main toolbar) */}
+        {!activePageIsPdf && (
+          <div
+            data-testid="header-pdf-page-nav"
+            className="hidden md:flex items-center gap-1 px-1.5 h-8 rounded-full zorvia-glass border border-[var(--border-subtle)] shrink-0"
           >
-            <PrevIcon className="w-3.5 h-3.5" />
-          </button>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleJumpToPageNumber(pageJumpDraft);
-            }}
-            className="flex items-center gap-1 shrink-0"
-          >
-            <input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={Math.max(1, pages.length)}
-              value={pageJumpDraft}
-              aria-label="القفز الفوري لرقم الصفحة"
-              title="اكتب رقم الصفحة واضغط Enter للقفز الفوري"
-              onChange={(e) => setPageJumpDraft(e.target.value)}
-              onBlur={() => handleJumpToPageNumber(pageJumpDraft)}
-              style={{
-                width: `${Math.max(2.6, String(Math.max(1, pages.length)).length * 0.65 + 1.2)}rem`,
+            <button
+              type="button"
+              disabled={activeIdx <= 0}
+              onClick={() => {
+                const prev = pages[activeIdx - 1];
+                if (prev) {
+                  setSelectedTextBoxId(null);
+                  handleJumpToPage(prev.id);
+                }
               }}
-              className="h-6 px-1 rounded-md bg-[var(--bg-input)] border border-[var(--border-subtle)] text-center text-[11px] font-mono font-extrabold text-[var(--text-primary)] outline-none focus:border-amber-400"
-            />
-            <span className="text-[11px] font-mono font-bold text-[var(--text-muted)] whitespace-nowrap">
-              / {pages.length}
-            </span>
-          </form>
+              aria-label="الصفحة السابقة"
+              title="الصفحة السابقة"
+              className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+            >
+              <PrevIcon className="w-3.5 h-3.5" />
+            </button>
 
-          <button
-            type="button"
-            disabled={activeIdx >= pages.length - 1}
-            onClick={() => {
-              const next = pages[activeIdx + 1];
-              if (next) {
-                setSelectedTextBoxId(null);
-                handleJumpToPage(next.id);
-              }
-            }}
-            aria-label="الصفحة التالية"
-            title="الصفحة التالية"
-            className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
-          >
-            <NextIcon className="w-3.5 h-3.5" />
-          </button>
-        </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleJumpToPageNumber(pageJumpDraft);
+              }}
+              className="flex items-center gap-1 shrink-0"
+            >
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={Math.max(1, pages.length)}
+                value={pageJumpDraft}
+                aria-label="القفز الفوري لرقم الصفحة"
+                title="اكتب رقم الصفحة واضغط Enter للقفز الفوري"
+                onChange={(e) => setPageJumpDraft(e.target.value)}
+                onBlur={() => handleJumpToPageNumber(pageJumpDraft)}
+                style={{
+                  width: `${Math.max(2.6, String(Math.max(1, pages.length)).length * 0.65 + 1.2)}rem`,
+                }}
+                className="h-6 px-1 rounded-md bg-[var(--bg-input)] border border-[var(--border-subtle)] text-center text-[11px] font-mono font-extrabold text-[var(--text-primary)] outline-none focus:border-amber-400"
+              />
+              <span className="text-[11px] font-mono font-bold text-[var(--text-muted)] whitespace-nowrap">
+                / {pages.length}
+              </span>
+            </form>
+
+            <button
+              type="button"
+              disabled={activeIdx >= pages.length - 1}
+              onClick={() => {
+                const next = pages[activeIdx + 1];
+                if (next) {
+                  setSelectedTextBoxId(null);
+                  handleJumpToPage(next.id);
+                }
+              }}
+              aria-label="الصفحة التالية"
+              title="الصفحة التالية"
+              className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
+            >
+              <NextIcon className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* End: Palm Erase Toggle + Popover + Canvas Lock Toggle + Actions + Theme/Lang */}
         <div className="flex items-center gap-1 shrink-0">
@@ -4073,6 +4319,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           ref={viewportRef}
           data-testid="infinite-canvas-viewport"
           data-pdf-workspace-mode={activePageIsPdf ? activePdfWorkspaceMode : "notebook"}
+          data-pdf-view-fit={activePageIsPdf ? pdfViewFitMode : undefined}
           onContextMenu={(e) => e.preventDefault()}
           className="flex-1 min-w-0 relative overflow-hidden p-0 zorvia-ink-viewport"
           style={{
@@ -4705,7 +4952,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               {straightLineMode && !laserActive && (
                 <div
                   data-testid="straight-line-mode-pill"
-                  className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[46] flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white border border-violet-400/50 shadow-2xl backdrop-blur-md text-xs"
+                  className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[46] flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white border border-violet-400/50 shadow-2xl backdrop-blur-md text-xs"
                 >
                   <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: activeDrawColor }} />
                   <span className="font-bold whitespace-nowrap">
@@ -4822,31 +5069,21 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         onDisable={() => setFloatingCalcEnabled(false)}
       />
 
-      {/* Draggable & Collapsible Floating PDF Page Navigation Bar (isolated from drawing layer) */}
-      <FloatingPdfPageBar
-        visible={activePageIsPdf}
-        currentPage={activePage?.pageNumber ?? 1}
-        totalPages={pages.length}
+      {/* Samsung-Notes-Style PDF Page Thumbnails Grid Drawer */}
+      <PdfThumbnailsGridDrawer
+        open={pdfThumbnailsOpen && activePageIsPdf}
+        pages={pages}
+        activePageId={activePage?.id}
+        activePdfDocId={activePage?.pdfDocId}
+        strokesByPage={strokesByPage}
+        optimisticStrokes={optimisticStrokes}
+        notebookTitle={notebook.title}
         isRTL={isRTL}
-        zoom={zoom}
-        onZoomOut={() => handleZoomStep(1 / 1.25)}
-        onZoomIn={() => handleZoomStep(1.25)}
-        onFitWidth={handleFitScreen}
-        onPrev={() => {
-          const prev = pages[activeIdx - 1];
-          if (prev) {
-            setSelectedTextBoxId(null);
-            handleJumpToPage(prev.id);
-          }
+        onJumpToPage={(pageId) => {
+          setSelectedTextBoxId(null);
+          handleJumpToPage(pageId);
         }}
-        onNext={() => {
-          const next = pages[activeIdx + 1];
-          if (next) {
-            setSelectedTextBoxId(null);
-            handleJumpToPage(next.id);
-          }
-        }}
-        onJumpToPage={(pageNumber) => handleJumpToPageNumber(String(pageNumber))}
+        onClose={() => setPdfThumbnailsOpen(false)}
       />
 
       {/* Quick Hand-Erase Sensitivity Threshold Popover */}
@@ -5038,169 +5275,6 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         }}
       />
 
-      {/* Compact Floating Page Navigation, Side-Pages & Export Bar (Layer 4: UI Controls) */}
-      <div
-        data-testid="page-navigation-bar"
-        className="zorvia-locked-chrome fixed bottom-2.5 left-1/2 -translate-x-1/2 z-[45] max-w-[calc(100vw-1.5rem)]"
-      >
-        <div className="zorvia-glass rounded-full px-1.5 py-1 shadow-2xl border border-[var(--border-subtle)] flex items-center gap-1 overflow-x-auto">
-          <button
-            type="button"
-            data-testid="add-blank-before-button"
-            onClick={() => openInsertSidePagePicker("before")}
-            title="إضافة صفحة جانبية يساراً مع اختيار اللون (قبل الصفحة الحالية)"
-            className="h-7 px-2.5 rounded-full text-[10px] font-extrabold bg-sky-600/20 text-sky-600 dark:text-sky-300 border border-sky-500/35 hover:bg-sky-600/30 whitespace-nowrap cursor-pointer shrink-0 flex items-center gap-1"
-          >
-            <span
-              className="w-2 h-2 rounded-full border border-white/60 shrink-0"
-              style={{ backgroundColor: lastSidePageColor }}
-            />
-            <span>+ جانبية يساراً</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={activeIdx <= 0}
-            onClick={() => {
-              const prev = pages[activeIdx - 1];
-              if (prev) {
-                setSelectedTextBoxId(null);
-                handleJumpToPage(prev.id);
-              }
-            }}
-            aria-label="الصفحة السابقة"
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
-          >
-            <PrevIcon className="w-4 h-4" />
-          </button>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleJumpToPageNumber(pageJumpDraft);
-            }}
-            className="flex items-center gap-1 px-1 shrink-0"
-          >
-            <input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={Math.max(1, pages.length)}
-              value={pageJumpDraft}
-              aria-label="رقم الصفحة"
-              onChange={(e) => setPageJumpDraft(e.target.value)}
-              onBlur={() => handleJumpToPageNumber(pageJumpDraft)}
-              style={{
-                width: `${Math.max(2.8, String(Math.max(1, pages.length)).length * 0.65 + 1.3)}rem`,
-              }}
-              className="h-6 px-1 rounded-md bg-[var(--bg-input)] border border-[var(--border-subtle)] text-center text-[11px] font-mono font-bold text-[var(--text-primary)] outline-none focus:border-violet-400"
-            />
-            <span className="text-[11px] font-mono font-bold text-[var(--text-muted)] whitespace-nowrap">
-              / {pages.length}
-            </span>
-          </form>
-
-          {activePageIsPdf ? (
-            <button
-              type="button"
-              data-testid="bottom-pdf-margin-toggle"
-              aria-pressed={activePdfWorkspaceMode !== "pdf-only"}
-              onClick={() => {
-                const next: PdfWorkspaceMode =
-                  activePdfWorkspaceMode === "pdf-only"
-                    ? "surround"
-                    : activePdfWorkspaceMode === "surround"
-                      ? "split"
-                      : "pdf-only";
-                handleSwitchPdfWorkspaceMode(next);
-              }}
-              title="التبديل بين: PDF فقط / PDF + السبورة المحيطة / PDF جانبي"
-              className={`h-6 px-2 rounded-full text-[9.5px] font-black shrink-0 border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                activePdfWorkspaceMode === "surround"
-                  ? "bg-emerald-500/25 text-emerald-700 dark:text-emerald-200 border-emerald-400/60"
-                  : activePdfWorkspaceMode === "split"
-                    ? "bg-sky-500/25 text-sky-700 dark:text-sky-200 border-sky-400/60"
-                    : "bg-amber-500/20 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-emerald-500/18 hover:text-emerald-600"
-              }`}
-            >
-              {activePdfWorkspaceMode === "split" ? (
-                <Columns2 className="w-2.5 h-2.5 shrink-0" />
-              ) : (
-                <Expand className="w-2.5 h-2.5 shrink-0" />
-              )}
-              <span>
-                {activePdfWorkspaceMode === "pdf-only"
-                  ? "PDF فقط"
-                  : activePdfWorkspaceMode === "surround"
-                    ? "PDF + سبورة"
-                    : "PDF جانبي"}
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="edit-side-page-color-button"
-              onClick={() => openEditSidePageColorPicker(activePage ?? undefined)}
-              title="تغيير لون الصفحة الجانبية الحالية"
-              className="h-6 px-2 rounded-full text-[9.5px] font-black shrink-0 bg-violet-500/20 hover:bg-violet-500/30 text-violet-600 dark:text-violet-200 border border-violet-500/40 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <span
-                className="w-2.5 h-2.5 rounded-full border border-white/75 shrink-0"
-                style={{ backgroundColor: effectivePaperBg || "#FFFFFF" }}
-              />
-              <Palette className="w-3 h-3 shrink-0" />
-              <span className="hidden sm:inline">لون الصفحة</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={activeIdx >= pages.length - 1}
-            onClick={() => {
-              const next = pages[activeIdx + 1];
-              if (next) {
-                setSelectedTextBoxId(null);
-                handleJumpToPage(next.id);
-              }
-            }}
-            aria-label="الصفحة التالية"
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-violet-500/15 disabled:opacity-30 cursor-pointer shrink-0"
-          >
-            <NextIcon className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            data-testid="add-blank-after-button"
-            onClick={() => openInsertSidePagePicker("after")}
-            title="إضافة صفحة جانبية يميناً مع اختيار اللون (بعد الصفحة الحالية)"
-            className="h-7 px-2.5 rounded-full text-[10px] font-extrabold bg-emerald-600/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-600/30 whitespace-nowrap cursor-pointer shrink-0 flex items-center gap-1"
-          >
-            <span
-              className="w-2 h-2 rounded-full border border-white/60 shrink-0"
-              style={{ backgroundColor: lastSidePageColor }}
-            />
-            <span>+ جانبية يميناً</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="share-export-pdf-button"
-            disabled={exportState.active}
-            onClick={handleExportAnnotatedPdf}
-            title="تصدير ومشاركة PDF"
-            className="h-7 px-2.5 rounded-full text-[10px] font-extrabold bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
-          >
-            {exportState.active ? (
-              <Loader2 className="w-3 h-3 animate-spin" />
-            ) : (
-              <Share2 className="w-3 h-3" />
-            )}
-            <span className="hidden md:inline">تصدير PDF</span>
-          </button>
-        </div>
-      </div>
-
       {/* Side-Page Background Color & Pattern Picker (Insert before/after ANY page OR Edit color anytime) */}
       <SidePageColorPickerModal
         open={sidePagePicker.open}
@@ -5224,7 +5298,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
       {/* Annotated PDF Export Progress Banner */}
       {exportState.active && (
-        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[75] w-[min(92vw,360px)] zorvia-glass rounded-2xl p-3 border border-sky-400/50 shadow-2xl space-y-2">
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[75] w-[min(92vw,360px)] zorvia-glass rounded-2xl p-3 border border-sky-400/50 shadow-2xl space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs font-bold text-[var(--text-primary)]">
             <span className="flex items-center gap-2 truncate">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
@@ -5256,7 +5330,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       {statusToast && (
         <div
           role="status"
-          className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[70] zorvia-glass px-4 py-2 rounded-full text-xs font-semibold text-[var(--text-primary)] border border-violet-400/50 shadow-xl whitespace-nowrap"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[70] zorvia-glass px-4 py-2 rounded-full text-xs font-semibold text-[var(--text-primary)] border border-violet-400/50 shadow-xl whitespace-nowrap"
         >
           {statusToast}
         </div>

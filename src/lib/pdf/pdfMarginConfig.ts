@@ -50,8 +50,8 @@ export const PDF_WORKSPACE_MODES: PdfWorkspaceModeOption[] = [
   },
   {
     id: "split",
-    labelAr: "PDF جانبي",
-    shortLabelAr: "PDF جانبي",
+    labelAr: "صفحة جانبية",
+    shortLabelAr: "صفحة جانبية",
     descAr: "الـ PDF في نصف الشاشة والسبورة اللانهائية في النصف الآخر",
   },
 ];
