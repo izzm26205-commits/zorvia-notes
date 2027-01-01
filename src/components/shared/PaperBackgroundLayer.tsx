@@ -18,7 +18,7 @@ export interface PaperBackgroundLayerProps {
  * Infinite-DPI procedural SVG pattern & vector geometry engine for all 105 templates.
  * Renders razor-sharp at 400%+ zoom on both Landscape and Portrait pages with zero baked-in prose.
  */
-export function PaperBackgroundLayer({
+export const PaperBackgroundLayer = React.memo(function PaperBackgroundLayer({
   templateId,
   backgroundColor,
   spacingMm,
@@ -1370,4 +1370,4 @@ export function PaperBackgroundLayer({
       {renderPattern()}
     </div>
   );
-}
+});

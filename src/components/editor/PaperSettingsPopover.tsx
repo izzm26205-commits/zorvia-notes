@@ -32,6 +32,8 @@ interface PaperSettingsPopoverProps {
   lineOpacity: number;
   orientation: PageOrientation;
   paperEdgeToEdge: boolean;
+  classNameOverride?: string;
+  style?: React.CSSProperties;
   onToggleEdgeToEdge: () => void;
   onLiveColorChange?: (hex: string) => void;
   onNotify?: (msg: string) => void;
@@ -57,6 +59,8 @@ export function PaperSettingsPopover({
   lineOpacity,
   orientation,
   paperEdgeToEdge,
+  classNameOverride,
+  style,
   onToggleEdgeToEdge,
   onLiveColorChange,
   onNotify,
@@ -77,6 +81,8 @@ export function PaperSettingsPopover({
       lineOpacity={lineOpacity}
       orientation={orientation}
       paperEdgeToEdge={paperEdgeToEdge}
+      classNameOverride={classNameOverride}
+      style={style}
       onToggleEdgeToEdge={onToggleEdgeToEdge}
       onLiveColorChange={onLiveColorChange}
       onNotify={onNotify}
@@ -95,6 +101,8 @@ function PaperSettingsPopoverInner({
   lineOpacity,
   orientation,
   paperEdgeToEdge,
+  classNameOverride,
+  style,
   onToggleEdgeToEdge,
   onLiveColorChange,
   onNotify,
@@ -147,7 +155,11 @@ function PaperSettingsPopoverInner({
       data-testid="paper-settings-popover"
       role="dialog"
       aria-label={t.editor.paper.settingsTitle}
-      className="fixed inset-x-3 top-16 sm:inset-x-auto sm:end-4 sm:w-[348px] max-h-[calc(100vh-5rem)] overflow-y-auto z-[60] zorvia-dropdown rounded-3xl p-4 space-y-4 shadow-2xl border border-[var(--border-glass)]"
+      style={style}
+      className={
+        classNameOverride ??
+        "fixed inset-x-3 top-16 sm:inset-x-auto sm:end-4 sm:w-[348px] max-h-[calc(100vh-5rem)] overflow-y-auto z-[60] zorvia-dropdown rounded-3xl p-4 space-y-4 shadow-2xl border border-[var(--border-glass)]"
+      }
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2">

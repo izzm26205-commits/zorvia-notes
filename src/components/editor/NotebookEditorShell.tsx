@@ -80,7 +80,7 @@ import { HandErasePopover } from "@/components/editor/HandErasePopover";
 import { PageStampItem } from "@/components/editor/PageStampItem";
 import { PageStrokeThumbnail } from "@/components/editor/PageStrokeThumbnail";
 import { PageTemplateModal } from "@/components/editor/PageTemplateModal";
-import { PaperSettingsPopover } from "@/components/editor/PaperSettingsPopover";
+import { FloatingPaperSettingsWidget } from "@/components/editor/FloatingPaperSettingsWidget";
 import { PdfMarginPopover } from "@/components/editor/PdfMarginPopover";
 import { PdfModeSwitcher } from "@/components/editor/PdfModeSwitcher";
 import {
@@ -307,6 +307,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     open: boolean;
     mode: "add" | "edit";
   }>({ open: false, mode: "add" });
+  const [floatingPaperSettingsEnabled, setFloatingPaperSettingsEnabled] = useState(false);
   const [paperSettingsOpen, setPaperSettingsOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [audioModalOpen, setAudioModalOpen] = useState(false);
@@ -528,6 +529,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       if (
         paperSettingsOpen &&
         !target.closest('[data-testid="paper-settings-popover"]') &&
+        !target.closest('[data-testid="floating-paper-settings-widget"]') &&
         !target.closest('[data-testid="paper-settings-toggle"]')
       ) {
         setPaperSettingsOpen(false);
@@ -1698,6 +1700,44 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     },
     [canvasLocked]
   );
+
+  // Shared stable callbacks across ALL CanvasDrawingLayer mounts (regular, PDF, surround, split)
+  const handleEraseActiveChange = useCallback((active: boolean) => {
+    isErasingRef.current = active;
+  }, []);
+
+  const handleFocusPage = useCallback((id: string) => {
+    setActivePageId((curr) => (curr === id ? curr : id));
+  }, []);
+
+  const toggleFloatingPaperSettings = useCallback(() => {
+    setFloatingPaperSettingsEnabled((prev) => {
+      const next = !prev;
+      if (!next) {
+        setPaperSettingsOpen(false);
+      }
+      try {
+        window.localStorage.setItem(
+          "zorvia_floating_paper_settings_enabled_v1",
+          next ? "true" : "false"
+        );
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("zorvia_floating_paper_settings_enabled_v1");
+      if (raw === "true") {
+        queueMicrotask(() => setFloatingPaperSettingsEnabled(true));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const handleNoteChange = (pageId: string, value: string) => {
     setNoteDrafts((prev) => ({ ...prev, [pageId]: value }));
@@ -3828,12 +3868,17 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           <button
             type="button"
             data-testid="paper-settings-toggle"
-            onClick={() => setPaperSettingsOpen((v) => !v)}
-            title={t.editor.paper.settingsTitle}
+            aria-pressed={floatingPaperSettingsEnabled}
+            onClick={toggleFloatingPaperSettings}
+            title={
+              locale === "ar"
+                ? "إظهار/إخفاء أيقونة إعدادات ولون الصفحة العائمة"
+                : "Show/hide floating page settings & color icon"
+            }
             aria-label={t.editor.paper.settingsTitle}
             className={`h-9 w-9 min-h-[36px] min-w-[36px] rounded-full border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
-              paperSettingsOpen
-                ? "bg-sky-500/20 border-sky-400/60 text-sky-500"
+              floatingPaperSettingsEnabled
+                ? "bg-sky-500/20 border-sky-400/60 text-sky-500 shadow-[0_0_12px_rgba(56,189,248,0.35)]"
                 : "zorvia-glass text-[var(--text-primary)] hover:border-sky-400/50"
             }`}
           >
@@ -4191,12 +4236,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   palmLabel={t.editor.canvas.palmEraseActive}
                   handLabel={t.editor.canvas.handEraseActive}
                   onStrokeStart={dismissAllPopovers}
-                  onEraseActiveChange={(active) => {
-                    isErasingRef.current = active;
-                  }}
-                  onFocusPage={(id) => {
-                    if (activePageId !== id) setActivePageId(id);
-                  }}
+                  onEraseActiveChange={handleEraseActiveChange}
+                  onFocusPage={handleFocusPage}
                   onStrokeComplete={handleStrokeComplete}
                   onStrokesMutated={handlePageSpaceStrokesMutated}
                   onPinchTransform={handlePinchTransform}
@@ -4309,12 +4350,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   palmLabel={t.editor.canvas.palmEraseActive}
                   handLabel={t.editor.canvas.handEraseActive}
                   onStrokeStart={dismissAllPopovers}
-                  onEraseActiveChange={(active) => {
-                    isErasingRef.current = active;
-                  }}
-                  onFocusPage={(id) => {
-                    if (activePageId !== id) setActivePageId(id);
-                  }}
+                  onEraseActiveChange={handleEraseActiveChange}
+                  onFocusPage={handleFocusPage}
                   onStrokeComplete={handleStrokeComplete}
                   onStrokesMutated={handleWorkspaceSpaceStrokesMutated}
                   onPinchTransform={handleSplitPinchTransform}
@@ -4619,12 +4656,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   palmLabel={t.editor.canvas.palmEraseActive}
                   handLabel={t.editor.canvas.handEraseActive}
                   onStrokeStart={dismissAllPopovers}
-                  onEraseActiveChange={(active) => {
-                    isErasingRef.current = active;
-                  }}
-                  onFocusPage={(id) => {
-                    if (activePageId !== id) setActivePageId(id);
-                  }}
+                  onEraseActiveChange={handleEraseActiveChange}
+                  onFocusPage={handleFocusPage}
                   onStrokeComplete={handleStrokeComplete}
                   onStrokesMutated={
                     activePageIsPdf && activePdfWorkspaceMode === "pdf-only"
@@ -4903,8 +4936,19 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         <SmartDocumentScannerModal open={scanModalOpen} onClose={() => setScanModalOpen(false)} />
         <AudioLectureRecorderModal open={audioModalOpen} onClose={() => setAudioModalOpen(false)} />
         <BarcodeQrScannerModal open={qrModalOpen} onClose={() => setQrModalOpen(false)} onInsertText={(txt) => { navigator.clipboard?.writeText(txt); showToast("تم نسخ محتوى QR/الباركود وجاهز للصق في الورقة"); }} />
-        <PaperSettingsPopover
-        open={paperSettingsOpen}
+      <FloatingPaperSettingsWidget
+        enabled={floatingPaperSettingsEnabled}
+        menuOpen={paperSettingsOpen}
+        onMenuOpenChange={setPaperSettingsOpen}
+        onDisable={() => {
+          setPaperSettingsOpen(false);
+          setFloatingPaperSettingsEnabled(false);
+          try {
+            window.localStorage.setItem("zorvia_floating_paper_settings_enabled_v1", "false");
+          } catch {
+            // ignore storage errors
+          }
+        }}
         pageCount={pages.length}
         templateId={activePage?.templateId ?? notebook.templateId}
         backgroundColor={effectivePaperBg ?? notebook.paperColor ?? "#FFFFFF"}
@@ -4928,7 +4972,6 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         onOpenTemplateGallery={() =>
           setTemplateModal({ open: true, mode: "edit" })
         }
-        onClose={() => setPaperSettingsOpen(false)}
         onApply={async (patch, scope) => {
           if (paperColorSaveTimerRef.current) {
             clearTimeout(paperColorSaveTimerRef.current);

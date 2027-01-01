@@ -1415,7 +1415,7 @@ export function renderLiveDot(
     const halfLen = w * 0.52;
     const halfThick = Math.max(0.8, w * ratio * 0.5);
     ctx.translate(pt.x, pt.y);
-    ctx.rotate(angleRad);
+    ctx.rotate(-angleRad);
     ctx.fillRect(-halfLen, -halfThick, halfLen * 2, halfThick * 2);
   } else {
     ctx.beginPath();
@@ -1429,7 +1429,7 @@ export function renderLiveDot(
 /**
  * O(1) incremental live segment renderer for pointermove.
  * Draws ONLY the newest tapered variable-width Bezier ribbon polygon directly onto
- * the desynchronized active canvas (no clearRect, no full-stroke re-interpolation,
+ * the dedicated active stroke canvas (no clearRect, no full-stroke re-interpolation,
  * zero double-alpha joints when paired with CSS opacity on the live canvas element).
  */
 export function renderLiveSegment(
@@ -1479,9 +1479,9 @@ export function renderLiveSegment(
     const halfLen2 = w2 * 0.52;
     const halfThick = Math.max(0.8, Math.max(w1, w2) * ratio * 0.5);
     const dx1 = cosA * halfLen1;
-    const dy1 = sinA * halfLen1;
+    const dy1 = -sinA * halfLen1;
     const dx2 = cosA * halfLen2;
-    const dy2 = sinA * halfLen2;
+    const dy2 = -sinA * halfLen2;
 
     ctx.beginPath();
     ctx.moveTo(fromPt.x - dx1, fromPt.y - dy1);

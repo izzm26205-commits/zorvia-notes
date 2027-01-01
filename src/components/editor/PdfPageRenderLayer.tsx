@@ -51,7 +51,7 @@ export interface PdfPageRenderLayerProps {
  * - Shares exact (panX, panY, zoom) coordinate transform with CanvasDrawingLayer
  *   so ink strokes stay pixel-locked across zoom, pan, PDF page, and margins.
  */
-export function PdfPageRenderLayer({
+export const PdfPageRenderLayer = React.memo(function PdfPageRenderLayer({
   page,
   panX,
   panY,
@@ -526,7 +526,7 @@ export function PdfPageRenderLayer({
       )}
     </>
   );
-}
+});
 
 /**
  * Lazy-rendered thumbnail background for PDF pages inside sidebar & grid overview.
