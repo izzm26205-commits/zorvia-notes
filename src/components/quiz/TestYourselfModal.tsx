@@ -113,6 +113,7 @@ export function TestYourselfModal({
   const [topic, setTopic] = useState("");
   const [difficulty, setDifficulty] = useState<QuizDifficultyId>("medium");
   const [questionCount, setQuestionCount] = useState<number>(30);
+  const [countInputDraft, setCountInputDraft] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [readyBlueprint, setReadyBlueprint] =
     useState<QuizSetupBlueprint | null>(null);
@@ -132,16 +133,28 @@ export function TestYourselfModal({
   const blueprintRef = useRef<HTMLElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Abort any in-flight generation when modal closes or unmounts
+  const resetTransientState = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsGenerating(false);
+    setGenerationProgress(null);
+    setGenerationError(null);
+    setValidationError(null);
+    setActiveQuizSession(null);
+    setActiveAdviceSession(null);
+    setCountInputDraft(null);
+  };
+
+  const handleCloseModal = () => {
+    resetTransientState();
+    onClose();
+  };
+
+  // Abort any in-flight generation when modal closes or unmounts (no synchronous setState)
   useEffect(() => {
     if (!open) {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
-      setIsGenerating(false);
-      setGenerationProgress(null);
-      setGenerationError(null);
-      setActiveQuizSession(null);
-      setActiveAdviceSession(null);
     }
   }, [open]);
 
@@ -182,6 +195,8 @@ export function TestYourselfModal({
     document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !activeQuizSession && !activeAdviceSession && !isGenerating) {
+        abortControllerRef.current?.abort();
+        abortControllerRef.current = null;
         onClose();
       }
     };
@@ -254,6 +269,7 @@ export function TestYourselfModal({
     }
     const nextMax = getMaxQuestionsForTrack(next.group === "professional");
     setQuestionCount((cur) => Math.min(nextMax, Math.max(QUIZ_MIN_QUESTIONS, cur)));
+    setCountInputDraft(null);
   };
 
   const handleToggleGroup = (groupId: Exclude<QuizTrackGroupId, "professional">) => {
@@ -262,6 +278,7 @@ export function TestYourselfModal({
 
   const handleQuestionCountChange = (value: number) => {
     if (!Number.isFinite(value)) return;
+    setCountInputDraft(null);
     setQuestionCount(clampQuestionCount(value, isProfessional));
   };
 
@@ -425,13 +442,13 @@ export function TestYourselfModal({
         session={activeQuizSession}
         locale={locale}
         onExit={() => {
-          setActiveQuizSession(null);
-          onClose();
+          handleCloseModal();
         }}
         onNewExam={() => {
           setActiveQuizSession(null);
           setReadyBlueprint(null);
           setGenerationProgress(null);
+          setGenerationError(null);
         }}
       />
     );
@@ -444,12 +461,12 @@ export function TestYourselfModal({
         data={activeAdviceSession}
         locale={locale}
         onClose={() => {
-          setActiveAdviceSession(null);
-          onClose();
+          handleCloseModal();
         }}
         onNewSession={() => {
           setActiveAdviceSession(null);
           setReadyBlueprint(null);
+          setGenerationError(null);
         }}
       />
     );
@@ -531,7 +548,7 @@ export function TestYourselfModal({
           <button
             type="button"
             data-testid="test-yourself-close-btn"
-            onClick={onClose}
+            onClick={handleCloseModal}
             aria-label={isAr ? "إغلاق اختبر نفسك" : "Close Test Yourself"}
             className="h-10 px-3 sm:px-4 rounded-xl zorvia-glass hover:border-rose-400/50 text-[var(--text-primary)] flex items-center gap-1.5 text-xs font-bold cursor-pointer transition"
           >
@@ -1398,8 +1415,35 @@ export function TestYourselfModal({
                       data-testid="question-count-input"
                       min={QUIZ_MIN_QUESTIONS}
                       max={maxQuestions}
-                      value={safeQuestionCount}
-                      onChange={(e) => handleQuestionCountChange(Number(e.target.value))}
+                      value={countInputDraft ?? String(safeQuestionCount)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setCountInputDraft(raw);
+                        if (raw.trim() === "") return;
+                        const num = Number(raw);
+                        if (
+                          Number.isFinite(num) &&
+                          num >= QUIZ_MIN_QUESTIONS &&
+                          num <= maxQuestions
+                        ) {
+                          setQuestionCount(Math.round(num));
+                        }
+                      }}
+                      onBlur={() => {
+                        if (countInputDraft === null) return;
+                        const num = Number(countInputDraft);
+                        if (countInputDraft.trim() === "" || !Number.isFinite(num)) {
+                          setQuestionCount(QUIZ_MIN_QUESTIONS);
+                        } else {
+                          setQuestionCount(clampQuestionCount(num, isProfessional));
+                        }
+                        setCountInputDraft(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.currentTarget.blur();
+                        }
+                      }}
                       className="w-20 h-10 rounded-xl zorvia-input text-center font-mono font-extrabold text-sm"
                     />
                     <button
@@ -1469,7 +1513,8 @@ export function TestYourselfModal({
                       : "Auto-Calculated Timer"}
                   </span>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                    {isAr ? difficultyMeta.labelAr : difficultyMeta.labelEn} ({difficultyMeta.badgeAr})
+                    {isAr ? difficultyMeta.labelAr : difficultyMeta.labelEn} (
+                    {isAr ? difficultyMeta.badgeAr : difficultyMeta.badgeEn})
                   </span>
                 </div>
 

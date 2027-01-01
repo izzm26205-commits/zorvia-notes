@@ -35,7 +35,8 @@ export function QuestionVisualCard({
   isAr: boolean;
   onZoom: (src: string, caption: string, credit: string) => void;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const imgFailed = Boolean(visual.imageUrl && failedUrl === visual.imageUrl);
 
   const fallbackSvgUri = useMemo(() => {
     const svg =
@@ -67,7 +68,11 @@ export function QuestionVisualCard({
         <img
           src={activeSrc}
           alt={visual.alt || visual.caption}
-          onError={() => setImgFailed(true)}
+          onError={() => {
+            if (visual.imageUrl) {
+              setFailedUrl(visual.imageUrl);
+            }
+          }}
           className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-[1.02]"
         />
         <button

@@ -195,7 +195,7 @@ export function OnboardingFlow() {
                     className="text-[11px] text-violet-300/80 hover:text-white flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    Reset
+                    {locale === "ar" ? "إعادة تعيين" : "Reset"}
                   </button>
                 </div>
 

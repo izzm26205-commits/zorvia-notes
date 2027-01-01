@@ -6,7 +6,6 @@ import {
   ArrowRight,
   Award,
   BookOpen,
-  Check,
   CheckCircle2,
   Clock,
   Eye,
@@ -141,7 +140,7 @@ function cleanDisplayText(raw: string | undefined): string {
     .trim();
 }
 
-function getScoreTier(pct: number, isAr: boolean) {
+function getScoreTier(pct: number) {
   if (pct >= 90) {
     return {
       gradeAr: "ممتاز · إتقان استثنائي",
@@ -440,8 +439,8 @@ export function TestYourselfResultsScreen({
   );
 
   const tier = useMemo(
-    () => getScoreTier(grading.exactPercent, isUiAr),
-    [grading.exactPercent, isUiAr]
+    () => getScoreTier(grading.exactPercent),
+    [grading.exactPercent]
   );
 
   const filteredRows = useMemo(() => {
@@ -1131,6 +1130,7 @@ export function TestYourselfResultsScreen({
                         {q.visual && (
                           <div className="lg:col-span-5">
                             <QuestionVisualCard
+                              key={q.id}
                               visual={q.visual}
                               question={q}
                               isAr={isCurriculumAr}

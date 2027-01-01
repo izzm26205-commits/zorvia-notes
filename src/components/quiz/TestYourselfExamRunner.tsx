@@ -64,8 +64,8 @@ export function TestYourselfExamRunner({
   const diffMeta = getDifficultyById(session.blueprint.difficulty);
 
   // Accurate deadline-based timer so background tab throttling never drifts
-  const startedAtRef = useRef<number>(Date.now());
-  const deadlineMsRef = useRef<number>(startedAtRef.current + initialDurationSeconds * 1000);
+  const startedAtRef = useRef<number>(0);
+  const deadlineMsRef = useRef<number>(0);
   const autoSubmittedRef = useRef<boolean>(false);
 
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -74,7 +74,7 @@ export function TestYourselfExamRunner({
   const [remainingSeconds, setRemainingSeconds] = useState(initialDurationSeconds);
   const [isLocked, setIsLocked] = useState(false);
   const [submissionReason, setSubmissionReason] = useState<ExamSubmissionReason | null>(null);
-  const [submittedAtMs, setSubmittedAtMs] = useState<number | null>(null);
+  const [finalElapsedSeconds, setFinalElapsedSeconds] = useState<number | null>(null);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
   const [paletteExpanded, setPaletteExpanded] = useState(false);
@@ -87,22 +87,38 @@ export function TestYourselfExamRunner({
 
   const questionAreaRef = useRef<HTMLDivElement | null>(null);
 
-  const finalizeExam = useCallback((reason: ExamSubmissionReason) => {
-    if (autoSubmittedRef.current) return;
-    autoSubmittedRef.current = true;
-    setIsLocked(true);
-    setSubmissionReason(reason);
-    setSubmittedAtMs(Date.now());
-    setConfirmSubmitOpen(false);
-    setConfirmExitOpen(false);
-    if (reason === "timeout") {
-      setRemainingSeconds(0);
-    }
-  }, []);
+  const finalizeExam = useCallback(
+    (reason: ExamSubmissionReason) => {
+      if (autoSubmittedRef.current) return;
+      autoSubmittedRef.current = true;
+      setIsLocked(true);
+      setSubmissionReason(reason);
+      const elapsed =
+        reason === "timeout"
+          ? initialDurationSeconds
+          : startedAtRef.current > 0
+            ? Math.min(
+                initialDurationSeconds,
+                Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000))
+              )
+            : Math.max(1, initialDurationSeconds);
+      setFinalElapsedSeconds(elapsed);
+      setConfirmSubmitOpen(false);
+      setConfirmExitOpen(false);
+      if (reason === "timeout") {
+        setRemainingSeconds(0);
+      }
+    },
+    [initialDurationSeconds]
+  );
 
-  // Precise countdown tick using Date.now() delta
+  // Precise countdown tick using Date.now() delta (initialized inside effect for React purity)
   useEffect(() => {
     if (isLocked) return;
+    if (startedAtRef.current === 0 || deadlineMsRef.current === 0) {
+      startedAtRef.current = Date.now();
+      deadlineMsRef.current = startedAtRef.current + initialDurationSeconds * 1000;
+    }
     const tick = () => {
       const rem = Math.max(0, Math.ceil((deadlineMsRef.current - Date.now()) / 1000));
       setRemainingSeconds(rem);
@@ -113,7 +129,7 @@ export function TestYourselfExamRunner({
     tick();
     const interval = window.setInterval(tick, 250);
     return () => window.clearInterval(interval);
-  }, [isLocked, finalizeExam]);
+  }, [isLocked, initialDurationSeconds, finalizeExam]);
 
   // Reset scroll to top when moving to another question
   useEffect(() => {
@@ -127,7 +143,11 @@ export function TestYourselfExamRunner({
   const handleSelectOption = useCallback(
     (questionId: string, optionIdx: number) => {
       // Strictly ignore any change once exam is locked or timer reached 00:00
-      if (isLocked || autoSubmittedRef.current || Date.now() >= deadlineMsRef.current) {
+      if (
+        isLocked ||
+        autoSubmittedRef.current ||
+        (deadlineMsRef.current > 0 && Date.now() >= deadlineMsRef.current)
+      ) {
         return;
       }
       setAnswers((prev) => ({
@@ -210,14 +230,11 @@ export function TestYourselfExamRunner({
     if (submissionReason === "timeout") {
       return initialDurationSeconds;
     }
-    if (submittedAtMs) {
-      return Math.min(
-        initialDurationSeconds,
-        Math.max(1, Math.round((submittedAtMs - startedAtRef.current) / 1000))
-      );
+    if (finalElapsedSeconds !== null) {
+      return finalElapsedSeconds;
     }
     return Math.max(0, initialDurationSeconds - remainingSeconds);
-  }, [submissionReason, submittedAtMs, initialDurationSeconds, remainingSeconds]);
+  }, [submissionReason, finalElapsedSeconds, initialDurationSeconds, remainingSeconds]);
 
   // Immediately render the full-screen Results & Detailed Review Screen once locked
   if (isLocked) {
@@ -347,7 +364,7 @@ export function TestYourselfExamRunner({
       >
         <div className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 space-y-4 pb-10">
             {/* Grounding info note when verified topic reference was used */}
-            {session.groundingNoteAr && (
+            {(isUiAr ? session.groundingNoteAr : session.groundingNoteEn) && (
               <div className="rounded-2xl border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs font-semibold text-sky-700 dark:text-sky-200 flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>{isUiAr ? session.groundingNoteAr : session.groundingNoteEn}</span>
@@ -515,6 +532,7 @@ export function TestYourselfExamRunner({
                   {currentQuestion.visual && (
                     <div className="lg:col-span-5">
                       <QuestionVisualCard
+                        key={currentQuestion.id}
                         visual={currentQuestion.visual}
                         question={currentQuestion}
                         isAr={isCurriculumAr}

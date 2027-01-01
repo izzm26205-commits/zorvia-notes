@@ -3860,7 +3860,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   return (
     <div className="zorvia-aura-bg h-screen flex flex-col relative z-10 overflow-hidden">
       {/* Slim Samsung-Notes-Grade Top Header Shell (h-11 = 44px, ~21% sleeker) */}
-      <header className="shrink-0 z-40 h-11 px-2 sm:px-3 zorvia-glass-sidebar border-b border-[var(--border-subtle)] flex items-center justify-between gap-1.5">
+      <header className="shrink-0 z-[63] h-11 px-2 sm:px-3 zorvia-glass-sidebar border-b border-[var(--border-subtle)] flex items-center justify-between gap-1.5">
         {/* Start: Back + Sidebar Toggle + Cover + Title */}
         <div className="flex items-center gap-1.5 min-w-0">
           <Link

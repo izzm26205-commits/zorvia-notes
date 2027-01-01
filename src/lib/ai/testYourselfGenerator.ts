@@ -619,12 +619,66 @@ interface WikiTopicResearch {
 const GENERIC_WIKI_WORDS = new Set([
   "عده", "عدد", "طريق", "طرق", "عمل", "اعمال", "شكل", "اشكال", "امر", "امور", "حال", "حاله",
   "حالات", "بعض", "ايضا", "اكثر", "اقل", "اول", "اخر", "ثاني", "ثالث", "عام", "خاص", "كبير",
-  "صغير", "جديد", "قديم", "مهم", "اساسي", "نوع", "انواع", "جزء", "اجزاء", "قيمه", "مثال",
+  "صغير", "جديد", "قديم", "مهم", "اساسي", "اساس", "نوع", "انواع", "جزء", "اجزاء", "قيمه", "مثال",
   "امثله", "واحد", "واحده", "اثنين", "ثلاث", "اليه", "يعني", "تسمي", "يسمي", "الانجليزيه",
   "بالانجليزيه", "فرنسيه", "لاتينيه", "انظر", "راجع", "مقاله", "صفحه", "موضوع", "بحث",
+  "اسم", "مبدا", "تعبير", "رمز", "صياغه", "معين", "نفس", "اخري", "اخر", "لاحقا", "مبينه",
+  "مبسطه", "بسيطه", "معقده", "ثابته", "متغير", "تغيير", "تتغير", "تعديل", "تعديلها", "تعريف",
+  "يمكن", "يلاحظ", "لاحظ", "يعبر", "يقاس", "تقاس", "يرمز", "تشير", "استنتج", "يمر", "المار",
+  "المستخدم", "المطبق", "المبنيه", "المعقده", "البسيطه", "الموضحه", "السابقه", "التاليه",
+  "طرفي", "طرفيه", "فيها", "منها", "اليها", "عليها", "معها", "عنه", "عنها", "نسبه", "صوره",
+  "صورتها", "اللاتيني", "الالماني", "نحو", "حوالي", "خلال", "عندما", "حيثما", "دائما", "يكفيان",
+  "سلوكه", "شده", "مقدار", "كميه", "وحده", "تساوي", "يساوي", "يتناسب", "تناسب", "طرديا", "عكسيا",
   "used", "using", "many", "some", "more", "most", "less", "such", "also", "very", "form",
   "type", "case", "part", "example", "called", "known", "well", "first", "second", "other",
+  "name", "term", "value", "same", "given", "based", "makes", "means", "shows", "refers",
 ]);
+
+function extractTopicSubqueries(cleanTopic: string, isAr: boolean): string[] {
+  const queries: string[] = [cleanTopic];
+  const splitRe = isAr
+    ? /\s*(?:،|,|؛|;|\+|\/|–|—|\s-\s|\sو(?=[\u0600-\u06FF]{3,})|\sمع\s|\sأو\s|\sاو\s)\s*/
+    : /\s*(?:,|;|\+|\/|–|—|\s-\s|\band\b|\bwith\b|\bor\b)\s*/i;
+
+  const parts = cleanTopic
+    .split(splitRe)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 4 && p !== cleanTopic);
+
+  for (const part of parts) {
+    const meaningful = part
+      .split(/\s+/)
+      .filter(
+        (w) =>
+          w.length >= 2 &&
+          !AR_STOPWORDS.has(w.toLowerCase()) &&
+          !EN_STOPWORDS.has(w.toLowerCase())
+      );
+    if (meaningful.length >= 1) {
+      const compact = meaningful.slice(0, 3).join(" ").trim();
+      if (compact.length >= 4) queries.push(compact);
+    }
+    if (meaningful.length >= 3) {
+      const pair = meaningful.slice(0, 2).join(" ").trim();
+      if (pair.length >= 4) queries.push(pair);
+    }
+  }
+
+  const allMeaningful = cleanTopic
+    .split(/\s+/)
+    .filter(
+      (w) =>
+        w.length >= 2 &&
+        !AR_STOPWORDS.has(w.toLowerCase()) &&
+        !EN_STOPWORDS.has(w.toLowerCase())
+    );
+  if (allMeaningful.length >= 3) {
+    const leadPair = allMeaningful.slice(0, 2).join(" ").trim();
+    if (leadPair.length >= 4) queries.push(leadPair);
+  }
+
+  return Array.from(new Set(queries)).slice(0, 5);
+}
 
 function stripWikiNoise(sentence: string): string {
   return sentence
@@ -686,24 +740,13 @@ async function fetchStrictWikiResearch(
     .replace(/[؟?!.:،؛()[\]{}"'«»]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 80);
+    .slice(0, 120);
   if (cleanTopic.length < 2) {
     return { title: topic, englishTitle: "", sentences: [], rawSummary: "" };
   }
 
   const primaryHost = isAr ? "ar.wikipedia.org" : "en.wikipedia.org";
-  const coreTokens = Array.from(extractTokenSet(cleanTopic));
-  const rawMeaningfulWords = cleanTopic
-    .split(" ")
-    .filter((w) => w.length >= 2 && !AR_STOPWORDS.has(w.toLowerCase()) && !EN_STOPWORDS.has(w.toLowerCase()));
-  const coreQuery = (rawMeaningfulWords.slice(0, 2).join(" ") || coreTokens.slice(0, 2).join(" ")).trim();
-  const queries = Array.from(
-    new Set(
-      [cleanTopic, (rawMeaningfulWords.length >= 3 || coreTokens.length >= 3) && coreQuery.length >= 4 ? coreQuery : ""].filter(
-        Boolean
-      )
-    )
-  );
+  const queries = extractTopicSubqueries(cleanTopic, isAr);
 
   const searchResponses = await Promise.all(
     queries.map((q) =>
@@ -712,37 +755,57 @@ async function fetchStrictWikiResearch(
       }>(
         `https://${primaryHost}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
           q
-        )}&srlimit=6&utf8=1&format=json&origin=*`,
+        )}&srlimit=5&utf8=1&format=json&origin=*`,
         { signal },
         { timeoutMs: 6500, retries: 0 }
       )
     )
   );
 
+  // Pick top hit per subquery first so multi-part topics pull articles for ALL parts
+  const chosenTitles: string[] = [];
+  const chosenSet = new Set<string>();
   const dedupHits = new Map<string, { title: string; snippet: string; score: number }>();
-  for (const data of searchResponses) {
+
+  searchResponses.forEach((data, qIdx) => {
+    const qText = queries[qIdx] ?? cleanTopic;
+    let bestForSubquery: { title: string; score: number } | null = null;
     for (const h of data?.query?.search ?? []) {
       const title = String(h.title ?? "").trim();
       const snippet = String(h.snippet ?? "").replace(/<[^>]+>/g, "").trim();
       if (!title) continue;
-      const sc = scoreWikiHit(cleanTopic, title, snippet);
+      const scSub = scoreWikiHit(qText, title, snippet);
+      const scFull = scoreWikiHit(cleanTopic, title, snippet);
+      const sc = Math.max(scSub, scFull);
       if (sc < 0) continue;
       const prev = dedupHits.get(title);
       if (!prev || sc > prev.score) {
         dedupHits.set(title, { title, snippet, score: sc });
       }
+      if (scSub >= 28 && (!bestForSubquery || scSub > bestForSubquery.score)) {
+        bestForSubquery = { title, score: scSub };
+      }
     }
-  }
+    if (bestForSubquery && !chosenSet.has(bestForSubquery.title) && chosenTitles.length < 3) {
+      chosenSet.add(bestForSubquery.title);
+      chosenTitles.push(bestForSubquery.title);
+    }
+  });
 
   const rankedHits = Array.from(dedupHits.values()).sort((a, b) => b.score - a.score);
   if (rankedHits.length === 0) {
     return { title: topic, englishTitle: "", sentences: [], rawSummary: "" };
   }
 
-  const topTitles =
-    rankedHits[0].score >= 100
-      ? [rankedHits[0].title]
-      : rankedHits.slice(0, 2).map((h) => h.title);
+  for (const h of rankedHits) {
+    if (chosenTitles.length >= 3) break;
+    if (!chosenSet.has(h.title)) {
+      chosenSet.add(h.title);
+      chosenTitles.push(h.title);
+    }
+  }
+
+  const topTitles = chosenTitles.slice(0, 3);
   const bestTitle = topTitles[0];
 
   const [extractData, langData] = await Promise.all([
@@ -751,7 +814,7 @@ async function fetchStrictWikiResearch(
     }>(
       `https://${primaryHost}/w/api.php?action=query&titles=${encodeURIComponent(
         topTitles.join("|")
-      )}&prop=extracts&explaintext=1&exchars=7500&format=json&origin=*`,
+      )}&prop=extracts&explaintext=1&exchars=9000&format=json&origin=*`,
       { signal },
       { timeoutMs: 7000, retries: 0 }
     ),
@@ -769,20 +832,43 @@ async function fetchStrictWikiResearch(
   ]);
 
   const pages = extractData?.query?.pages ? Object.values(extractData.query.pages) : [];
-  // Keep primary article extract first, then secondary tightly relevant article
+  // Keep primary article extract first, then secondary tightly relevant articles
   pages.sort((a, b) => {
     const ai = topTitles.indexOf(String(a.title ?? ""));
     const bi = topTitles.indexOf(String(b.title ?? ""));
     return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
   });
 
-  const combinedExtract = pages.map((p) => String(p.extract ?? "")).join("\n");
-  const resolvedTitle = bestTitle;
+  // Interleave sentences across matched articles so multi-part topics get balanced coverage
+  const perArticleSentences = pages.map((p) =>
+    String(p.extract ?? "")
+      .split(/\n+|(?<=[.!?؟])\s+/)
+      .map((s) => stripWikiNoise(s.replace(/^=+.*=+$/, "")))
+      .filter(
+        (s) =>
+          s.length >= 34 &&
+          s.length <= 240 &&
+          !s.startsWith("==") &&
+          !/[:：]$/.test(s) &&
+          !/^(?:انظر أيضا|انظر أيضاً|مراجع|مصادر|وصلات خارجية|see also|references|external links)/i.test(
+            s
+          )
+      )
+  );
+  const combinedInterleaved: string[] = [];
+  const maxLen = perArticleSentences.reduce((m, arr) => Math.max(m, arr.length), 0);
+  for (let i = 0; i < maxLen; i += 1) {
+    for (const arr of perArticleSentences) {
+      if (i < arr.length) combinedInterleaved.push(arr[i]);
+    }
+  }
+  const combinedExtract = combinedInterleaved.join("\n");
+  const resolvedTitle = topTitles.length > 1 ? topTitles.slice(0, 2).join(isAr ? " و " : " & ") : bestTitle;
   const englishTitle = langData?.query?.pages
     ? Object.values(langData.query.pages)[0]?.langlinks?.[0]?.["*"] ?? ""
     : isAr
       ? ""
-      : resolvedTitle;
+      : bestTitle;
 
   const snippetSentences = rankedHits
     .map((h) => stripWikiNoise(h.snippet))
@@ -835,11 +921,26 @@ function buildWikiGroundedBackupBatch(params: {
   const out: GeneratedQuizQuestion[] = [];
   if (params.wiki.sentences.length < 3) return out;
 
+  const stripEdgePunctuation = (raw: string): string =>
+    raw
+      .replace(/^[\s«»"'()[\]{}.,;:!؟?،؛\-–—]+|[\s«»"'()[\]{}.,;:!؟?،؛\-–—]+$/g, "")
+      .trim();
+
+  const looksLikeArabicCliticFragment = (word: string): boolean => {
+    if (!/[\u0600-\u06FF]/.test(word)) return false;
+    // Reject conjunction/preposition-glued verbs or modifiers like واستنتج، ويلاحظ، بالمقاومة، بالرمز، بتغير، لصورتها
+    if (/^(?:و|ف)(?:ال|يت|تت|يس|يق|تق|يع|اس|يم|يل|ان|شد|لم|قد|لا)/.test(word)) return true;
+    if (/^(?:ب|ل|ك)(?:ال|تغير|صور|تيار|مقاوم|رمز|جهد|فرق)/.test(word)) return true;
+    if (/^(?:بال|لل|كال|فال|وال)/.test(word) && word.length >= 6) return true;
+    return false;
+  };
+
   const isGoodTerm = (w: string): boolean => {
-    const cleaned = cleanQuizText(w);
-    if (cleaned.length < 3) return false;
-    if (/[\\{}^_[\]=+<>/*|~`#$@%&]/.test(cleaned)) return false;
+    const cleaned = stripEdgePunctuation(cleanQuizText(w));
+    if (cleaned.length < 4 || cleaned.length > 26) return false;
+    if (/[\\{}^_[\]=+<>/*|~`#$@%&،؛,.:;!?؟()"']/.test(cleaned)) return false;
     if (!/\p{L}{3,}/u.test(cleaned)) return false;
+    if (looksLikeArabicCliticFragment(cleaned)) return false;
     const k = normalizeTextForFingerprint(cleaned);
     if (k.length < 4) return false;
     const stripped = stripArabicCommonPrefix(k);
@@ -852,14 +953,25 @@ function buildWikiGroundedBackupBatch(params: {
     );
   };
 
+  const topicTokenSet = extractTokenSet(params.blueprint.topic);
+  const scoreScientificTerm = (word: string): number => {
+    const norm = normalizeTextForFingerprint(word);
+    const stripped = stripArabicCommonPrefix(norm);
+    let score = 0;
+    if (topicTokenSet.has(norm) || topicTokenSet.has(stripped)) score += 6;
+    if (word.startsWith("ال") && word.length >= 6) score += 3;
+    if (word.length >= 5 && word.length <= 16) score += 2;
+    return score;
+  };
+
   // Extract salient terms across the article to construct plausible close distractors
   const termPool: string[] = [];
   const termSeen = new Set<string>();
   for (const sent of params.wiki.sentences) {
     const words = sent
-      .replace(/[«»"'()[\]{}.,;:!؟?]/g, " ")
+      .replace(/[«»"'()[\]{}.,;:!؟?،؛]/g, " ")
       .split(/\s+/)
-      .map((w) => w.trim())
+      .map((w) => stripEdgePunctuation(w))
       .filter(isGoodTerm);
     for (const w of words) {
       const k = normalizeTextForFingerprint(w);
@@ -867,7 +979,7 @@ function buildWikiGroundedBackupBatch(params: {
         termSeen.add(k);
         termPool.push(w);
       }
-      if (termPool.length >= 180) break;
+      if (termPool.length >= 220) break;
     }
   }
 
@@ -877,20 +989,25 @@ function buildWikiGroundedBackupBatch(params: {
     seed: number
   ): [string, string, string] => {
     const ansKey = normalizeTextForFingerprint(answer);
+    const ansStripped = stripArabicCommonPrefix(ansKey);
     const chosen: string[] = [];
-    const chosenKeys = new Set<string>([ansKey]);
+    const chosenKeys = new Set<string>([ansKey, ansStripped]);
     const step = Math.max(1, (seed % 7) + 2);
     for (let i = 0; i < termPool.length && chosen.length < 3; i += 1) {
-      const cand = termPool[(seed + i * step) % termPool.length];
+      const cand = stripEdgePunctuation(termPool[(seed + i * step) % termPool.length]);
+      if (!cand) continue;
       const ck = normalizeTextForFingerprint(cand);
+      const cStripped = stripArabicCommonPrefix(ck);
       if (
         !chosenKeys.has(ck) &&
+        !chosenKeys.has(cStripped) &&
         !ck.includes(ansKey) &&
         !ansKey.includes(ck) &&
         !maskedNorm.includes(ck) &&
-        Math.abs(cand.length - answer.length) <= 9
+        Math.abs(cand.length - answer.length) <= 8
       ) {
         chosenKeys.add(ck);
+        chosenKeys.add(cStripped);
         chosen.push(cand);
       }
     }
@@ -907,15 +1024,19 @@ function buildWikiGroundedBackupBatch(params: {
 
   for (let i = 0; i < params.wiki.sentences.length && out.length < params.needed; i += 1) {
     const sentence = params.wiki.sentences[(params.startIdx + i) % params.wiki.sentences.length];
+    if (/[:：]\s*$/.test(sentence)) continue;
     const words = sentence
-      .replace(/[«»"'()[\]{}.,;:!؟?]/g, " ")
+      .replace(/[«»"'()[\]{}.,;:!؟?،؛]/g, " ")
       .split(/\s+/)
-      .map((w) => w.trim())
+      .map((w) => stripEdgePunctuation(w))
       .filter(isGoodTerm);
 
     if (words.length < 3) continue;
-    // Choose an informative term (avoiding leading boilerplate words)
-    const targetWord = words[(i * 3 + Math.floor(words.length / 2)) % words.length];
+    // Choose the most scientifically informative term (preferring domain nouns over verbs/fillers)
+    const rankedWords = [...words].sort(
+      (a, b) => scoreScientificTerm(b) - scoreScientificTerm(a)
+    );
+    const targetWord = rankedWords[i % Math.min(3, rankedWords.length)];
     const escapedTarget = targetWord.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const boundaryRe = new RegExp(`(^|[\\s«»"'().,;:!؟?])(${escapedTarget})(?=[\\s«»"'().,;:!؟?]|$)`);
     const maskedSentence = boundaryRe.test(sentence)
@@ -1055,7 +1176,7 @@ export async function generateTestYourselfQuiz(params: {
   const systemPrompt = buildBatchSystemPrompt(blueprint);
   let consecutiveCloudFailures = 0;
   let batchAttemptCount = 0;
-  const maxTotalAttempts = totalBatches + Math.min(12, Math.ceil(totalBatches * 0.8));
+  const maxTotalAttempts = totalBatches + Math.min(12, Math.max(3, Math.ceil(totalBatches * 0.8)));
 
   while (questions.length < targetCount && batchAttemptCount < maxTotalAttempts) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -1134,14 +1255,34 @@ export async function generateTestYourselfQuiz(params: {
             }
 
             const rawIdxRaw = raw.correctIndex;
-            const rawIdx =
-              rawIdxRaw === null || rawIdxRaw === undefined || rawIdxRaw === ""
-                ? 0
-                : Number(rawIdxRaw);
+            let rawIdx = 0;
+            if (typeof rawIdxRaw === "string") {
+              const trimmedIdx = rawIdxRaw.trim().toUpperCase();
+              const letterMap: Record<string, number> = {
+                A: 0, B: 1, C: 2, D: 3,
+                "أ": 0, "ا": 0, "ب": 1, "ج": 2, "د": 3,
+              };
+              rawIdx =
+                trimmedIdx in letterMap
+                  ? letterMap[trimmedIdx]
+                  : trimmedIdx === ""
+                    ? 0
+                    : Number(trimmedIdx);
+            } else if (rawIdxRaw !== null && rawIdxRaw !== undefined) {
+              rawIdx = Number(rawIdxRaw);
+            }
             const safeIdx = Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx <= 3 ? rawIdx : 0;
-            const rawWrongNotes = Array.isArray(raw.wrongOptionNotes)
-              ? raw.wrongOptionNotes.slice(0, 4).map((n) => cleanQuizText(n))
+            const cleanedWrongNotes = Array.isArray(raw.wrongOptionNotes)
+              ? raw.wrongOptionNotes.map((n) => cleanQuizText(n))
               : undefined;
+            const rawWrongNotes =
+              cleanedWrongNotes && cleanedWrongNotes.length === 3
+                ? [
+                    ...cleanedWrongNotes.slice(0, safeIdx),
+                    "",
+                    ...cleanedWrongNotes.slice(safeIdx),
+                  ]
+                : cleanedWrongNotes?.slice(0, 4);
             const shuffled = seededShuffleOptions(
               [cleanedOpts[0], cleanedOpts[1], cleanedOpts[2], cleanedOpts[3]],
               safeIdx,
@@ -1279,14 +1420,27 @@ export async function generateTestYourselfQuiz(params: {
           batchAdded += 1;
         }
 
-        // Attach at least one matching illustration/diagram to visual-worthy backup questions
-        const detected = detectVisualNeedFromText(blueprint.topic, wiki.englishTitle);
-        const visualTarget = questions.find((q) => !q.visual);
-        if (visualTarget && (detected.needsVisual || wiki.englishTitle)) {
+        // Attach matching illustrations/diagrams to up to 3 visual-worthy backup questions
+        const detectedTopic = detectVisualNeedFromText(blueprint.topic, wiki.englishTitle);
+        const maxBackupVisuals = Math.min(3, Math.max(1, Math.ceil(targetCount * 0.25)));
+        const visualTargets = questions
+          .filter((q) => !q.visual)
+          .filter((q) => detectVisualNeedFromText(q.question, "").needsVisual || detectedTopic.needsVisual)
+          .slice(0, Math.max(0, maxBackupVisuals - visualsCount));
+
+        for (const visualTarget of visualTargets) {
+          const detectedQ = detectVisualNeedFromText(visualTarget.question, blueprint.topic);
+          const kind = detectedQ.needsVisual
+            ? detectedQ.kind
+            : detectedTopic.needsVisual
+              ? detectedTopic.kind
+              : "photo";
           const asset = await resolveQuestionVisualAsset({
-            kind: detected.needsVisual ? detected.kind : "photo",
-            query: wiki.englishTitle || detected.queryHint || blueprint.topic,
-            caption: isAr ? `شكل توضيحي لموضوع: ${wiki.title}` : `Figure: ${wiki.title}`,
+            kind,
+            query: wiki.englishTitle || detectedQ.queryHint || detectedTopic.queryHint || blueprint.topic,
+            caption: isAr
+              ? `شكل توضيحي: ${visualTarget.conceptTag}`
+              : `Figure: ${visualTarget.conceptTag}`,
             questionText: visualTarget.question,
             topic: blueprint.topic,
             isAr,

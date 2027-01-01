@@ -79,7 +79,7 @@ export function detectVisualNeedFromText(
 
   // Circuit / Electricity / Ohm's law
   if (
-    /(مقاوم|دائرة كهرب|دوائر كهرب|دائره مغلق|قانون أوم|قانون اوم|توصيل.*توالي|توصيل.*توازي|تيار كهرب|فرق الجهد|مكثف|ملف حث|ترانزستور|circuit|resistor|ohm'?s law|voltage|kirchhoff|series|parallel|capacitor|inductor|transistor|diode|current)/i.test(
+    /(مقاوم|دائرة\s+كهرب|دوائر\s+كهرب|دائره\s+مغلق|قانون\s+[أا]وم|توصيل.{0,20}(?:توالي|توازي)|تيار\s+كهرب|فرق\s+الجهد|مكثف|ملف\s+حث|ترانزستور|\b(?:circuit|resistor|ohm'?s\s+law|voltage|kirchhoff|series|parallel|capacitor|inductor|transistor|diode|electric\s+current)\b)/i.test(
       q
     )
   ) {
@@ -88,7 +88,7 @@ export function detectVisualNeedFromText(
 
   // Geometry / Trigonometry / Coordinate plane
   if (
-    /(مثلث|فيثاغور|وتر|قائم الزاوي|محيط|مساحة الدائر|نصف قطر|مماس|دائرة|مضلع|زاوية|متوازي|منحنى|دالة|إحداثي|احداثي|محور السينات|محور الصادات|triangle|pythagor|hypotenuse|circle|radius|tangent|polygon|angle|parabola|coordinate|graph|geometry|sin|cos)/i.test(
+    /(مثلث|فيثاغور|وتر\s+المثلث|قائم\s+الزاوي|محيط\s+(?:الدائر|المثلث|المربع|المستطيل|المضلع)|مساحة\s+الدائر|نصف\s+قطر|مماس|دائرة\s+(?:الوحده|الهندسي)?|مضلع|زاوية|متوازي\s+الأضلاع|منحنى\s+(?:الدالة|بياني)|دالة\s+(?:تربيعية|خطية|جيبية)|[إا]حداثي|محور\s+السينات|محور\s+الصادات|\b(?:triangle|pythagor\w*|hypotenuse|circle|radius|tangent|polygon|angle|parabola|coordinate|geometry|sin|cos|tan)\b)/i.test(
       q
     )
   ) {
@@ -97,7 +97,7 @@ export function detectVisualNeedFromText(
 
   // Waves / Optics / Sound / Spectrum
   if (
-    /(موجة|موجات|طول موجي|تردد|سعة|تداخل|حيود|انكسار|انعكاس|عدسة|مرآة|منشور|طيف|wave|wavelength|frequency|amplitude|interference|diffraction|refraction|lens|prism|optics|spectrum|oscillation)/i.test(
+    /(موجة|موجات|طول\s+موجي|تردد\s+الموجة|سعة\s+الموجة|تداخل\s+الموجات|حيود|انكسار\s+الضوء|انعكاس\s+الضوء|عدسة|مرآة|منشور|طيف\s+(?:كهرومغناطيسي|مرئي)|\b(?:wave|wavelength|frequency|amplitude|interference|diffraction|refraction|lens|prism|optics|spectrum|oscillation)\b)/i.test(
       q
     )
   ) {
@@ -106,7 +106,7 @@ export function detectVisualNeedFromText(
 
   // Atom / Chemistry structure / Bonds
   if (
-    /(ذرة|ذري|مدار|إلكترون|الكترون|بروتون|نيوترون|نواة|مستوى طاقة|رابطة تساهمي|رابطة أيوني|جدول دوري|تركيب لويس|جزيء|atom|atomic|electron|proton|neutron|orbital|covalent|ionic|periodic table|molecule|bohr)/i.test(
+    /(ذرة|ذري|مدار\s+[إا]لكترون|[إا]لكترون|بروتون|نيوترون|نواة\s+الذرة|مستوى\s+طاقة|رابطة\s+تساهمي|رابطة\s+[أا]يوني|جدول\s+دوري|تركيب\s+لويس|جزيء|\b(?:atom|atomic|electron|proton|neutron|orbital|covalent|ionic|periodic\s+table|molecule|bohr)\b)/i.test(
       q
     )
   ) {
@@ -115,7 +115,7 @@ export function detectVisualNeedFromText(
 
   // Anatomy / Biology / Medical organs & cells
   if (
-    /(قلب|رئة|كلية|كبد|دماغ|مخ|عين|أذن|هيكل عظمي|عظم|عضلة|خلية|ميتوكوندريا|بلاستيد|نواة الخلي|حمض نووي|dna|rna|خلوي|انقسام|جهاز هضمي|جهاز تنفسي|جهاز عصبي|دورة دموية|شريان|وريد|تشريح|heart|lung|kidney|liver|brain|skeleton|muscle|cell|mitochondria|chloroplast|mitosis|meiosis|anatomy|neuron|artery|vein|organ)/i.test(
+    /((?:^|[\s،.؟!()])(?:ال)?(?:قلب|رئة|كلية|كبد|دماغ|مخ|عين|أذن|عظم|عضلة|خلية)(?=$|[\s،.؟!()])|هيكل\s+عظمي|ميتوكوندريا|بلاستيد|نواة\s+الخلي|حمض\s+نووي|انقسام\s+(?:ميتوزي|ميوزي|خلوي)|جهاز\s+هضمي|جهاز\s+تنفسي|جهاز\s+عصبي|دورة\s+دموية|شريان|وريد|تشريح|\b(?:dna|rna|heart|lung|kidney|liver|brain|skeleton|muscle|cell|mitochondria|chloroplast|mitosis|meiosis|anatomy|neuron|artery|vein|organ)\b)/i.test(
       q
     )
   ) {
@@ -124,7 +124,7 @@ export function detectVisualNeedFromText(
 
   // Maps / Geography / History regions
   if (
-    /(خريطة|قارة|نهر النيل|البحر المتوسط|البحر الأحمر|المحيط|خط الاستواء|مضيق|هضبة|جبل|تضاريس|إقليم|مناخ|دولة|حدود|موقع جغرافي|map|continent|nile|river|ocean|equator|strait|mountain|geography|region|terrain)/i.test(
+    /(خريطة|قارة|نهر\s+النيل|البحر\s+المتوسط|البحر\s+الأحمر|المحيط|خط\s+الاستواء|مضيق|هضبة|جبل|تضاريس|[إا]قليم\s+(?:مناخي|جغرافي)|موقع\s+جغرافي|\b(?:map|continent|nile|river|ocean|equator|strait|mountain|geography|terrain)\b)/i.test(
       q
     )
   ) {
@@ -133,7 +133,7 @@ export function detectVisualNeedFromText(
 
   // Biological / Chemical / Project cycles
   if (
-    /(دورة|البناء الضوئي|كريبس|دورة الماء|دورة الكربون|دورة النيتروجين|دورة حياة|cycle|photosynthesis|krebs|water cycle|carbon cycle|nitrogen cycle|lifecycle|feedback loop)/i.test(
+    /(البناء\s+الضوئي|دورة\s+كريبس|دورة\s+الماء|دورة\s+الكربون|دورة\s+النيتروجين|دورة\s+حياة|دورة\s+خلوي|\b(?:photosynthesis|krebs|water\s+cycle|carbon\s+cycle|nitrogen\s+cycle|lifecycle|feedback\s+loop)\b)/i.test(
       q
     )
   ) {
@@ -142,7 +142,7 @@ export function detectVisualNeedFromText(
 
   // Charts / Statistics / Economics / Finance curves
   if (
-    /(رسم بياني|منحنى|مخطط|نسبة مئوية|إحصاء|توزيع|متوسط|انحراف|تضخم|عرض وطلب|موازنة|ميزانية|إيرادات|تكاليف|chart|histogram|distribution|supply and demand|revenue|variance|budget|curve|ratio)/i.test(
+    /(رسم\s+بياني|منحنى|مخطط\s+بياني|إحصاء|توزيع\s+تكراري|انحراف\s+معياري|عرض\s+وطلب|موازنة|ميزانية|إيرادات|تكاليف|\b(?:chart|histogram|distribution|supply\s+and\s+demand|revenue|variance|budget|graph)\b)/i.test(
       q
     )
   ) {
@@ -151,7 +151,7 @@ export function detectVisualNeedFromText(
 
   // Architecture / Workflow / Algorithm / Engineering flow
   if (
-    /(مخطط تدفق|خوارزمية|شجرة|بنية بيانات|تدفق|خطوات|مرحلة|مراحل|هندسة برمجيات|بروتوكول|شبكة|flowchart|algorithm|architecture|pipeline|protocol|network topology|workflow|hierarchy|state machine)/i.test(
+    /(مخطط\s+تدفق|خوارزمية|شجرة\s+ثنائية|بنية\s+بيانات|هندسة\s+برمجيات|بروتوكول|شبكة\s+حاسب|\b(?:flowchart|algorithm|architecture|pipeline|protocol|network\s+topology|workflow|hierarchy|state\s+machine)\b)/i.test(
       q
     )
   ) {
@@ -329,7 +329,6 @@ export function generateSmartSvgDiagram(
   const title = escapeXml(truncateLabel(spec.title, 44));
   const labels = (spec.labels ?? []).map((l) => escapeXml(truncateLabel(l, 20)));
   const equation = spec.equation ? escapeXml(truncateLabel(spec.equation, 40)) : "";
-  const dirAttr = isAr ? 'direction="rtl"' : 'direction="ltr"';
 
   const header = `
     <rect width="520" height="300" rx="20" fill="#0f172a"/>
@@ -343,7 +342,7 @@ export function generateSmartSvgDiagram(
       </pattern>
     </defs>
     <rect x="8" y="8" width="504" height="284" rx="16" fill="url(#zvGrid)" stroke="rgba(139,92,246,0.35)" stroke-width="1.2"/>
-    <text x="260" y="34" fill="#e2e8f0" font-family="Cairo, system-ui, sans-serif" font-size="14" font-weight="700" text-anchor="middle">${title}</text>
+    <text x="260" y="34" fill="#e2e8f0" font-family="Cairo, system-ui, sans-serif" font-size="14" font-weight="700" text-anchor="middle" unicode-bidi="plaintext">${title}</text>
   `;
 
   const footer = equation
@@ -355,66 +354,63 @@ export function generateSmartSvgDiagram(
 
   switch (spec.kind) {
     case "circuit": {
-      const l0 = labels[0] || "V / EMF";
-      const l1 = labels[1] || "R₁";
-      const l2 = labels[2] || "R₂";
-      const l3 = labels[3] || "I";
+      const l0 = escapeXml(truncateLabel(spec.labels?.[0] || "V / EMF", 10));
+      const l1 = escapeXml(truncateLabel(spec.labels?.[1] || "R₁", 12));
+      const l2 = escapeXml(truncateLabel(spec.labels?.[2] || "R₂", 10));
+      const l3 = escapeXml(truncateLabel(spec.labels?.[3] || "I", 10));
       body = `
         <rect x="96" y="76" width="328" height="148" rx="10" fill="none" stroke="#38bdf8" stroke-width="3"/>
         <!-- Battery on left -->
         <rect x="78" y="128" width="36" height="44" fill="#0f172a"/>
         <line x1="78" y1="138" x2="114" y2="138" stroke="#fbbf24" stroke-width="4"/>
         <line x1="86" y1="156" x2="106" y2="156" stroke="#fbbf24" stroke-width="3"/>
-        <text x="64" y="154" fill="#fde68a" font-family="ui-monospace, monospace" font-size="12" font-weight="700" text-anchor="end">${l0}</text>
+        <text x="72" y="154" fill="#fde68a" font-family="ui-monospace, monospace" font-size="11" font-weight="700" text-anchor="end" unicode-bidi="plaintext">${l0}</text>
         <text x="122" y="136" fill="#34d399" font-size="13" font-weight="700">+</text>
         <text x="122" y="168" fill="#fb7185" font-size="13" font-weight="700">−</text>
         <!-- Resistor R1 on top -->
         <rect x="195" y="60" width="130" height="32" fill="#0f172a"/>
         <polyline points="195,76 210,62 225,90 240,62 255,90 270,62 285,90 300,62 315,76 325,76" fill="none" stroke="#a78bfa" stroke-width="3" stroke-linejoin="round"/>
-        <text x="260" y="56" fill="#ddd6fe" font-family="ui-monospace, monospace" font-size="12" font-weight="700" text-anchor="middle">${l1}</text>
+        <text x="260" y="56" fill="#ddd6fe" font-family="ui-monospace, monospace" font-size="12" font-weight="700" text-anchor="middle" unicode-bidi="plaintext">${l1}</text>
         <!-- Resistor R2 on right -->
         <rect x="408" y="114" width="32" height="72" fill="#0f172a"/>
         <polyline points="424,114 410,124 438,136 410,148 438,160 410,172 424,186" fill="none" stroke="#34d399" stroke-width="3" stroke-linejoin="round"/>
-        <text x="448" y="154" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="12" font-weight="700">${l2}</text>
+        <text x="444" y="154" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="11" font-weight="700" text-anchor="start" unicode-bidi="plaintext">${l2}</text>
         <!-- Ammeter on bottom -->
         <circle cx="260" cy="224" r="20" fill="#0f172a" stroke="#f472b6" stroke-width="2.6"/>
         <text x="260" y="229" fill="#fbcfe8" font-family="ui-monospace, monospace" font-size="14" font-weight="800" text-anchor="middle">A</text>
         <!-- Current arrow -->
         <polygon points="168,76 154,69 154,83" fill="#34d399"/>
-        <text x="160" y="64" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="12" font-weight="700" text-anchor="middle">${l3}</text>
+        <text x="160" y="64" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="12" font-weight="700" text-anchor="middle" unicode-bidi="plaintext">${l3}</text>
       `;
       break;
     }
 
     case "geometry": {
-      const a = labels[0] || "A";
-      const b = labels[1] || "B";
-      const c = labels[2] || "C";
-      const sideLabel = labels[3] || "θ";
+      const a = escapeXml(truncateLabel(spec.labels?.[0] || "A", 12));
+      const b = escapeXml(truncateLabel(spec.labels?.[1] || "B", 12));
+      const c = escapeXml(truncateLabel(spec.labels?.[2] || "C", 12));
+      const sideLabel = escapeXml(truncateLabel(spec.labels?.[3] || "θ", 8));
       body = `
         <polygon points="140,218 370,218 140,86" fill="url(#zvGrad)" stroke="#38bdf8" stroke-width="3" stroke-linejoin="round"/>
         <!-- Right angle marker -->
         <polyline points="140,196 162,196 162,218" fill="none" stroke="#fbbf24" stroke-width="2.5"/>
         <!-- Angle arc -->
         <path d="M 326 218 A 44 44 0 0 0 332 196" fill="none" stroke="#a78bfa" stroke-width="2.5"/>
-        <text x="312" y="205" fill="#ddd6fe" font-family="ui-monospace, monospace" font-size="13" font-weight="700">${sideLabel}</text>
+        <text x="316" y="205" fill="#ddd6fe" font-family="ui-monospace, monospace" font-size="13" font-weight="700" text-anchor="end">${sideLabel}</text>
         <!-- Vertices -->
         <circle cx="140" cy="86" r="5" fill="#34d399"/>
-        <text x="140" y="72" fill="#6ee7b7" font-family="Cairo, system-ui, sans-serif" font-size="13" font-weight="700" text-anchor="middle">${a}</text>
+        <text x="140" y="72" fill="#6ee7b7" font-family="Cairo, system-ui, sans-serif" font-size="13" font-weight="700" text-anchor="middle" unicode-bidi="plaintext">${a}</text>
         <circle cx="140" cy="218" r="5" fill="#fbbf24"/>
-        <text x="122" y="226" fill="#fde68a" font-family="Cairo, system-ui, sans-serif" font-size="13" font-weight="700" text-anchor="end">${b}</text>
+        <text x="124" y="226" fill="#fde68a" font-family="Cairo, system-ui, sans-serif" font-size="13" font-weight="700" text-anchor="end" unicode-bidi="plaintext">${b}</text>
         <circle cx="370" cy="218" r="5" fill="#f472b6"/>
-        <text x="386" y="226" fill="#fbcfe8" font-family="Cairo, system-ui, sans-serif" font-size="13" font-weight="700">${c}</text>
-        <!-- Dashed altitude / midpoint hint -->
-        <line x1="255" y1="152" x2="255" y2="218" stroke="rgba(148,163,184,0.6)" stroke-dasharray="5 5" stroke-width="1.6"/>
-        <text x="275" y="138" fill="#e2e8f0" font-family="ui-monospace, monospace" font-size="11">r / c</text>
+        <text x="386" y="226" fill="#fbcfe8" font-family="Cairo, system-ui, sans-serif" font-size="13" font-weight="700" text-anchor="start" unicode-bidi="plaintext">${c}</text>
       `;
       break;
     }
 
     case "wave": {
-      const l0 = labels[0] || "λ";
-      const l1 = labels[1] || "A";
+      const l0 = escapeXml(truncateLabel(spec.labels?.[0] || "λ", 10));
+      const l1 = escapeXml(truncateLabel(spec.labels?.[1] || "A", 10));
       body = `
         <line x1="56" y1="152" x2="466" y2="152" stroke="rgba(148,163,184,0.65)" stroke-width="1.8"/>
         <line x1="68" y1="74" x2="68" y2="230" stroke="rgba(148,163,184,0.65)" stroke-width="1.8"/>
@@ -426,15 +422,15 @@ export function generateSmartSvgDiagram(
         <text x="200" y="80" fill="#fde68a" font-family="ui-monospace, monospace" font-size="13" font-weight="700" text-anchor="middle">${l0}</text>
         <!-- Amplitude span -->
         <line x1="200" y1="152" x2="200" y2="196" stroke="#34d399" stroke-width="2.5"/>
-        <text x="210" y="182" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="13" font-weight="700">${l1}</text>
+        <text x="210" y="182" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="13" font-weight="700" text-anchor="start">${l1}</text>
         <text x="462" y="170" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11" text-anchor="end">t / x</text>
       `;
       break;
     }
 
     case "atom": {
-      const coreLabel = labels[0] || "p⁺ / n⁰";
-      const shellLabel = labels[1] || "e⁻";
+      const coreLabel = escapeXml(truncateLabel(spec.labels?.[0] || "p⁺ / n⁰", 10));
+      const shellLabel = escapeXml(truncateLabel(spec.labels?.[1] || "e⁻", 10));
       body = `
         <ellipse cx="260" cy="148" rx="118" ry="44" transform="rotate(-28 260 148)" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.8"/>
         <ellipse cx="260" cy="148" rx="118" ry="44" transform="rotate(28 260 148)" fill="none" stroke="#a78bfa" stroke-width="2" opacity="0.8"/>
@@ -445,7 +441,7 @@ export function generateSmartSvgDiagram(
         <circle cx="378" cy="148" r="8" fill="#34d399"/>
         <circle cx="204" cy="96" r="8" fill="#38bdf8"/>
         <circle cx="316" cy="200" r="8" fill="#a78bfa"/>
-        <text x="394" y="152" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="12" font-weight="700">${shellLabel}</text>
+        <text x="394" y="152" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="12" font-weight="700" text-anchor="start" unicode-bidi="plaintext">${shellLabel}</text>
       `;
       break;
     }
@@ -538,7 +534,7 @@ export function generateSmartSvgDiagram(
     }
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 300" width="100%" height="100%" role="img" aria-label="${title}" ${dirAttr}>${header}${body}${footer}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 300" width="100%" height="100%" role="img" aria-label="${title}">${header}${body}${footer}</svg>`;
 }
 
 /**
