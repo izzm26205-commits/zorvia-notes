@@ -1,3 +1,8 @@
+import {
+  repairJsonString,
+  sanitizeBoardText,
+} from "@/lib/ai/responseSanitizer";
+
 export type StageLevelId = "primary" | "prep" | "secondary" | "university";
 
 export type AcademicTrackId =
@@ -296,11 +301,7 @@ STRICT QUALITY RULES:
 }
 
 export function extractJsonFromAiText(raw: string): unknown {
-  const cleaned = raw
-    .replace(/^\uFEFF/, "")
-    .replace(/```json\s*/gi, "")
-    .replace(/```\s*/g, "")
-    .trim();
+  const cleaned = repairJsonString(raw);
 
   try {
     return JSON.parse(cleaned);
@@ -308,7 +309,7 @@ export function extractJsonFromAiText(raw: string): unknown {
     const start = cleaned.indexOf("{");
     const end = cleaned.lastIndexOf("}");
     if (start !== -1 && end > start) {
-      const slice = cleaned.slice(start, end + 1);
+      const slice = repairJsonString(cleaned.slice(start, end + 1));
       return JSON.parse(slice);
     }
     throw new Error("Invalid AI JSON response");
@@ -316,7 +317,9 @@ export function extractJsonFromAiText(raw: string): unknown {
 }
 
 function asStr(v: unknown, fallback = ""): string {
-  return typeof v === "string" && v.trim() ? v.trim() : fallback;
+  if (typeof v !== "string") return fallback;
+  const cleaned = sanitizeBoardText(v);
+  return cleaned || fallback;
 }
 
 function normalizeBoardItem(raw: unknown, idx: number, sceneIndex: number, isAr: boolean): BoardItem | null {

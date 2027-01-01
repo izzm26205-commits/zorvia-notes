@@ -20,9 +20,11 @@ import {
   detectTextLanguage,
   pickBestHumanVoice,
   runMultiModelEnsemble,
+  sanitizeAiResponseMarkdown,
   speakAsHumanTeacher,
   splitTextIntoNaturalChunks,
   stopTeacherVoice,
+  unlockTeacherAudio,
   waitForSystemVoices,
 } from "@/lib/ai/zorviaMultiAiEngine";
 
@@ -93,7 +95,8 @@ function renderInlineFormatted(text: string): React.ReactNode[] {
 
 function FormattedAnswer({ content }: { content: string }) {
   const blocks: React.ReactNode[] = [];
-  const lines = content.split("\n");
+  const sanitized = sanitizeAiResponseMarkdown(content);
+  const lines = sanitized.split("\n");
   let i = 0;
   let key = 0;
 
@@ -306,6 +309,7 @@ export function ZorviaAiSuiteModal({
     }
 
     stopAllSpeech();
+    unlockTeacherAudio();
     const token = speechTokenRef.current;
     setSpeakingId(msgId);
 

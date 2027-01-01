@@ -267,6 +267,7 @@ export function AiInteractiveWhiteboardModal({
   const rateRef = useRef(1.0);
   const mutedRef = useRef(false);
   const requestAbortRef = useRef(false);
+  const nextSceneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startScenePlaybackRef = useRef<((plan: LessonPlan, targetIdx: number) => void) | null>(null);
 
   useEffect(() => {
@@ -300,6 +301,10 @@ export function AiInteractiveWhiteboardModal({
   };
 
   const stopAllTeachingAudio = useCallback(() => {
+    if (nextSceneTimerRef.current) {
+      clearTimeout(nextSceneTimerRef.current);
+      nextSceneTimerRef.current = null;
+    }
     speechCtrlRef.current?.stop();
     stopTeacherVoice();
     setIsSpeaking(false);
@@ -317,6 +322,10 @@ export function AiInteractiveWhiteboardModal({
     const sc = plan.scenes[targetIdx];
     if (!sc) return;
 
+    if (nextSceneTimerRef.current) {
+      clearTimeout(nextSceneTimerRef.current);
+      nextSceneTimerRef.current = null;
+    }
     speechCtrlRef.current?.stop();
     setSceneIdx(targetIdx);
     sceneIdxRef.current = targetIdx;
@@ -361,7 +370,15 @@ export function AiInteractiveWhiteboardModal({
         const currentPlan = lessonPlanRef.current;
         const nextIdx = sceneIdxRef.current + 1;
         if (currentPlan && nextIdx < currentPlan.scenes.length) {
-          startScenePlaybackRef.current?.(currentPlan, nextIdx);
+          if (nextSceneTimerRef.current) {
+            clearTimeout(nextSceneTimerRef.current);
+          }
+          nextSceneTimerRef.current = setTimeout(() => {
+            nextSceneTimerRef.current = null;
+            if (!requestAbortRef.current && lessonPlanRef.current) {
+              startScenePlaybackRef.current?.(lessonPlanRef.current, nextIdx);
+            }
+          }, 420);
         } else {
           setIsPlaying(false);
           setIsPaused(false);
@@ -382,17 +399,25 @@ export function AiInteractiveWhiteboardModal({
     if (!lessonPlan) return;
     unlockTeacherAudio();
     if (!isPlaying) {
-      startScenePlayback(lessonPlan, sceneIdx);
+      const targetIdx =
+        sceneIdx >= lessonPlan.scenes.length - 1 && revealedCount >= (lessonPlan.scenes[sceneIdx]?.boardItems.length ?? 0)
+          ? 0
+          : sceneIdx;
+      startScenePlayback(lessonPlan, targetIdx);
       return;
     }
     if (isPaused) {
       setIsPaused(false);
       speechCtrlRef.current?.resume();
     } else {
+      if (nextSceneTimerRef.current) {
+        clearTimeout(nextSceneTimerRef.current);
+        nextSceneTimerRef.current = null;
+      }
       setIsPaused(true);
       speechCtrlRef.current?.pause();
     }
-  }, [isPaused, isPlaying, lessonPlan, sceneIdx, startScenePlayback]);
+  }, [isPaused, isPlaying, lessonPlan, revealedCount, sceneIdx, startScenePlayback]);
 
   const handleSelectSpeed = (nextSpeed: number) => {
     setRate(nextSpeed);
@@ -443,6 +468,10 @@ export function AiInteractiveWhiteboardModal({
   // Cleanup & keyboard shortcuts when open
   useEffect(() => {
     if (!open) {
+      if (nextSceneTimerRef.current) {
+        clearTimeout(nextSceneTimerRef.current);
+        nextSceneTimerRef.current = null;
+      }
       speechCtrlRef.current?.stop();
       stopTeacherVoice();
       return;
@@ -479,6 +508,10 @@ export function AiInteractiveWhiteboardModal({
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      if (nextSceneTimerRef.current) {
+        clearTimeout(nextSceneTimerRef.current);
+        nextSceneTimerRef.current = null;
+      }
       speechCtrlRef.current?.stop();
       stopTeacherVoice();
     };

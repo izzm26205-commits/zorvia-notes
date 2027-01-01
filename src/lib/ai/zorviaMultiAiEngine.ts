@@ -1,6 +1,13 @@
 export * from "@/lib/ai/whiteboardTypes";
 export * from "@/lib/ai/teacherSpeechEngine";
+export * from "@/lib/ai/responseSanitizer";
 
+import {
+  extractReadableTextFromJsonLike,
+  looksLikeRawJson,
+  sanitizeAiResponseMarkdown,
+  sanitizeBoardText,
+} from "@/lib/ai/responseSanitizer";
 import {
   ACADEMIC_TRACKS,
   buildLessonSystemPrompt,
@@ -349,7 +356,7 @@ export async function runMultiModelEnsemble(opts: {
 
   if (cloudAnswer) {
     if (wiki.summary) activeModels.push("Wiki-Knowledge");
-    return { answer: cloudAnswer, activeModels, usedFallback: false };
+    return { answer: sanitizeAiResponseMarkdown(cloudAnswer), activeModels, usedFallback: false };
   }
 
   // Smart expanded knowledge fallback when cloud AI is unreachable
@@ -387,7 +394,11 @@ function parseMarkdownToLessonPlan(
   }
 ): LessonPlan | null {
   const isAr = meta.language === "ar";
-  const cleaned = markdown.replace(/\r/g, "").trim();
+  const rawInput = markdown.replace(/\r/g, "").trim();
+  const unwrapped = looksLikeRawJson(rawInput)
+    ? extractReadableTextFromJsonLike(rawInput)
+    : rawInput;
+  const cleaned = sanitizeAiResponseMarkdown(unwrapped);
   if (cleaned.length < 40) return null;
 
   // Split by markdown headings (## or ###) or bold standalone headings
@@ -527,18 +538,21 @@ function parseMarkdownToLessonPlan(
 
       const numMatch = ln.match(/^(\d+)[.)\-]\s+(.+)$/);
       if (numMatch) {
-        stepLines.push({ num: Number(numMatch[1]), text: numMatch[2].replace(/\*\*/g, "").trim() });
+        const cleanStep = sanitizeBoardText(numMatch[2]);
+        if (cleanStep) stepLines.push({ num: Number(numMatch[1]), text: cleanStep });
         continue;
       }
 
       const bulletMatch = ln.match(/^[-*•]\s+(.+)$/);
       if (bulletMatch) {
-        bulletLines.push(bulletMatch[1].replace(/\*\*/g, "").trim());
+        const cleanBullet = sanitizeBoardText(bulletMatch[1]);
+        if (cleanBullet) bulletLines.push(cleanBullet);
         continue;
       }
 
       // Standalone equation heuristic
-      const cleanLn = ln.replace(/\*\*/g, "").replace(/`/g, "").trim();
+      const cleanLn = sanitizeBoardText(ln);
+      if (!cleanLn) continue;
       if (
         cleanLn.length >= 3 &&
         cleanLn.length <= 90 &&
@@ -651,8 +665,8 @@ function parseMarkdownToLessonPlan(
       title: sec.title,
       sceneKind,
       accent: LESSON_ACCENTS[sIdx % LESSON_ACCENTS.length],
-      narration,
-      boardText: sec.body.slice(0, 500),
+      narration: sanitizeBoardText(narration),
+      boardText: sanitizeBoardText(sec.body).slice(0, 500) || undefined,
       equations: equations.length > 0 ? equations : undefined,
       boardItems,
     };

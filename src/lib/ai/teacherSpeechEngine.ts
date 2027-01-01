@@ -1,3 +1,5 @@
+import { sanitizeBoardText } from "@/lib/ai/responseSanitizer";
+
 export type VoicePlaybackMode = "native" | "network" | "visual-sync" | "muted";
 
 export interface SpeechSegmentInput {
@@ -26,9 +28,10 @@ export function detectTextLanguage(text: string): string {
 }
 
 export function cleanTextForNaturalSpeech(raw: string, lang: string): string {
-  let s = raw
-    .replace(/[*#_`~>|•📌📐⭕⚛️🌧️🧠🃏✅📝🧮✨📚⭐🗺️⚖️🎯💡🔥🧑‍🏫]/g, " ")
+  let s = sanitizeBoardText(raw)
+    .replace(/[*#_`~>|•📌📐⭕⚛️🌧️🧠🃏✅📝🧮✨📚⭐🗺️⚖️🎯💡🔥🧑‍🏫✓←→]/g, " ")
     .replace(/\[([^\]]+)\]/g, " $1 ")
+    .replace(/[{}]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -46,6 +49,7 @@ export function cleanTextForNaturalSpeech(raw: string, lang: string): string {
       .replace(/∫/g, " تكامل ")
       .replace(/∞/g, " ما لا نهاية ")
       .replace(/≠/g, " لا يساوي ")
+      .replace(/≈/g, " يساوي تقريباً ")
       .replace(/≤/g, " أصغر من أو يساوي ")
       .replace(/≥/g, " أكبر من أو يساوي ")
       .replace(/→|⇒/g, " يؤدي إلى ")
@@ -62,6 +66,7 @@ export function cleanTextForNaturalSpeech(raw: string, lang: string): string {
       .replace(/π/g, " pi ")
       .replace(/Δ/g, " delta ")
       .replace(/≠/g, " not equal to ")
+      .replace(/≈/g, " approximately equal to ")
       .replace(/≤/g, " less than or equal to ")
       .replace(/≥/g, " greater than or equal to ")
       .replace(/→|⇒/g, " leads to ")
@@ -166,54 +171,101 @@ export function pickBestHumanVoice(
   return best;
 }
 
+// Persistent silent WAV (1 frame of silence) used to unlock HTMLAudioElement inside a user gesture
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+let sharedAudioCtx: AudioContext | null = null;
+let sharedAudioEl: HTMLAudioElement | null = null;
+let audioUnlockedOnce = false;
+
+function getSharedAudioElement(): HTMLAudioElement | null {
+  if (typeof window === "undefined" || typeof Audio === "undefined") return null;
+  if (!sharedAudioEl) {
+    const el = new Audio();
+    el.preload = "auto";
+    el.setAttribute("playsinline", "true");
+    sharedAudioEl = el;
+  }
+  return sharedAudioEl;
+}
+
 /**
  * Call inside a user click/tap gesture so Android WebView, iOS Safari, and desktop
- * browsers unlock both SpeechSynthesis and HTMLAudioElement playback cleanly.
+ * browsers unlock SpeechSynthesis, AudioContext, and a persistent HTMLAudioElement
+ * so audio remains audible even after async AI requests finish.
  */
 export function unlockTeacherAudio(): void {
   if (typeof window === "undefined") return;
-  try {
-    if ("speechSynthesis" in window) {
-      const synth = window.speechSynthesis;
-      if (synth.paused) synth.resume();
-      const prime = new SpeechSynthesisUtterance(" ");
-      prime.volume = 0;
-      prime.rate = 1;
-      synth.speak(prime);
-      window.setTimeout(() => {
-        try {
-          if (synth.pending && !synth.speaking) synth.cancel();
-        } catch {
-          // Ignore
-        }
-      }, 60);
-    }
-  } catch {
-    // Ignore SpeechSynthesis unlock issues
-  }
 
+  // 1) Unlock & keep persistent Web AudioContext resumed
   try {
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (AudioCtx) {
-      const ctx = new AudioCtx();
-      if (ctx.state === "suspended") {
-        ctx.resume().catch(() => {});
+      if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+        sharedAudioCtx = new AudioCtx();
       }
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      gain.gain.value = 0;
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(0);
-      osc.stop(ctx.currentTime + 0.01);
-      window.setTimeout(() => {
-        ctx.close().catch(() => {});
-      }, 150);
+      if (sharedAudioCtx.state === "suspended") {
+        sharedAudioCtx.resume().catch(() => {});
+      }
+      const buffer = sharedAudioCtx.createBuffer(1, 1, 22050);
+      const source = sharedAudioCtx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(sharedAudioCtx.destination);
+      source.start(0);
     }
   } catch {
     // Ignore AudioContext unlock issues
+  }
+
+  // 2) Unlock & keep a persistent HTMLAudioElement ready for cloud TTS playback
+  try {
+    const el = getSharedAudioElement();
+    if (el && !audioUnlockedOnce) {
+      const prevSrc = el.src;
+      if (!prevSrc || prevSrc === SILENT_WAV_DATA_URI) {
+        el.src = SILENT_WAV_DATA_URI;
+        el.muted = false;
+        el.volume = 0.01;
+        const p = el.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => {
+            audioUnlockedOnce = true;
+            try {
+              el.pause();
+              el.currentTime = 0;
+              el.volume = 1;
+            } catch {
+              // Ignore
+            }
+          }).catch(() => {
+            el.volume = 1;
+          });
+        } else {
+          el.volume = 1;
+        }
+      }
+    }
+  } catch {
+    // Ignore HTMLAudioElement unlock issues
+  }
+
+  // 3) Unlock SpeechSynthesis cleanly
+  try {
+    if ("speechSynthesis" in window) {
+      const synth = window.speechSynthesis;
+      if (synth.paused) synth.resume();
+      if (!synth.speaking) {
+        const prime = new SpeechSynthesisUtterance("");
+        prime.volume = 0;
+        prime.rate = 1;
+        synth.speak(prime);
+      }
+    }
+  } catch {
+    // Ignore SpeechSynthesis unlock issues
   }
 }
 
@@ -233,6 +285,8 @@ export class TeacherSpeechController {
   private startWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private keepAliveInterval: ReturnType<typeof setInterval> | null = null;
   private voiceMode: VoicePlaybackMode = "native";
+  private nativeArabicUnavailable = false;
+  private prefetchedUrls = new Set<string>();
 
   constructor(callbacks: SpeechControllerCallbacks = {}) {
     this.callbacks = callbacks;
@@ -374,8 +428,10 @@ export class TeacherSpeechController {
     }
     if (this.activeAudio) {
       try {
+        this.activeAudio.onplay = null;
+        this.activeAudio.onended = null;
+        this.activeAudio.onerror = null;
         this.activeAudio.pause();
-        this.activeAudio.src = "";
       } catch {
         // Ignore cleanup errors
       }
@@ -437,6 +493,11 @@ export class TeacherSpeechController {
         this.callbacks.onSpeakingChange?.(true);
         while (this.chunkIdx < chunks.length) {
           if (this.stopped || this.paused || token !== this.runToken) return;
+          // Prefetch next chunk's cloud audio in background for seamless transitions
+          const nextChunk = chunks[this.chunkIdx + 1];
+          if (nextChunk) {
+            this.prefetchNetworkAudio(nextChunk, lang);
+          }
           await this.speakSingleChunk(chunks[this.chunkIdx], lang, token);
           if (this.stopped || this.paused || token !== this.runToken) return;
           this.chunkIdx += 1;
@@ -449,7 +510,7 @@ export class TeacherSpeechController {
 
       // Tiny natural breathing pause between steps
       if (this.segIdx < this.segments.length) {
-        await this.waitMs(260, token);
+        await this.waitMs(220, token);
       }
     }
 
@@ -460,37 +521,67 @@ export class TeacherSpeechController {
     }
   }
 
+  private buildTtsCandidateUrls(text: string, lang: string): string[] {
+    const tl = (lang || "ar").toLowerCase().replace(/[^a-z-]/g, "").slice(0, 5) || "ar";
+    const baseTl = tl.startsWith("ar") ? "ar" : tl.slice(0, 2);
+    const q = text.trim().slice(0, 190);
+    if (!q) return [];
+    const encodedQ = encodeURIComponent(q);
+    return [
+      `/api/tts?lang=${encodeURIComponent(baseTl)}&text=${encodedQ}`,
+      `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(baseTl)}&q=${encodedQ}`,
+      `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${encodeURIComponent(baseTl)}&q=${encodedQ}`,
+    ];
+  }
+
+  private prefetchNetworkAudio(text: string, lang: string): void {
+    if (typeof window === "undefined" || typeof fetch === "undefined") return;
+    const urls = this.buildTtsCandidateUrls(text, lang);
+    const proxyUrl = urls[0];
+    if (!proxyUrl || this.prefetchedUrls.has(proxyUrl)) return;
+    this.prefetchedUrls.add(proxyUrl);
+    fetch(proxyUrl, { method: "GET" }).catch(() => {
+      this.prefetchedUrls.delete(proxyUrl);
+    });
+  }
+
   private async speakSingleChunk(text: string, lang: string, token: number): Promise<void> {
     if (this.stopped || this.paused || token !== this.runToken) return;
+    const isAr = lang.startsWith("ar");
 
-    // 1) Try native Web Speech API if available and has matching voice (or voices list still loading)
+    // 1) Try native Web Speech API ONLY if a real matching voice is installed on the device
+    // (For Arabic on Android WebView, voices are often missing or silent — skip straight to Cloud TTS!)
     const hasWebSpeech = typeof window !== "undefined" && "speechSynthesis" in window;
-    if (hasWebSpeech) {
-      const voices = await waitForSystemVoices(450);
+    if (hasWebSpeech && !(isAr && this.nativeArabicUnavailable)) {
+      const voices = await waitForSystemVoices(350);
       if (this.stopped || this.paused || token !== this.runToken) return;
-      const bestVoice = lang.startsWith("ar")
+      const bestVoice = isAr
         ? pickBestHumanVoice(voices, "ar-EG") || pickBestHumanVoice(voices, "ar-SA")
         : pickBestHumanVoice(voices, lang);
-      const canUseNative = bestVoice !== null || voices.length === 0;
 
-      if (canUseNative) {
+      // Only attempt native speech when a genuine matching voice exists
+      // (When voices.length === 0 or no Arabic voice exists, go directly to Cloud TTS!)
+      if (bestVoice !== null) {
         const nativeOk = await this.speakNativeChunk(text, lang, bestVoice, token);
         if (nativeOk || this.stopped || this.paused || token !== this.runToken) {
           return;
         }
-      } else {
-        // System has voices, but none for this language (common in Android WebView for Arabic)
-        this.setMode("network");
+        if (isAr) {
+          this.nativeArabicUnavailable = true;
+        }
+      } else if (isAr) {
+        this.nativeArabicUnavailable = true;
       }
     }
 
-    // 2) Direct network TTS Audio fallback (client-side)
+    // 2) Free Cloud Arabic TTS Audio (same-origin /api/tts proxy + direct fallbacks)
+    this.setMode("network");
     const networkResult = await this.speakNetworkAudioChunk(text, lang, token);
     if (networkResult === "played" || this.stopped || this.paused || token !== this.runToken) {
       return;
     }
 
-    // 3) Silent Visual-Sync Timed Pacing Fallback (never freezes board or shows annoying error banners)
+    // 3) Silent Visual-Sync Timed Pacing Fallback (never freezes board)
     this.setMode("visual-sync");
     this.callbacks.onSpeakingChange?.(false);
     this.callbacks.onErrorNotice?.(null);
@@ -514,6 +605,7 @@ export class TeacherSpeechController {
 
       let done = false;
       let started = false;
+      let startedAt = 0;
 
       const clearLocalTimers = () => {
         if (this.activeTimer) {
@@ -557,10 +649,10 @@ export class TeacherSpeechController {
           utter.lang = voice?.lang || lang;
           if (voice) utter.voice = voice;
           utter.rate = Math.max(0.65, Math.min(1.5, (lang.startsWith("ar") ? 0.96 : 1.0) * this.rate));
-          utter.pitch = 1.02;
+          utter.pitch = 1.0;
           utter.volume = 1;
 
-          // If onstart never fires in 2.8s (silent/broken Android WebView TTS), fall back to direct network TTS
+          // If onstart never fires in 1.8s (silent/broken Android WebView TTS), fall back immediately to Cloud TTS
           this.startWatchdogTimer = setTimeout(() => {
             if (!started && !done) {
               try {
@@ -570,17 +662,18 @@ export class TeacherSpeechController {
               }
               finish(false);
             }
-          }, 2800);
+          }, 1800);
 
           // Hard completion watchdog so WebView can never hang if onend never fires
           const maxWait = Math.max(
-            4500,
-            Math.min(19000, Math.round((text.length * 135) / this.rate) + 3200)
+            4200,
+            Math.min(17000, Math.round((text.length * 130) / this.rate) + 2800)
           );
           this.activeTimer = setTimeout(() => finish(started), maxWait);
 
           utter.onstart = () => {
             started = true;
+            startedAt = Date.now();
             if (this.startWatchdogTimer) {
               clearTimeout(this.startWatchdogTimer);
               this.startWatchdogTimer = null;
@@ -599,7 +692,16 @@ export class TeacherSpeechController {
             }, 4000);
           };
 
-          utter.onend = () => finish(true);
+          utter.onend = () => {
+            const elapsedMs = startedAt > 0 ? Date.now() - startedAt : 0;
+            // Detect fake/silent Android WebView TTS that finishes instantly without speaking
+            if (text.length > 10 && elapsedMs > 0 && elapsedMs < 140) {
+              finish(false);
+              return;
+            }
+            finish(true);
+          };
+
           utter.onerror = (ev) => {
             if (
               this.stopped ||
@@ -618,13 +720,34 @@ export class TeacherSpeechController {
         } catch {
           finish(false);
         }
-      }, 55);
+      }, 45);
     });
   }
 
-  private speakNetworkAudioChunk(
+  private async speakNetworkAudioChunk(
     text: string,
     lang: string,
+    token: number
+  ): Promise<"played" | "blocked" | "failed"> {
+    const urls = this.buildTtsCandidateUrls(text, lang);
+    let sawBlocked = false;
+
+    for (const url of urls) {
+      if (this.stopped || this.paused || token !== this.runToken) return "failed";
+      const status = await this.playSingleAudioUrl(url, text.length, token);
+      if (status === "played") return "played";
+      if (status === "blocked") {
+        sawBlocked = true;
+        break; // Autoplay blocked by browser — retrying another URL won't unblock it
+      }
+    }
+
+    return sawBlocked ? "blocked" : "failed";
+  }
+
+  private playSingleAudioUrl(
+    url: string,
+    textLength: number,
     token: number
   ): Promise<"played" | "blocked" | "failed"> {
     return new Promise((resolve) => {
@@ -632,11 +755,22 @@ export class TeacherSpeechController {
         resolve("failed");
         return;
       }
-      const tl = (lang || "ar").toLowerCase().replace(/[^a-z-]/g, "").slice(0, 5) || "ar";
-      const q = text.trim().slice(0, 200);
-      const url = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(q)}`;
-      const audio = new Audio(url);
+
+      const audio = getSharedAudioElement() || new Audio();
+      audio.onplay = null;
+      audio.onended = null;
+      audio.onerror = null;
+
+      try {
+        audio.pause();
+      } catch {
+        // Ignore
+      }
+
+      audio.src = url;
       audio.preload = "auto";
+      audio.muted = false;
+      audio.volume = 1;
       audio.playbackRate = Math.max(0.75, Math.min(1.5, this.rate));
       if ("preservesPitch" in audio) {
         (audio as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
@@ -651,6 +785,9 @@ export class TeacherSpeechController {
           clearTimeout(this.activeTimer);
           this.activeTimer = null;
         }
+        audio.onplay = null;
+        audio.onended = null;
+        audio.onerror = null;
         if (this.activeAudio === audio) {
           this.activeAudio = null;
         }
@@ -658,23 +795,33 @@ export class TeacherSpeechController {
       };
 
       const maxWait = Math.max(
-        5000,
-        Math.min(19000, Math.round((text.length * 135) / this.rate) + 3800)
+        5200,
+        Math.min(19000, Math.round((textLength * 135) / this.rate) + 4000)
       );
       this.activeTimer = setTimeout(() => finish("failed"), maxWait);
 
       audio.onplay = () => {
         this.callbacks.onAudioBlocked?.(false);
         this.callbacks.onErrorNotice?.(null);
+        this.callbacks.onSpeakingChange?.(true);
         this.setMode("network");
       };
       audio.onended = () => finish("played");
       audio.onerror = () => finish("failed");
 
-      audio.play().catch((err: unknown) => {
-        const name = err instanceof Error ? err.name : "";
-        finish(name === "NotAllowedError" ? "blocked" : "failed");
-      });
+      try {
+        audio.load();
+      } catch {
+        // Ignore
+      }
+
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch((err: unknown) => {
+          const name = err instanceof Error ? err.name : "";
+          finish(name === "NotAllowedError" ? "blocked" : "failed");
+        });
+      }
     });
   }
 
