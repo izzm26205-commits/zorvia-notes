@@ -1,4 +1,4 @@
-const CACHE_NAME = "zorvia-notes-v5-brand-refresh";
+const CACHE_NAME = "zorvia-notes-v6-resilient";
 const APP_SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -43,6 +43,8 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  // Let dynamic API routes (e.g. /api/tts) handle their own caching and fallbacks
+  if (url.pathname.startsWith("/api/")) return;
 
   // Network-First strategy for all same-origin requests (HTML, JS, CSS, assets):
   // Fetch the latest deployment from Vercel immediately when online; fall back to cache offline.

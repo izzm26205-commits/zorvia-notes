@@ -7,6 +7,8 @@ import {
   type AiPdfTable,
   type PdfThemeId,
 } from "@/lib/pdf/pdfCreatorTypes";
+import { fetchJsonResilient, fetchWithResilience } from "@/lib/net/resilientFetch";
+import { createManagedObjectUrl, revokeManagedObjectUrl } from "@/lib/perf/memoryManager";
 
 export interface GenerateAiPdfOptions {
   topic: string;
@@ -64,17 +66,7 @@ function safeParseJsonObject(raw: string): Record<string, unknown> | null {
 }
 
 async function fetchJsonWithTimeout(url: string, timeoutMs = 10000): Promise<unknown> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: ctrl.signal });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    clearTimeout(timer);
-    return null;
-  }
+  return fetchJsonResilient(url, {}, { timeoutMs, retries: 1, retryDelayMs: 280 });
 }
 
 async function queryPollinationsJson(
@@ -82,29 +74,33 @@ async function queryPollinationsJson(
   systemPrompt: string,
   model: string
 ): Promise<string> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 38000);
   try {
-    const res = await fetch("https://text.pollinations.ai/openai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        model,
-        temperature: 0.45,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: prompt },
-        ],
-      }),
-    });
-    clearTimeout(timer);
+    const res = await fetchWithResilience(
+      "https://text.pollinations.ai/openai",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          temperature: 0.45,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: prompt },
+          ],
+        }),
+      },
+      {
+        timeoutMs: 36000,
+        retries: 1,
+        retryDelayMs: 500,
+        retryStatuses: [408, 425, 500, 502, 503, 504],
+      }
+    );
     if (!res.ok) return "";
     const data = await res.json();
     const txt = data?.choices?.[0]?.message?.content;
     return typeof txt === "string" ? txt.trim() : "";
   } catch {
-    clearTimeout(timer);
     return "";
   }
 }
@@ -113,28 +109,32 @@ async function queryPollinationsPlain(
   prompt: string,
   systemPrompt: string
 ): Promise<string> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 30000);
   try {
-    const res = await fetch("https://text.pollinations.ai/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        model: "openai",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: prompt },
-        ],
-      }),
-    });
-    clearTimeout(timer);
+    const res = await fetchWithResilience(
+      "https://text.pollinations.ai/",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "openai",
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: prompt },
+          ],
+        }),
+      },
+      {
+        timeoutMs: 28000,
+        retries: 1,
+        retryDelayMs: 500,
+        retryStatuses: [408, 425, 500, 502, 503, 504],
+      }
+    );
     if (!res.ok) return "";
     const txt = (await res.text()).trim();
     if (txt.startsWith("<!DOCTYPE") || txt.startsWith("<html")) return "";
     return txt;
   } catch {
-    clearTimeout(timer);
     return "";
   }
 }
@@ -372,16 +372,17 @@ async function fetchImageAsDataUrl(
   url: string,
   maxDim = 1000
 ): Promise<{ dataUrl: string; width: number; height: number } | null> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 9000);
   try {
-    const res = await fetch(url, { signal: ctrl.signal, mode: "cors" });
-    clearTimeout(timer);
+    const res = await fetchWithResilience(
+      url,
+      { mode: "cors" },
+      { timeoutMs: 9000, retries: 1, retryDelayMs: 300 }
+    );
     if (!res.ok) return null;
     const blob = await res.blob();
     if (!blob.type.startsWith("image/")) return null;
 
-    const objectUrl = URL.createObjectURL(blob);
+    const objectUrl = createManagedObjectUrl(blob, "ai-pdf-images");
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
         const el = new Image();
@@ -408,10 +409,9 @@ async function fetchImageAsDataUrl(
       canvas.height = 0;
       return { dataUrl, width: dstW, height: dstH };
     } finally {
-      URL.revokeObjectURL(objectUrl);
+      revokeManagedObjectUrl(objectUrl);
     }
   } catch {
-    clearTimeout(timer);
     return null;
   }
 }

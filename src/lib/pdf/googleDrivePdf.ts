@@ -1,3 +1,5 @@
+import { fetchWithResilience } from "@/lib/net/resilientFetch";
+
 export type GoogleDriveSourceType =
   | "drive"
   | "document"
@@ -409,13 +411,22 @@ export async function fetchGoogleDrivePdfByLink(
     for (let attempt = 0; attempt < 2; attempt++) {
       let res: Response;
       try {
-        res = await fetch(currentUrl, {
-          method: "GET",
-          signal,
-          cache: "no-store",
-        });
+        res = await fetchWithResilience(
+          currentUrl,
+          {
+            method: "GET",
+            signal,
+            cache: "no-store",
+          },
+          {
+            timeoutMs: 25000,
+            retries: 1,
+            retryDelayMs: 400,
+            retryStatuses: [408, 429, 500, 502, 503, 504],
+          }
+        );
       } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") {
+        if (signal?.aborted) {
           throw new GoogleDriveImportError("PICKER_CANCELLED", "تم إلغاء التنزيل.");
         }
         lastError = new GoogleDriveImportError(

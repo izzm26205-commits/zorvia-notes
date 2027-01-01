@@ -6,15 +6,18 @@ import {
 } from "@/lib/db/zorviaDb";
 import { genId, syncStorageUsedBytes } from "@/lib/db/workspaceService";
 import { normalizeHex } from "@/lib/brushes/colorUtils";
+import { createIdleScheduler } from "@/lib/perf/memoryManager";
 
-let storageSyncTimer: ReturnType<typeof setTimeout> | null = null;
+const storageSyncScheduler = createIdleScheduler(
+  () => {
+    syncStorageUsedBytes().catch(() => {});
+  },
+  { debounceMs: 900, idleTimeoutMs: 2500 }
+);
 
 function scheduleStorageSync() {
   if (typeof window === "undefined") return;
-  if (storageSyncTimer) clearTimeout(storageSyncTimer);
-  storageSyncTimer = setTimeout(() => {
-    syncStorageUsedBytes().catch(() => {});
-  }, 600);
+  storageSyncScheduler.schedule();
 }
 
 // ==========================================

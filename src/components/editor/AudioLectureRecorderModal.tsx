@@ -1,6 +1,13 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
 import { Mic, Square, Play, Pause, Bookmark, Trash2, Download, X } from "lucide-react";
+import {
+  createManagedObjectUrl,
+  revokeBlobUrlsByScope,
+  revokeManagedObjectUrl,
+} from "@/lib/perf/memoryManager";
+
+const AUDIO_BLOB_SCOPE = "audio-lecture-recorder";
 
 interface AudioMarker {
   id: string;
@@ -39,6 +46,17 @@ export function AudioLectureRecorderModal({ open, onClose }: AudioLectureRecorde
   const mediaRecRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const activeStreamRef = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (activeStreamRef.current) {
+        activeStreamRef.current.getTracks().forEach((tr) => tr.stop());
+        activeStreamRef.current = null;
+      }
+      revokeBlobUrlsByScope(AUDIO_BLOB_SCOPE);
+    };
+  }, []);
 
   useEffect(() => {
     if (!recording || paused) return;
@@ -49,12 +67,14 @@ export function AudioLectureRecorderModal({ open, onClose }: AudioLectureRecorde
   const startRec = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      activeStreamRef.current = stream;
       const mr = new MediaRecorder(stream);
       chunksRef.current = [];
       mr.ondataavailable = (e) => { if (e.data.size > 0) chunksRef.current.push(e.data); };
       mr.onstop = () => {
         const blob = new Blob(chunksRef.current, { type: "audio/webm" });
-        const url = URL.createObjectURL(blob);
+        const url = createManagedObjectUrl(blob, AUDIO_BLOB_SCOPE);
+        chunksRef.current = [];
         setRecordings((prev) => [
           {
             id: String(Date.now()),
@@ -67,6 +87,9 @@ export function AudioLectureRecorderModal({ open, onClose }: AudioLectureRecorde
           ...prev,
         ]);
         stream.getTracks().forEach((tr) => tr.stop());
+        if (activeStreamRef.current === stream) {
+          activeStreamRef.current = null;
+        }
       };
       mediaRecRef.current = mr;
       mr.start();
@@ -141,7 +164,21 @@ export function AudioLectureRecorderModal({ open, onClose }: AudioLectureRecorde
                 <div className="flex items-center gap-1.5">
                   <button type="button" onClick={() => { if (audioPlayerRef.current) { audioPlayerRef.current.src = rec.url; audioPlayerRef.current.play(); } }} className="px-2.5 py-1 rounded-lg bg-violet-600 text-xs font-bold">تشغيل</button>
                   <a href={rec.url} download={`${rec.title}.webm`} className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20"><Download className="w-3.5 h-3.5" /></a>
-                  <button type="button" onClick={() => setRecordings((prev) => prev.filter((x) => x.id !== rec.id))} className="p-1.5 rounded-lg bg-rose-500/20 text-rose-300"><Trash2 className="w-3.5 h-3.5" /></button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      revokeManagedObjectUrl(rec.url);
+                      if (audioPlayerRef.current && audioPlayerRef.current.src === rec.url) {
+                        audioPlayerRef.current.pause();
+                        audioPlayerRef.current.removeAttribute("src");
+                        audioPlayerRef.current.load();
+                      }
+                      setRecordings((prev) => prev.filter((x) => x.id !== rec.id));
+                    }}
+                    className="p-1.5 rounded-lg bg-rose-500/20 text-rose-300"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
               {rec.markers.length > 0 && (

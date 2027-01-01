@@ -1,4 +1,5 @@
 import { sanitizeBoardText } from "@/lib/ai/responseSanitizer";
+import { fetchWithResilience } from "@/lib/net/resilientFetch";
 
 export type VoicePlaybackMode = "native" | "network" | "visual-sync" | "muted";
 
@@ -539,10 +540,19 @@ export class TeacherSpeechController {
     const urls = this.buildTtsCandidateUrls(text, lang);
     const proxyUrl = urls[0];
     if (!proxyUrl || this.prefetchedUrls.has(proxyUrl)) return;
+    // Cap tracked prefetch keys to prevent unbounded growth during long lectures
+    if (this.prefetchedUrls.size >= 60) {
+      const oldest = this.prefetchedUrls.values().next().value;
+      if (oldest) this.prefetchedUrls.delete(oldest);
+    }
     this.prefetchedUrls.add(proxyUrl);
-    fetch(proxyUrl, { method: "GET" }).catch(() => {
-      this.prefetchedUrls.delete(proxyUrl);
-    });
+    fetchWithResilience(proxyUrl, { method: "GET" }, { timeoutMs: 6500, retries: 1, retryDelayMs: 250 })
+      .then((res) => {
+        if (!res.ok) this.prefetchedUrls.delete(proxyUrl);
+      })
+      .catch(() => {
+        this.prefetchedUrls.delete(proxyUrl);
+      });
   }
 
   private async speakSingleChunk(text: string, lang: string, token: number): Promise<void> {

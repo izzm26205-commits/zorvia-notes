@@ -117,6 +117,7 @@ import {
   clearPageStrokes,
   replacePageStrokes,
 } from "@/lib/db/canvasService";
+import { runWhenIdle } from "@/lib/perf/memoryManager";
 import { getCoverById } from "@/lib/covers/notebookCovers";
 import {
   applyPaperSettingsToAllPages,
@@ -404,6 +405,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idbFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idbIdleCancelRef = useRef<(() => void) | null>(null);
   const viewSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didRestoreViewRef = useRef(false);
   const didInitSplitCamRef = useRef<string | null>(null);
@@ -1076,6 +1078,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       clearTimeout(idbFlushTimerRef.current);
       idbFlushTimerRef.current = null;
     }
+    if (idbIdleCancelRef.current) {
+      idbIdleCancelRef.current();
+      idbIdleCancelRef.current = null;
+    }
     const entries = Array.from(pendingWritesRef.current.entries());
     if (entries.length === 0) return;
     pendingWritesRef.current.clear();
@@ -1105,10 +1111,18 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const scheduleDebouncedStrokeFlush = useCallback(() => {
     if (idbFlushTimerRef.current) {
       clearTimeout(idbFlushTimerRef.current);
+      idbFlushTimerRef.current = null;
+    }
+    if (idbIdleCancelRef.current) {
+      idbIdleCancelRef.current();
+      idbIdleCancelRef.current = null;
     }
     idbFlushTimerRef.current = setTimeout(() => {
       idbFlushTimerRef.current = null;
-      flushPendingStrokeWrites().catch(() => {});
+      idbIdleCancelRef.current = runWhenIdle(() => {
+        idbIdleCancelRef.current = null;
+        flushPendingStrokeWrites().catch(() => {});
+      }, 1800);
     }, IDB_DEBOUNCE_MS);
   }, [flushPendingStrokeWrites]);
 

@@ -8,6 +8,7 @@ import {
   sanitizeAiResponseMarkdown,
   sanitizeBoardText,
 } from "@/lib/ai/responseSanitizer";
+import { fetchJsonResilient, fetchWithResilience } from "@/lib/net/resilientFetch";
 import {
   ACADEMIC_TRACKS,
   buildLessonSystemPrompt,
@@ -127,8 +128,6 @@ async function queryFreeModel(
   imageDataUrl?: string,
   history?: ChatMessage[]
 ): Promise<{ text: string; rateLimited?: boolean; retryAfterSec?: number }> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), imageDataUrl ? 28000 : 28000);
   const userContent: unknown = imageDataUrl
     ? [
         { type: "text", text: prompt },
@@ -158,17 +157,25 @@ async function queryFreeModel(
   ];
 
   try {
-    const res = await fetch("https://text.pollinations.ai/openai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        messages,
-        model,
-        temperature: 0.4,
-      }),
-    });
-    clearTimeout(timer);
+    const res = await fetchWithResilience(
+      "https://text.pollinations.ai/openai",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages,
+          model,
+          temperature: 0.4,
+        }),
+      },
+      {
+        timeoutMs: 26000,
+        retries: 1,
+        retryDelayMs: 400,
+        // Don't retry 402/429 inside fetch — let the ensemble switch models silently
+        retryStatuses: [408, 425, 500, 502, 503, 504],
+      }
+    );
     if (res.status === 402 || res.status === 429) {
       const errData = await res.json().catch(() => null);
       const msg = String(errData?.error?.message || "");
@@ -184,7 +191,6 @@ async function queryFreeModel(
     const txt = data?.choices?.[0]?.message?.content || "";
     return { text: typeof txt === "string" && txt.trim().length > 10 ? txt.trim() : "" };
   } catch {
-    clearTimeout(timer);
     return { text: "" };
   }
 }
@@ -194,8 +200,6 @@ async function queryPollinationsTextEndpoint(
   systemPrompt: string,
   history?: ChatMessage[]
 ): Promise<string> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 24000);
   try {
     const recentHistory = Array.isArray(history)
       ? history
@@ -207,20 +211,27 @@ async function queryPollinationsTextEndpoint(
           }))
       : [];
 
-    const res = await fetch("https://text.pollinations.ai/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        messages: [
-          { role: "system", content: systemPrompt },
-          ...recentHistory,
-          { role: "user", content: prompt },
-        ],
-        model: "openai",
-      }),
-    });
-    clearTimeout(timer);
+    const res = await fetchWithResilience(
+      "https://text.pollinations.ai/",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [
+            { role: "system", content: systemPrompt },
+            ...recentHistory,
+            { role: "user", content: prompt },
+          ],
+          model: "openai",
+        }),
+      },
+      {
+        timeoutMs: 24000,
+        retries: 1,
+        retryDelayMs: 450,
+        retryStatuses: [408, 425, 500, 502, 503, 504],
+      }
+    );
     if (!res.ok) return "";
     const txt = await res.text();
     const trimmed = txt.trim();
@@ -229,27 +240,17 @@ async function queryPollinationsTextEndpoint(
     }
     return "";
   } catch {
-    clearTimeout(timer);
     return "";
   }
 }
 
 async function fetchWikiSummary(host: string, title: string): Promise<string> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 5000);
-  try {
-    const res = await fetch(
-      `https://${host}/api/rest_v1/page/summary/${encodeURIComponent(title.trim())}`,
-      { signal: ctrl.signal }
-    );
-    clearTimeout(timer);
-    if (!res.ok) return "";
-    const data = await res.json();
-    return data?.extract ? String(data.extract).trim() : "";
-  } catch {
-    clearTimeout(timer);
-    return "";
-  }
+  const data = await fetchJsonResilient<{ extract?: string }>(
+    `https://${host}/api/rest_v1/page/summary/${encodeURIComponent(title.trim())}`,
+    {},
+    { timeoutMs: 5500, retries: 1, retryDelayMs: 250 }
+  );
+  return data?.extract ? String(data.extract).trim() : "";
 }
 
 async function queryWikiCurriculum(rawTopic: string, isAr: boolean): Promise<{ summary: string; related: string[] }> {
@@ -260,41 +261,30 @@ async function queryWikiCurriculum(rawTopic: string, isAr: boolean): Promise<{ s
   const secondaryHost = isAr ? "en.wikipedia.org" : "ar.wikipedia.org";
 
   const searchHost = async (host: string): Promise<{ summary: string; related: string[] }> => {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5500);
-    try {
-      const searchUrl = `https://${host}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
-        query
-      )}&srlimit=3&utf8=1&format=json&origin=*`;
-      const res = await fetch(searchUrl, { signal: ctrl.signal });
-      clearTimeout(timer);
-      if (!res.ok) {
-        const direct = await fetchWikiSummary(host, query);
-        return { summary: direct, related: [] };
-      }
-      const data = await res.json();
-      const hits: Array<{ title?: string; snippet?: string }> = data?.query?.search || [];
-      if (hits.length === 0) {
-        const direct = await fetchWikiSummary(host, query);
-        return { summary: direct, related: [] };
-      }
+    const searchUrl = `https://${host}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+      query
+    )}&srlimit=3&utf8=1&format=json&origin=*`;
+    const data = await fetchJsonResilient<{
+      query?: { search?: Array<{ title?: string; snippet?: string }> };
+    }>(searchUrl, {}, { timeoutMs: 5500, retries: 1, retryDelayMs: 250 });
 
-      const bestTitle = hits[0]?.title || query;
-      const summary = await fetchWikiSummary(host, bestTitle);
-      const related = hits
-        .slice(1, 3)
-        .map((h) => {
-          const cleanSnippet = String(h.snippet || "").replace(/<[^>]+>/g, "").trim();
-          return h.title ? `**${h.title}**: ${cleanSnippet}` : "";
-        })
-        .filter(Boolean);
-
-      return { summary, related };
-    } catch {
-      clearTimeout(timer);
+    const hits = data?.query?.search || [];
+    if (hits.length === 0) {
       const direct = await fetchWikiSummary(host, query);
       return { summary: direct, related: [] };
     }
+
+    const bestTitle = hits[0]?.title || query;
+    const summary = await fetchWikiSummary(host, bestTitle);
+    const related = hits
+      .slice(1, 3)
+      .map((h) => {
+        const cleanSnippet = String(h.snippet || "").replace(/<[^>]+>/g, "").trim();
+        return h.title ? `**${h.title}**: ${cleanSnippet}` : "";
+      })
+      .filter(Boolean);
+
+    return { summary, related };
   };
 
   const first = await searchHost(primaryHost);

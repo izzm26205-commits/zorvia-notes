@@ -1,6 +1,7 @@
 "use client";
 
 import { GOOGLE_DRIVE_FILE_SCOPE, type AuthMode } from "@/lib/db/zorviaDb";
+import { fetchWithResilience } from "@/lib/net/resilientFetch";
 
 export const GOOGLE_OAUTH_SCOPES = [
   "openid",
@@ -683,34 +684,38 @@ async function sendOtpViaEmailJs(params: {
   }
 
   try {
-    const res = await fetch("https://api.emailjs.com/api/v1.0/email/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        service_id: cfg.serviceId,
-        template_id: cfg.templateId,
-        user_id: cfg.publicKey,
-        template_params: {
-          to_email: params.email,
-          email: params.email,
-          user_email: params.email,
-          to_name: params.displayName,
-          user_name: params.displayName,
-          name: params.displayName,
-          otp_code: params.otpCode,
-          code: params.otpCode,
-          passcode: params.otpCode,
-          verification_code: params.otpCode,
-          app_name: "Zorvia Notes",
-          time: "10 minutes",
-          expires_in: params.locale === "ar" ? "10 دقائق" : "10 minutes",
-          message:
-            params.locale === "ar"
-              ? `رمز التحقق الخاص بك في Zorvia Notes هو: ${params.otpCode}. صالح لمدة 10 دقائق.`
-              : `Your Zorvia Notes verification code is: ${params.otpCode}. Valid for 10 minutes.`,
-        },
-      }),
-    });
+    const res = await fetchWithResilience(
+      "https://api.emailjs.com/api/v1.0/email/send",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          service_id: cfg.serviceId,
+          template_id: cfg.templateId,
+          user_id: cfg.publicKey,
+          template_params: {
+            to_email: params.email,
+            email: params.email,
+            user_email: params.email,
+            to_name: params.displayName,
+            user_name: params.displayName,
+            name: params.displayName,
+            otp_code: params.otpCode,
+            code: params.otpCode,
+            passcode: params.otpCode,
+            verification_code: params.otpCode,
+            app_name: "Zorvia Notes",
+            time: "10 minutes",
+            expires_in: params.locale === "ar" ? "10 دقائق" : "10 minutes",
+            message:
+              params.locale === "ar"
+                ? `رمز التحقق الخاص بك في Zorvia Notes هو: ${params.otpCode}. صالح لمدة 10 دقائق.`
+                : `Your Zorvia Notes verification code is: ${params.otpCode}. Valid for 10 minutes.`,
+          },
+        }),
+      },
+      { timeoutMs: 12000, retries: 1, retryDelayMs: 400 }
+    );
 
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
@@ -953,11 +958,15 @@ export async function fetchGoogleUserInfo(
   expiresInSeconds?: number | string,
   scopeStr?: string
 ): Promise<GoogleAuthAccount> {
-  const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
+  const res = await fetchWithResilience(
+    "https://www.googleapis.com/oauth2/v3/userinfo",
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
     },
-  });
+    { timeoutMs: 10000, retries: 1, retryDelayMs: 300 }
+  );
 
   if (!res.ok) {
     throw new Error(`GOOGLE_USERINFO_FAILED_${res.status}`);

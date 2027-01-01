@@ -671,3 +671,12 @@ main, section, aside {
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }
+
+/* Smooth 60fps/120fps tablet momentum scrolling */
+.overflow-y-auto,
+.overflow-x-auto,
+.overflow-auto {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+

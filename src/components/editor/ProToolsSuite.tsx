@@ -9,6 +9,13 @@ import {
   Layers as LayersIcon,
   Link2,
 } from "lucide-react";
+import {
+  createManagedObjectUrl,
+  revokeBlobUrlsByScope,
+  revokeManagedObjectUrl,
+} from "@/lib/perf/memoryManager";
+
+const PRO_TOOLS_IMAGE_SCOPE = "pro-tools-images";
 
 export type ProToolId =
   | "none"
@@ -156,6 +163,12 @@ export function ProToolsSuite({
   const [shapes, setShapes] = useState<ShapeItem[]>([]);
   const [stickers, setStickers] = useState<StickerItem[]>([]);
   const [images, setImages] = useState<ImageItem[]>([]);
+
+  useEffect(() => {
+    return () => {
+      revokeBlobUrlsByScope(PRO_TOOLS_IMAGE_SCOPE);
+    };
+  }, []);
   const [tables, setTables] = useState<TableItem[]>([]);
   const [eqs, setEqs] = useState<EqItem[]>([]);
   const [eqInput, setEqInput] = useState("f(x) = ∫ x² dx");
@@ -395,7 +408,7 @@ export function ProToolsSuite({
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (!f) return;
-          const url = URL.createObjectURL(f);
+          const url = createManagedObjectUrl(f, PRO_TOOLS_IMAGE_SCOPE);
           setImages((p) => [
             ...p,
             { id: String(Date.now()), url, x: 180, y: 180, w: 240 },
@@ -787,6 +800,7 @@ export function ProToolsSuite({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              revokeManagedObjectUrl(im.url);
               setImages((p) => p.filter((x) => x.id !== im.id));
             }}
             aria-label="Delete image"
