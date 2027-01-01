@@ -20,6 +20,7 @@ import {
 import { genId } from "@/lib/db/workspaceService";
 import type { StrokeCoordSpace, StrokePoint, StrokeRecord } from "@/lib/db/zorviaDb";
 import type { EditorTool, EraserMode } from "@/store/useAppStore";
+import { isInkDiagEnabled, logInkDiag } from "@/lib/brushes/inkDiagnostics";
 
 export type ActiveEraseKind = "none" | "standard" | "palm" | "hand";
 
@@ -646,22 +647,24 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
 
     const dpr = cachedDprRef.current;
     const p = propsRef.current;
-    liveCtx.save();
+    const safeZoom = Number.isFinite(p.zoom) && p.zoom > 0 ? p.zoom : 1;
     liveCtx.setTransform(1, 0, 0, 1, 0, 0);
     liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
     clearPredictedCanvasSync();
 
+    // Always leave liveCtx at the current camera transform (never restore a stale/identity matrix!)
+    liveCtx.setTransform(
+      dpr * safeZoom,
+      0,
+      0,
+      dpr * safeZoom,
+      dpr * p.panX,
+      dpr * p.panY
+    );
+
     const stroke = activeStrokeRef.current;
     if (stroke && stroke.points.length > 0) {
       applyLiveLayerStyle(stroke);
-      liveCtx.setTransform(
-        dpr * p.zoom,
-        0,
-        0,
-        dpr * p.zoom,
-        dpr * p.panX,
-        dpr * p.panY
-      );
       const pts = stroke.points;
       const brush = getBrushById(stroke.brushId);
       let lastR = renderLiveDot(liveCtx, stroke, pts[0]);
@@ -691,7 +694,19 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       liveMidRef.current = null;
       liveSpeedRef.current = 0;
     }
-    liveCtx.restore();
+    if (isInkDiagEnabled()) {
+      const m = liveCtx.getTransform();
+      logInkDiag({
+        kind: "live-replay",
+        strokeId: stroke?.id ?? null,
+        zoom: safeZoom,
+        panX: p.panX,
+        panY: p.panY,
+        dpr,
+        liveMatrix: `${m.a.toFixed(3)},${m.d.toFixed(3)},${m.e.toFixed(1)},${m.f.toFixed(1)}`,
+        note: `expected a=${(dpr * safeZoom).toFixed(3)} e=${(dpr * p.panX).toFixed(1)} f=${(dpr * p.panY).toFixed(1)}`,
+      });
+    }
   }, [applyLiveLayerStyle, clearPredictedCanvasSync, getOrInitContexts]);
 
   const scheduleLiveRedraw = useCallback(() => {
@@ -815,17 +830,17 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
         scheduleCommittedRedraw(workingStrokesRef.current);
       }
       if (activeStrokeRef.current) {
-        scheduleLiveRedraw();
+        drawLiveStrokeSync();
       }
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, [
     computeDpr,
+    drawLiveStrokeSync,
     redrawCommittedLayers,
     refreshCachedRect,
     scheduleCommittedRedraw,
-    scheduleLiveRedraw,
     syncAllBackingSizes,
   ]);
 
@@ -840,14 +855,24 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
     };
   }, [cancelScheduledLiveClear]);
 
-  // Unbounded 360° world-space coordinate conversion with strict bounds & zero-coord guard
+  // Unbounded 360° world-space coordinate conversion with strict bounds & digitizer reset guard
   const isValidCanvasClientEvent = useCallback(
     (e: { clientX: number; clientY: number }): boolean => {
-      return (
-        Number.isFinite(e.clientX) &&
-        Number.isFinite(e.clientY) &&
-        !(e.clientX === 0 && e.clientY === 0)
-      );
+      if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) {
+        return false;
+      }
+      if (e.clientX === 0 && e.clientY === 0) {
+        return false;
+      }
+      const rect = cachedRectRef.current;
+      // Reject hardware digitizer resets to exact 0 along an edge outside the canvas viewport
+      if (e.clientY === 0 && rect.top > 2) {
+        return false;
+      }
+      if (e.clientX === 0 && rect.left > 2) {
+        return false;
+      }
+      return true;
     },
     []
   );
@@ -933,7 +958,12 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
 
   // Render hardware-only predicted lookahead tail (never fakes flickering extrapolated segments)
   const renderPredictedTail = useCallback(
-    (native: PointerEventWithPredictions, stroke: StrokeRecord) => {
+    (
+      native: PointerEventWithPredictions,
+      stroke: StrokeRecord,
+      expectedPointerId: number | null,
+      expectedPointerType: string | null
+    ) => {
       const predCanvas = predictedCanvasRef.current;
       const predCtx = predCtxRef.current;
       if (!predCanvas || !predCtx) return;
@@ -977,6 +1007,24 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       for (let i = 0; i < maxPred; i++) {
         const pev = predicted[i];
         if (!pev || !isValidCanvasClientEvent(pev)) continue;
+        if (
+          expectedPointerId !== null &&
+          typeof pev.pointerId === "number" &&
+          pev.pointerId !== expectedPointerId
+        ) {
+          continue;
+        }
+        if (expectedPointerType && pev.pointerType && pev.pointerType !== expectedPointerType) {
+          continue;
+        }
+        if (
+          expectedPointerType === "pen" &&
+          typeof pev.buttons === "number" &&
+          pev.buttons === 0 &&
+          (!Number.isFinite(pev.pressure) || pev.pressure <= 0)
+        ) {
+          break;
+        }
         if (Math.hypot(pev.clientX - prevClientX, pev.clientY - prevClientY) > MAX_STEP_DISTANCE_PX) {
           break;
         }
@@ -1303,6 +1351,16 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
 
   const finalizeActiveDrawStroke = useCallback(() => {
     const finished = activeStrokeRef.current;
+    if (isInkDiagEnabled() && finished) {
+      logInkDiag({
+        kind: "finalize",
+        strokeId: finished.id,
+        pointerId: activeDrawPointerIdRef.current ?? undefined,
+        pointerType: activeDrawPointerTypeRef.current ?? undefined,
+        pointIndex: finished.points.length,
+        note: `pts=${finished.points.length}`,
+      });
+    }
     isDrawingRef.current = false;
     activePointerIdRef.current = null;
     activeDrawPointerIdRef.current = null;
@@ -1340,19 +1398,15 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
     // 1. STRICT PALM REJECTION: While stylus/pen is actively touching the glass,
     //    reject ALL non-pen events (touch & synthetic mouse) immediately!
     if (e.pointerType === "pen") {
-      // Stale pen-lock recovery if previous pen pointerup was dropped by OS/WebView
-      if (
-        isDrawingRef.current &&
-        activeDrawPointerTypeRef.current === "pen" &&
-        activePointerIdRef.current !== null &&
-        e.pointerId !== activePointerIdRef.current
-      ) {
+      // A real pen pointerdown proves any prior active stroke already ended — even if OS reused the SAME pointerId!
+      if (isDrawingRef.current && activeDrawPointerTypeRef.current === "pen") {
         finalizeActiveDrawStroke();
       } else if (isDrawingRef.current && activeDrawPointerTypeRef.current === "touch") {
         // Palm/finger started drawing milliseconds before pen landed -> discard stray touch stroke!
         cancelActiveDrawForGesture();
       }
-      // Cancel any stray touch pan or 2-finger pinch when pen takes exclusive ownership
+      // Clear any stale touch contacts & cancel stray pan/pinch when pen takes exclusive ownership
+      touchPointersRef.current.clear();
       if (activePanPointerIdRef.current !== null) {
         activePanPointerIdRef.current = null;
         lastPanPointRef.current = null;
@@ -1455,12 +1509,28 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       }
     }
 
-    // 3. Strict Single-Pointer Draw Lock with stale-lock recovery
+    // 3. Strict Single-Pointer Draw Lock with same-pointerId & stale-lock recovery
     if (isDrawingRef.current) {
+      const samePointer =
+        activePointerIdRef.current !== null &&
+        e.pointerId === activePointerIdRef.current;
       const stale = nowMs - lastDrawEventTimeRef.current > STALE_DRAW_LOCK_MS;
-      if (stale) {
+      if (samePointer || stale) {
         finalizeActiveDrawStroke();
       } else {
+        if (isInkDiagEnabled()) {
+          logInkDiag({
+            kind: "ignored-down",
+            strokeId: activeStrokeRef.current?.id ?? null,
+            pointerId: e.pointerId,
+            pointerType: e.pointerType,
+            buttons: e.buttons,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            pressure: e.pressure,
+            note: `activeId=${activePointerIdRef.current} dt=${nowMs - lastDrawEventTimeRef.current}ms`,
+          });
+        }
         return;
       }
     }
@@ -1594,6 +1664,40 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       };
       activeStrokeRef.current = stroke;
       initLiveLayerForStroke(stroke, firstPoint);
+      if (isInkDiagEnabled()) {
+        let captured = false;
+        try {
+          captured = Boolean(e.currentTarget.hasPointerCapture?.(e.pointerId));
+        } catch {
+          captured = false;
+        }
+        const lm = liveCtxRef.current ? liveCtxRef.current.getTransform() : null;
+        logInkDiag({
+          kind: "down",
+          strokeId: stroke.id,
+          pointerId: e.pointerId,
+          pointerType: e.pointerType,
+          buttons: e.buttons,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          worldX: firstPoint.x,
+          worldY: firstPoint.y,
+          pressure: e.pressure,
+          tiltX: e.tiltX,
+          tiltY: e.tiltY,
+          pointIndex: 0,
+          captured,
+          rectLeft: cachedRectRef.current.left,
+          rectTop: cachedRectRef.current.top,
+          rectW: cachedRectRef.current.width,
+          rectH: cachedRectRef.current.height,
+          zoom: safeZoom,
+          panX: p.panX,
+          panY: p.panY,
+          dpr: cachedDprRef.current,
+          liveMatrix: lm ? `${lm.a.toFixed(3)},${lm.d.toFixed(3)},${lm.e.toFixed(1)},${lm.f.toFixed(1)}` : "none",
+        });
+      }
     } else if (e.pointerType === "pen") {
       stylusDownRef.current = false;
       activePenPointerIdRef.current = null;
@@ -1809,9 +1913,11 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
     }
 
     // Handle active Draw pointer:
+    // - Hover/lifted stylus guard (buttons === 0 && pressure <= 0) stops missed-pointerup upward trails
     // - Strict pointerId + pointerType validation on EVERY coalesced event
-    // - 80px single-frame Spike / Teleport Rejection (ignores glitches immediately without connecting!)
-    // - Append ONLY the newest smooth Bezier ribbon segment onto the Active Stroke Canvas Overlay (zero full redraw!)
+    // - Live canvas camera transform enforced once per frame (never stale/identity after resize)
+    // - 80px single-frame Spike / Teleport Rejection (ignores glitches & skips predicted tail!)
+    // - Append ONLY the newest smooth Bezier ribbon segment onto the Active Stroke Canvas Overlay
     if (
       isDrawingRef.current &&
       activePointerIdRef.current === e.pointerId &&
@@ -1819,14 +1925,43 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       activeStrokeRef.current
     ) {
       e.preventDefault();
+      const expectedId = activeDrawPointerIdRef.current;
+      const expectedType = activeDrawPointerTypeRef.current;
+
+      // Hover / lifted active stylus after a missed or delayed pointerup: finalize immediately!
+      if (
+        expectedType === "pen" &&
+        e.pointerType === "pen" &&
+        e.buttons === 0 &&
+        (!Number.isFinite(e.pressure) || e.pressure <= 0)
+      ) {
+        stylusDownRef.current = false;
+        activePenPointerIdRef.current = null;
+        const liftNow = Date.now();
+        lastPenTimestampRef.current = liftNow;
+        lastStylusTimeRef.current = liftNow;
+        finalizeActiveDrawStroke();
+        return;
+      }
+
       lastDrawEventTimeRef.current = nowMs;
       const stroke = activeStrokeRef.current;
       const liveCtx = liveCtxRef.current;
+      if (liveCtx) {
+        const dpr = cachedDprRef.current;
+        liveCtx.setTransform(
+          dpr * safeZoom,
+          0,
+          0,
+          dpr * safeZoom,
+          dpr * p.panX,
+          dpr * p.panY
+        );
+      }
       const brush = getBrushById(stroke.brushId);
       const stab = p.brushStabilization;
       const minStepWorld = 0.55 / Math.max(0.5, safeZoom);
-      const expectedId = activeDrawPointerIdRef.current;
-      const expectedType = activeDrawPointerTypeRef.current;
+      let hadRejectedSpike = false;
 
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
@@ -1834,7 +1969,24 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
         // Ignore any rogue event from a different pointerId or pointerType inside coalesced batch
         if (typeof ev.pointerId === "number" && ev.pointerId !== expectedId) continue;
         if (expectedType && ev.pointerType && ev.pointerType !== expectedType) continue;
-        if (!isValidCanvasClientEvent(ev)) continue;
+        if (
+          expectedType === "pen" &&
+          typeof ev.buttons === "number" &&
+          ev.buttons === 0 &&
+          (!Number.isFinite(ev.pressure) || ev.pressure <= 0)
+        ) {
+          stylusDownRef.current = false;
+          activePenPointerIdRef.current = null;
+          const liftNow = Date.now();
+          lastPenTimestampRef.current = liftNow;
+          lastStylusTimeRef.current = liftNow;
+          finalizeActiveDrawStroke();
+          return;
+        }
+        if (!isValidCanvasClientEvent(ev)) {
+          hadRejectedSpike = true;
+          continue;
+        }
 
         // SPIKE / TELEPORT REJECTION (80px in a single frame):
         // Immediately ignore unreasonable coordinate jumps (e.g., (0, y) or (x, 0) digitizer glitches)
@@ -1843,6 +1995,20 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
           const screenDist = Math.hypot(ev.clientX - lastRaw.x, ev.clientY - lastRaw.y);
           const dtMs = Math.max(0, nowMs - lastRaw.t);
           if (screenDist > MAX_STEP_DISTANCE_PX) {
+            hadRejectedSpike = true;
+            if (isInkDiagEnabled()) {
+              logInkDiag({
+                kind: "spike-reject",
+                strokeId: stroke.id,
+                pointerId: ev.pointerId,
+                pointerType: ev.pointerType,
+                buttons: ev.buttons,
+                clientX: ev.clientX,
+                clientY: ev.clientY,
+                screenJump: screenDist,
+                note: `dtMs=${dtMs} count=${consecutiveJumpCountRef.current + 1}`,
+              });
+            }
             if (dtMs > SPIKE_FRAME_WINDOW_MS) {
               // Stylus clearly relocated after a dropped pointerup -> cleanly end old stroke without connecting!
               finalizeActiveDrawStroke();
@@ -1865,6 +2031,32 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
         if (pts.length === 0) continue;
         const prev = pts[pts.length - 1];
         const dist = Math.hypot(rawPt.x - prev.x, rawPt.y - prev.y);
+
+        if (isInkDiagEnabled()) {
+          const lm = liveCtx ? liveCtx.getTransform() : null;
+          logInkDiag({
+            kind: events.length > 1 ? "coalesced" : "move",
+            strokeId: stroke.id,
+            pointerId: ev.pointerId,
+            pointerType: ev.pointerType,
+            buttons: ev.buttons,
+            clientX: ev.clientX,
+            clientY: ev.clientY,
+            worldX: rawPt.x,
+            worldY: rawPt.y,
+            pressure: ev.pressure,
+            tiltX: ev.tiltX,
+            tiltY: ev.tiltY,
+            pointIndex: pts.length,
+            screenJump: lastRaw ? Math.hypot(ev.clientX - lastRaw.x, ev.clientY - lastRaw.y) : 0,
+            worldJump: dist,
+            zoom: safeZoom,
+            panX: p.panX,
+            panY: p.panY,
+            dpr: cachedDprRef.current,
+            liveMatrix: lm ? `${lm.a.toFixed(3)},${lm.d.toFixed(3)},${lm.e.toFixed(1)},${lm.f.toFixed(1)}` : "none",
+          });
+        }
 
         consecutiveJumpCountRef.current = 0;
         lastRawScreenPtRef.current = { x: ev.clientX, y: ev.clientY, t: nowMs };
@@ -1908,8 +2100,12 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
         }
       }
 
-      // Draw hardware-only predicted tail (zero fake flickering extrapolation)
-      renderPredictedTail(native, stroke);
+      // Draw hardware-only predicted tail — NEVER project from a rejected spike event!
+      if (hadRejectedSpike) {
+        clearPredictedCanvasSync();
+      } else {
+        renderPredictedTail(native, stroke, expectedId, expectedType);
+      }
       return;
     }
 
@@ -2002,21 +2198,37 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       return;
     }
 
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture?.(e.pointerId);
+      }
+    } catch {
+      // ignore synthetic pointer capture errors
+    }
+
     if (isDrawingRef.current || activeDrawPointerIdRef.current === e.pointerId) {
       finalizeActiveDrawStroke();
     }
   };
 
   const handlePointerLeave = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "pen" && activePenPointerIdRef.current === e.pointerId) {
-      stylusDownRef.current = false;
-      activePenPointerIdRef.current = null;
+    let stillCaptured = false;
+    try {
+      stillCaptured = Boolean(e.currentTarget.hasPointerCapture?.(e.pointerId));
+    } catch {
+      stillCaptured = false;
     }
-    if (
-      activePointerIdRef.current === e.pointerId &&
-      (isDrawingRef.current || activeStrokeRef.current)
-    ) {
-      finalizeActiveDrawStroke();
+    if (!stillCaptured) {
+      if (e.pointerType === "pen" && activePenPointerIdRef.current === e.pointerId) {
+        stylusDownRef.current = false;
+        activePenPointerIdRef.current = null;
+      }
+      if (
+        activePointerIdRef.current === e.pointerId &&
+        (isDrawingRef.current || activeStrokeRef.current)
+      ) {
+        finalizeActiveDrawStroke();
+      }
     }
     if (activeErasePointerIdRef.current === null && !handClusterEraseActiveRef.current) {
       hideCursorRingDirect();

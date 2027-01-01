@@ -116,13 +116,16 @@ export default function RootLayout({
         {children}
       <script dangerouslySetInnerHTML={{ __html: `
   (function(){
-    function goFull(){
+    function goFull(e){
       try {
+        if (e && e.target && e.target.closest && e.target.closest('.zorvia-ink-viewport')) {
+          return;
+        }
         var el = document.documentElement;
         if (!document.fullscreenElement && el.requestFullscreen) {
           el.requestFullscreen({ navigationUI: "hide" }).catch(function(){});
         }
-      } catch(e){}
+      } catch(err){}
     }
     window.addEventListener("pointerdown", goFull, { passive: true });
   })();

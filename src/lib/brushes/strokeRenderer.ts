@@ -157,7 +157,8 @@ export function smoothNextPoint(
 }
 
 /**
- * Computes Catmull-Rom interpolated points for crisp, fluid curves.
+ * Computes centripetal Catmull-Rom (alpha = 0.5) interpolated points for crisp, fluid curves
+ * with mathematically guaranteed zero loops, cusps, or overshoot spikes on uneven spacing.
  */
 function interpolatePoints(
   points: StrokePoint[],
@@ -166,46 +167,80 @@ function interpolatePoints(
   if (points.length < 2) return points;
   const out: StrokePoint[] = [points[0]];
 
+  const knotStep = (a: StrokePoint, b: StrokePoint): number => {
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    return Math.sqrt(Math.max(d, 1e-4));
+  };
+
   for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[Math.max(0, i - 1)];
     const p1 = points[i];
     const p2 = points[i + 1];
-    const p3 = points[Math.min(points.length - 1, i + 2)];
-
     const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    if (dist < 1e-4) continue;
+
+    // Reflect boundary control points cleanly instead of duplicating them
+    const p0 =
+      i > 0
+        ? points[i - 1]
+        : {
+            ...p1,
+            x: p1.x + (p1.x - p2.x),
+            y: p1.y + (p1.y - p2.y),
+          };
+    const p3 =
+      i + 2 < points.length
+        ? points[i + 2]
+        : {
+            ...p2,
+            x: p2.x + (p2.x - p1.x),
+            y: p2.y + (p2.y - p1.y),
+          };
+
+    const t0 = 0;
+    const t1 = t0 + knotStep(p0, p1);
+    const t2 = t1 + knotStep(p1, p2);
+    const t3 = t2 + knotStep(p2, p3);
+
+    const d10 = t1 - t0 || 1e-4;
+    const d21 = t2 - t1 || 1e-4;
+    const d32 = t3 - t2 || 1e-4;
+    const d20 = t2 - t0 || 1e-4;
+    const d31 = t3 - t1 || 1e-4;
+
     const steps = Math.max(1, Math.min(18, Math.ceil(dist / maxSpacing)));
 
     for (let s = 1; s <= steps; s++) {
-      const t = s / steps;
-      const t2 = t * t;
-      const t3 = t2 * t;
+      const u = s / steps;
+      const t = t1 + u * d21;
 
-      const x =
-        0.5 *
-        (2 * p1.x +
-          (-p0.x + p2.x) * t +
-          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
-          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
-      const y =
-        0.5 *
-        (2 * p1.y +
-          (-p0.y + p2.y) * t +
-          (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
-          (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
+      const a1x = ((t1 - t) / d10) * p0.x + ((t - t0) / d10) * p1.x;
+      const a1y = ((t1 - t) / d10) * p0.y + ((t - t0) / d10) * p1.y;
+      const a2x = ((t2 - t) / d21) * p1.x + ((t - t1) / d21) * p2.x;
+      const a2y = ((t2 - t) / d21) * p1.y + ((t - t1) / d21) * p2.y;
+      const a3x = ((t3 - t) / d32) * p2.x + ((t - t2) / d32) * p3.x;
+      const a3y = ((t3 - t) / d32) * p2.y + ((t - t2) / d32) * p3.y;
+
+      const b1x = ((t2 - t) / d20) * a1x + ((t - t0) / d20) * a2x;
+      const b1y = ((t2 - t) / d20) * a1y + ((t - t0) / d20) * a2y;
+      const b2x = ((t3 - t) / d31) * a2x + ((t - t1) / d31) * a3x;
+      const b2y = ((t3 - t) / d31) * a2y + ((t - t1) / d31) * a3y;
+
+      const x = ((t2 - t) / d21) * b1x + ((t - t1) / d21) * b2x;
+      const y = ((t2 - t) / d21) * b1y + ((t - t1) / d21) * b2y;
 
       out.push({
-        x,
-        y,
-        pressure: p1.pressure + (p2.pressure - p1.pressure) * t,
+        x: Number.isFinite(x) ? x : p1.x + (p2.x - p1.x) * u,
+        y: Number.isFinite(y) ? y : p1.y + (p2.y - p1.y) * u,
+        pressure: p1.pressure + (p2.pressure - p1.pressure) * u,
         tiltX:
           p1.tiltX !== undefined && p2.tiltX !== undefined
-            ? p1.tiltX + (p2.tiltX - p1.tiltX) * t
+            ? p1.tiltX + (p2.tiltX - p1.tiltX) * u
             : p2.tiltX,
         tiltY:
           p1.tiltY !== undefined && p2.tiltY !== undefined
-            ? p1.tiltY + (p2.tiltY - p1.tiltY) * t
+            ? p1.tiltY + (p2.tiltY - p1.tiltY) * u
             : p2.tiltY,
-        timestamp: p1.timestamp + (p2.timestamp - p1.timestamp) * t,
+        timestamp: p1.timestamp + (p2.timestamp - p1.timestamp) * u,
       });
     }
   }
