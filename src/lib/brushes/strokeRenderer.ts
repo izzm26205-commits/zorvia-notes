@@ -1738,11 +1738,12 @@ export function splitStrokeByEraserCircle(
     }
   }
 
-  const effectiveR = Math.max(2, radius + stroke.width * 0.2);
+  const effectiveR = Math.max(2, radius + stroke.width * 0.5);
   const rSq = effectiveR * effectiveR;
 
   const segments: StrokePoint[][] = [];
   let current: StrokePoint[] = [];
+  let removedAny = false;
 
   for (let i = 0; i < dense.length; i++) {
     const p = dense[i];
@@ -1751,13 +1752,17 @@ export function splitStrokeByEraserCircle(
     const inside = dx * dx + dy * dy <= rSq;
     if (!inside) {
       current.push(p);
-    } else if (current.length > 0) {
-      if (current.length >= 2) {
-        segments.push(current);
+    } else {
+      removedAny = true;
+      if (current.length > 0) {
+        if (current.length >= 2) {
+          segments.push(current);
+        }
+        current = [];
       }
-      current = [];
     }
   }
+  if (!removedAny) return null;
   if (current.length >= 2) {
     segments.push(current);
   }

@@ -4046,7 +4046,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   logicalHeight={
                     activePageIsPdf ? activePage.height : viewportSize.height
                   }
-                  unbounded={activePageIsPdf && activePdfWorkspaceMode === "surround"}
+                  unbounded={!activePageIsPdf || activePdfWorkspaceMode === "surround"}
                   resolveStrokeCoordSpace={
                     activePageIsPdf
                       ? activePdfWorkspaceMode === "surround"
@@ -4196,7 +4196,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
       {/* Draggable & Collapsible Floating PDF Page Navigation Bar (isolated from drawing layer) */}
       <FloatingPdfPageBar
-        visible={activePageIsPdf || pdfPagesCount > 0}
+        visible={activePageIsPdf}
         currentPage={activePage?.pageNumber ?? 1}
         totalPages={pages.length}
         isRTL={isRTL}
