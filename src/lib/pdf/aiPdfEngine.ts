@@ -9,12 +9,14 @@ import {
 } from "@/lib/pdf/pdfCreatorTypes";
 import { fetchJsonResilient, fetchWithResilience } from "@/lib/net/resilientFetch";
 import { createManagedObjectUrl, revokeManagedObjectUrl } from "@/lib/perf/memoryManager";
+import { cleanLatexToReadableMath } from "@/lib/ai/responseSanitizer";
 
 export interface GenerateAiPdfOptions {
   topic: string;
   details?: string;
   audience?: string;
   pageTarget?: "short" | "medium" | "long";
+  targetPages?: number;
   includeImages: boolean;
   themeId: PdfThemeId;
   onProgress?: (pct: number, label: string) => void;
@@ -146,6 +148,37 @@ interface WikiResearchResult {
   englishTitle?: string;
 }
 
+function normalizeForRelevance(text: string): string[] {
+  const stopWords = new Set([
+    "في", "من", "عن", "على", "إلى", "الى", "مع", "هذا", "هذه", "ذلك", "تلك", "التي", "الذي",
+    "بين", "حول", "بحث", "ملخص", "شرح", "درس", "تقرير", "مقدمة", "كامل", "شامل", "ملف",
+    "أن", "إن", "كان", "كما", "او", "أو", "the", "and", "for", "with", "about", "of", "in",
+    "on", "to", "a", "an", "pdf", "report", "summary", "guide", "lesson",
+  ]);
+  return text
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, "") // Arabic diacritics
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .map((w) => w.replace(/^ال/, ""))
+    .filter((w) => w.length >= 2 && !stopWords.has(w));
+}
+
+function isWikiHitRelevant(topic: string, hitTitle: string, hitSummary: string): boolean {
+  const topicTokens = normalizeForRelevance(topic);
+  if (topicTokens.length === 0) return false;
+  const hay = normalizeForRelevance(`${hitTitle} ${hitSummary}`).join(" ");
+  let matched = 0;
+  for (const tk of topicTokens) {
+    if (hay.includes(tk)) matched += 1;
+  }
+  const minRequired = topicTokens.length <= 2 ? 1 : Math.min(2, topicTokens.length);
+  return matched >= minRequired;
+}
+
 async function fetchWikiResearch(
   topic: string,
   isAr: boolean
@@ -161,12 +194,23 @@ async function fetchWikiResearch(
   const searchData = (await fetchJsonWithTimeout(
     `https://${primaryHost}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
       clean
-    )}&srlimit=4&utf8=1&format=json&origin=*`,
+    )}&srlimit=5&utf8=1&format=json&origin=*`,
     7000
   )) as { query?: { search?: Array<{ title?: string; snippet?: string }> } } | null;
 
   const hits = searchData?.query?.search ?? [];
-  const bestTitle = hits[0]?.title || clean;
+  const relevantHits = hits.filter((h) =>
+    isWikiHitRelevant(
+      clean,
+      String(h.title || ""),
+      String(h.snippet || "").replace(/<[^>]+>/g, "")
+    )
+  );
+  if (relevantHits.length === 0) {
+    return { title: topic, summary: "", sections: [] };
+  }
+
+  const bestTitle = relevantHits[0]?.title || clean;
 
   const [summaryData, langLinkData] = await Promise.all([
     fetchJsonWithTimeout(
@@ -185,14 +229,20 @@ async function fetchWikiResearch(
       : Promise.resolve(null),
   ]);
 
+  const rawSummary = summaryData?.extract ? String(summaryData.extract).trim() : "";
+  const resolvedTitle = summaryData?.title || bestTitle;
+  if (!isWikiHitRelevant(clean, resolvedTitle, rawSummary)) {
+    return { title: topic, summary: "", sections: [] };
+  }
+
   let englishTitle = "";
   if (langLinkData?.query?.pages) {
     const pages = Object.values(langLinkData.query.pages);
     englishTitle = pages[0]?.langlinks?.[0]?.["*"] ?? "";
   }
 
-  const sections: Array<{ heading: string; text: string }> = hits
-    .slice(1, 4)
+  const sections: Array<{ heading: string; text: string }> = relevantHits
+    .slice(1, 5)
     .map((h) => ({
       heading: String(h.title || "").trim(),
       text: String(h.snippet || "").replace(/<[^>]+>/g, "").trim(),
@@ -200,8 +250,8 @@ async function fetchWikiResearch(
     .filter((s) => s.heading && s.text);
 
   return {
-    title: summaryData?.title || bestTitle,
-    summary: summaryData?.extract ? String(summaryData.extract).trim() : "",
+    title: resolvedTitle,
+    summary: rawSummary,
     sections,
     englishTitle: englishTitle || undefined,
   };
@@ -457,10 +507,22 @@ async function resolveSectionImage(
 // Main AI PDF Document Builder
 // ============================================================================
 
+function cleanPdfText(raw: unknown): string {
+  const str = String(raw ?? "").trim();
+  if (!str) return "";
+  return cleanLatexToReadableMath(str)
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
 function buildAiPdfSystemPrompt(
   isAr: boolean,
   includeImages: boolean,
-  sectionRange: string
+  sectionCountLabel: string,
+  targetPages: number
 ): string {
   const imageSchemaField = includeImages
     ? `,
@@ -474,56 +536,61 @@ function buildAiPdfSystemPrompt(
     : `\n- Images are DISABLED. Do NOT include any imageKeywords, imageCaption, or references to figures/pictures. Focus on rich text, bullet lists, callouts, and well-structured comparison/summary tables.`;
 
   if (isAr) {
-    return `أنت مؤلف ومصمم كتب وتقارير أكاديمية احترافية باللغة العربية الفصحى لنظام Zorvia Notes PDF Generator.
-المطلوب: توليد هيكل JSON صالح 100% فقط (بدون أي نص خارج الـ JSON وبدون markdown) لملف PDF احترافي متكامل ومفصل جداً.
+    return `أنت مؤلف ومصمم كتب وتقارير علمية وأكاديمية احترافية باللغة العربية الفصحى لنظام Zorvia PDF Studio.
+المطلوب: توليد هيكل JSON صالح 100% فقط (بدون أي نص خارج الـ JSON وبدون markdown) لملف PDF احترافي متكامل ومفصل يملأ ${targetPages} صفحة A4 كاملة ومنسقة.
 
-القواعد الصارمة:
-- اكتب محتوى علمياً ودقيقاً ومشروحاً بعمق (${sectionRange} أقسام رئيسية منظمة).
-- يجب تضمين جدول منظم واحد أو جدولين على الأقل (headers + rows) للمقارنة أو تلخيص البيانات والمفاهيم الأساسية.
-- يجب أن تكون جميع النصوص بالعربية الفصحى السليمة الواضحة بدون أخطاء إملائية.
+القواعد الصارمة جداً:
+- التزم بنسبة 100% بالموضوع الذي كتبه المستخدم فقط! يُمنع منعاً باتاً اختلاق قصص خيالية أو شخصيات غير مطلوبة أو أمثلة محفوظة أو أي محتوى خارج موضوع المستخدم.
+- اكتب محتوى علمياً أصيلاً ودقيقاً ومشروحاً بعمق (${sectionCountLabel} أقسام رئيسية غنية ومفصلة).
+- اجعل كل قسم يحتوي على فقرتين أو ثلاث فقرات غنية (3-5 جمل لكل فقرة) مع نقاط أساسية واضحة (4-5 نقاط) وصندوق قاعدة/ملاحظة هامة.
+- يجب تضمين جدول منظم (headers + rows) في قسمين على الأقل للمقارنة أو تلخيص البيانات والمفاهيم الأساسية.
+- عند كتابة المعادلات العلمية أو الكيميائية أو الرياضية، اكتبها بصيغة الكتب الدراسية النظيفة بأرقام علوية وسفلية حقيقية (مثل: H₂O، Fe²⁺، CO₂، E = mc²، (aq)، (g)) ويُمنع تماماً استخدام كود LaTeX خام مثل \\text أو ext أو الأقواس { } أو علامة ^ أو أي حروف صينية أو أجنبية غريبة.
 - لا تستخدم رموز Markdown مثل ** أو ## داخل القيم النصية.${imageRule}
 
 المخطط المطلوب للـ JSON بدقة:
 {
-  "title": "عنوان رئيسي جذاب وواضح",
-  "subtitle": "عنوان فرعي يلخص قيمة الملف",
+  "title": "عنوان رئيسي دقيق يطابق موضوع المستخدم تماماً",
+  "subtitle": "عنوان فرعي يلخص محاور وقيمة الملف",
   "category": "تصنيف مثل: بحث علمي / ملخص درس / دليل تعليمي",
-  "summary": "ملخص تنفيذي شامل في 3 إلى 4 جمل",
+  "summary": "ملخص تنفيذي شامل في 4 جمل واضحة حول الموضوع",
   "sections": [
     {
       "heading": "عنوان القسم",
-      "paragraphs": ["فقرة غنية ومفصلة 1...", "فقرة إضافية 2..."],
-      "bullets": ["نقطة مهمة 1", "نقطة مهمة 2", "نقطة مهمة 3"],
-      "callout": "قاعدة ذهبية أو قانون أو ملاحظة هامة (اختياري)",
+      "paragraphs": ["فقرة علمية غنية ومفصلة 1...", "فقرة علمية تفصيلية 2..."],
+      "bullets": ["نقطة مهمة 1", "نقطة مهمة 2", "نقطة مهمة 3", "نقطة مهمة 4"],
+      "callout": "قاعدة ذهبية أو قانون أو معادلة أو ملاحظة هامة (اختياري)",
       "table": {
         "headers": ["العمود 1", "العمود 2", "العمود 3"],
         "rows": [["قيمة", "قيمة", "قيمة"], ["قيمة", "قيمة", "قيمة"]]
       }${imageSchemaField}
     }
   ],
-  "keyTakeaways": ["خلاصة 1", "خلاصة 2", "خلاصة 3", "خلاصة 4"]
+  "keyTakeaways": ["خلاصة 1", "خلاصة 2", "خلاصة 3", "خلاصة 4", "خلاصة 5"]
 }`;
   }
 
-  return `You are an expert academic author and publication designer for Zorvia Notes PDF Generator.
-Output STRICTLY valid JSON only (no extra prose, no markdown fences) for a rich, publication-grade PDF report.
+  return `You are an expert academic author and publication designer for Zorvia PDF Studio.
+Output STRICTLY valid JSON only (no extra prose, no markdown fences) for a rich, publication-grade PDF report designed to fill ${targetPages} full, well-formatted A4 pages.
 
-Rules:
-- Produce deep, accurate, well-structured content (${sectionRange} main sections).
-- Include at least 1-2 structured comparison or summary tables (headers + rows).
+Strict Rules:
+- Stay 100% strictly on the EXACT topic written by the user! NEVER invent fictional stories, unrelated characters, canned examples, or off-topic content.
+- Produce deep, original, scientifically accurate, well-structured content (${sectionCountLabel} rich main sections).
+- Give each section 2-3 detailed paragraphs (3-5 sentences each), 4-5 clear bullet points, and an insightful callout/formula/rule when relevant.
+- Include at least 2 structured comparison or summary tables (headers + rows).
+- Write scientific, chemical, and mathematical formulas using clean textbook Unicode notation (e.g. H₂O, Fe²⁺, E = mc², (aq), (g)). NEVER emit raw LaTeX like \\text, ext, { }, ^, or CJK/Chinese characters.
 - Do NOT put markdown symbols like ** or ## inside string values.${imageRule}
 
 Required JSON schema:
 {
-  "title": "Compelling clear title",
+  "title": "Exact clear title matching the user's topic",
   "subtitle": "Informative subtitle",
   "category": "Research Report / Lesson Guide / Summary",
-  "summary": "Executive summary in 3-4 clear sentences",
+  "summary": "Executive summary in 4 clear sentences",
   "sections": [
     {
       "heading": "Section heading",
       "paragraphs": ["Detailed informative paragraph 1...", "Paragraph 2..."],
-      "bullets": ["Key point 1", "Key point 2", "Key point 3"],
+      "bullets": ["Key point 1", "Key point 2", "Key point 3", "Key point 4"],
       "callout": "Key formula, rule, or highlight (optional)",
       "table": {
         "headers": ["Column 1", "Column 2", "Column 3"],
@@ -531,7 +598,59 @@ Required JSON schema:
       }${imageSchemaField}
     }
   ],
-  "keyTakeaways": ["Takeaway 1", "Takeaway 2", "Takeaway 3", "Takeaway 4"]
+  "keyTakeaways": ["Takeaway 1", "Takeaway 2", "Takeaway 3", "Takeaway 4", "Takeaway 5"]
+}`;
+}
+
+function buildExpansionSystemPrompt(
+  isAr: boolean,
+  includeImages: boolean,
+  count: number
+): string {
+  const imageSchemaField = includeImages
+    ? `,
+      "imageKeywords": "precise 2-4 English keywords for a real photograph or diagram matching this exact section",
+      "imageCaption": "short clear caption in the document language",
+      "imageLayout": "side-right" | "side-left" | "wide"`
+    : "";
+
+  if (isAr) {
+    return `أنت مؤلف أكاديمي خبير. المطلوب توليد JSON صالح 100% فقط يحتوي على مصفوفة "sections" تضم ${count} أقسام علمية جديدة ومعمقة وغير مكررة تكمل البحث حول نفس موضوع المستخدم حصرياً.
+القواعد:
+- التزم 100% بموضوع المستخدم نفسه فقط دون أي محتوى خارجي أو قصص خيالية.
+- لا تكرر العناوين السابقة.
+- اجعل كل قسم غنياً بفقرتين مفصلتين و4 نقاط رئيسية وملاحظة/قانون وجدول مقارنة عند الحاجة.
+- اكتب المعادلات برموز الكتب الدراسية النظيفة (H₂O، Fe²⁺، (aq)) بدون \\text أو { } أو ^ أو حروف صينية.
+المخطط:
+{
+  "sections": [
+    {
+      "heading": "عنوان جديد",
+      "paragraphs": ["فقرة مفصلة 1...", "فقرة مفصلة 2..."],
+      "bullets": ["نقطة 1", "نقطة 2", "نقطة 3", "نقطة 4"],
+      "callout": "قاعدة أو مثال تطبيقي",
+      "table": { "headers": ["العنصر", "الشرح"], "rows": [["...", "..."]] }${imageSchemaField}
+    }
+  ]
+}`;
+  }
+
+  return `You are an expert academic author. Output STRICTLY valid JSON only containing a "sections" array with ${count} NEW, deep, non-repetitive sections continuing the exact same user topic.
+Rules:
+- Stay 100% strictly on the user's exact topic. Never repeat previous section headings.
+- Make each section rich with 2 detailed paragraphs, 4 bullets, a callout, and a table where helpful.
+- Use clean textbook Unicode formulas (H₂O, Fe²⁺, (aq)). NEVER emit raw LaTeX (\\text, { }, ^) or CJK characters.
+Schema:
+{
+  "sections": [
+    {
+      "heading": "New heading",
+      "paragraphs": ["Detailed paragraph 1...", "Detailed paragraph 2..."],
+      "bullets": ["Point 1", "Point 2", "Point 3", "Point 4"],
+      "callout": "Rule or worked example",
+      "table": { "headers": ["Aspect", "Details"], "rows": [["...", "..."]] }${imageSchemaField}
+    }
+  ]
 }`;
 }
 
@@ -539,14 +658,76 @@ function normalizeTable(raw: unknown): AiPdfTable | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const obj = raw as { headers?: unknown; rows?: unknown };
   if (!Array.isArray(obj.headers) || !Array.isArray(obj.rows)) return undefined;
-  const headers = obj.headers.map((h) => String(h ?? "").trim()).filter(Boolean).slice(0, 5);
+  const headers = obj.headers.map((h) => cleanPdfText(h)).filter(Boolean).slice(0, 5);
   if (headers.length < 2) return undefined;
   const rows = obj.rows
     .filter((r): r is unknown[] => Array.isArray(r) && r.length > 0)
-    .slice(0, 10)
-    .map((r) => headers.map((_, idx) => String(r[idx] ?? "—").trim() || "—"));
+    .slice(0, 12)
+    .map((r) => headers.map((_, idx) => cleanPdfText(r[idx] ?? "—") || "—"));
   if (rows.length === 0) return undefined;
   return { headers, rows };
+}
+
+function normalizeSingleSection(
+  s: unknown,
+  idx: number,
+  opts: { topicFallback: string; isAr: boolean; includeImages: boolean }
+): AiPdfSection | null {
+  if (!s || typeof s !== "object") return null;
+  const obj = s as Record<string, unknown>;
+  const heading = cleanPdfText(obj.heading ?? "");
+  const paragraphs = Array.isArray(obj.paragraphs)
+    ? obj.paragraphs.map((p) => cleanPdfText(p)).filter((p) => p.length > 4)
+    : typeof obj.content === "string"
+      ? [cleanPdfText(obj.content)].filter((p) => p.length > 4)
+      : [];
+  const bullets = Array.isArray(obj.bullets)
+    ? obj.bullets.map((b) => cleanPdfText(b)).filter(Boolean).slice(0, 8)
+    : undefined;
+  const callout =
+    typeof obj.callout === "string" && cleanPdfText(obj.callout).length > 4
+      ? cleanPdfText(obj.callout)
+      : undefined;
+  const table = normalizeTable(obj.table);
+
+  if (!heading && paragraphs.length === 0) return null;
+
+  const layoutRaw = String(obj.imageLayout ?? "");
+  const imageLayout: "side-right" | "side-left" | "wide" =
+    layoutRaw === "wide"
+      ? "wide"
+      : layoutRaw === "side-left"
+        ? "side-left"
+        : layoutRaw === "side-right"
+          ? "side-right"
+          : idx === 0
+            ? "wide"
+            : idx % 2 === 1
+              ? "side-left"
+              : "side-right";
+
+  return {
+    id: createCreatorId("sec"),
+    heading: heading || (opts.isAr ? `المحور ${idx + 1}` : `Section ${idx + 1}`),
+    paragraphs:
+      paragraphs.length > 0
+        ? paragraphs
+        : bullets && bullets.length > 0
+          ? []
+          : [opts.topicFallback],
+    bullets,
+    callout,
+    table,
+    imageKeywords:
+      opts.includeImages && typeof obj.imageKeywords === "string"
+        ? obj.imageKeywords.trim()
+        : undefined,
+    imageCaption:
+      opts.includeImages && typeof obj.imageCaption === "string"
+        ? cleanPdfText(obj.imageCaption)
+        : undefined,
+    imageLayout: opts.includeImages ? imageLayout : undefined,
+  };
 }
 
 function normalizeAiDocFromJson(
@@ -555,6 +736,7 @@ function normalizeAiDocFromJson(
     topicFallback: string;
     isAr: boolean;
     includeImages: boolean;
+    targetPages: number;
     themeId: PdfThemeId;
     activeModels: string[];
   }
@@ -562,83 +744,32 @@ function normalizeAiDocFromJson(
   const rawSections = Array.isArray(parsed.sections) ? parsed.sections : [];
   if (rawSections.length === 0) return null;
 
+  const maxSections = Math.max(opts.targetPages + 6, 24);
   const sections: AiPdfSection[] = [];
-  rawSections.slice(0, 8).forEach((s, idx) => {
-    if (!s || typeof s !== "object") return;
-    const obj = s as Record<string, unknown>;
-    const heading = String(obj.heading ?? "").trim();
-    const paragraphs = Array.isArray(obj.paragraphs)
-      ? obj.paragraphs.map((p) => String(p ?? "").trim()).filter((p) => p.length > 4)
-      : typeof obj.content === "string"
-        ? [obj.content.trim()]
-        : [];
-    const bullets = Array.isArray(obj.bullets)
-      ? obj.bullets.map((b) => String(b ?? "").trim()).filter(Boolean).slice(0, 8)
-      : undefined;
-    const callout =
-      typeof obj.callout === "string" && obj.callout.trim().length > 4
-        ? obj.callout.trim()
-        : undefined;
-    const table = normalizeTable(obj.table);
-
-    if (!heading && paragraphs.length === 0) return;
-
-    const layoutRaw = String(obj.imageLayout ?? "");
-    const imageLayout: "side-right" | "side-left" | "wide" =
-      layoutRaw === "wide"
-        ? "wide"
-        : layoutRaw === "side-left"
-          ? "side-left"
-          : layoutRaw === "side-right"
-            ? "side-right"
-            : idx === 0
-              ? "wide"
-              : idx % 2 === 1
-                ? "side-left"
-                : "side-right";
-
-    sections.push({
-      id: createCreatorId("sec"),
-      heading: heading || (opts.isAr ? `المحور ${idx + 1}` : `Section ${idx + 1}`),
-      paragraphs:
-        paragraphs.length > 0
-          ? paragraphs
-          : bullets && bullets.length > 0
-            ? []
-            : [opts.topicFallback],
-      bullets,
-      callout,
-      table,
-      imageKeywords:
-        opts.includeImages && typeof obj.imageKeywords === "string"
-          ? obj.imageKeywords.trim()
-          : undefined,
-      imageCaption:
-        opts.includeImages && typeof obj.imageCaption === "string"
-          ? obj.imageCaption.trim()
-          : undefined,
-      imageLayout: opts.includeImages ? imageLayout : undefined,
-    });
+  rawSections.slice(0, maxSections).forEach((s, idx) => {
+    const normalized = normalizeSingleSection(s, idx, opts);
+    if (normalized) sections.push(normalized);
   });
 
   if (sections.length === 0) return null;
 
   const keyTakeaways = Array.isArray(parsed.keyTakeaways)
-    ? parsed.keyTakeaways.map((k) => String(k ?? "").trim()).filter(Boolean).slice(0, 6)
+    ? parsed.keyTakeaways.map((k) => cleanPdfText(k)).filter(Boolean).slice(0, 8)
     : [];
 
   return {
-    title: String(parsed.title ?? "").trim() || opts.topicFallback.slice(0, 80),
+    title: cleanPdfText(parsed.title ?? "") || opts.topicFallback.slice(0, 90),
     subtitle:
-      String(parsed.subtitle ?? "").trim() ||
+      cleanPdfText(parsed.subtitle ?? "") ||
       (opts.isAr ? "ملف معرفي منظم ومعد بالذكاء الاصطناعي" : "Structured AI-generated document"),
     category:
-      String(parsed.category ?? "").trim() ||
+      cleanPdfText(parsed.category ?? "") ||
       (opts.isAr ? "تقرير وملخص ذكي" : "AI Smart Report"),
-    summary: String(parsed.summary ?? "").trim(),
+    summary: cleanPdfText(parsed.summary ?? ""),
     keyTakeaways,
     dir: opts.isAr ? "rtl" : "ltr",
     includeImages: opts.includeImages,
+    targetPages: opts.targetPages,
     themeId: opts.themeId,
     sections,
     activeModels: opts.activeModels,
@@ -649,19 +780,19 @@ function normalizeAiDocFromJson(
 function buildFallbackDocFromWiki(
   topic: string,
   wiki: WikiResearchResult,
-  opts: { isAr: boolean; includeImages: boolean; themeId: PdfThemeId }
+  opts: { isAr: boolean; includeImages: boolean; targetPages: number; themeId: PdfThemeId }
 ): AiPdfDocument {
-  const { isAr, includeImages, themeId } = opts;
+  const { isAr, includeImages, targetPages, themeId } = opts;
   const sentences = (wiki.summary || "")
     .split(/(?<=[.!?؟])\s+/)
-    .map((s) => s.trim())
+    .map((s) => cleanPdfText(s))
     .filter((s) => s.length > 10);
 
   const sections: AiPdfSection[] = [];
   if (sentences.length > 0) {
     sections.push({
       id: createCreatorId("sec"),
-      heading: isAr ? "مقدمة وتعريف شامل" : "Overview & Definition",
+      heading: isAr ? `مقدمة وتعريف حول ${topic}` : `Overview of ${topic}`,
       paragraphs: [sentences.slice(0, 3).join(" ")],
       imageKeywords: includeImages ? wiki.englishTitle || topic : undefined,
       imageCaption: includeImages ? wiki.title : undefined,
@@ -670,7 +801,7 @@ function buildFallbackDocFromWiki(
     if (sentences.length > 3) {
       sections.push({
         id: createCreatorId("sec"),
-        heading: isAr ? "تفاصيل ومحاور رئيسية" : "Key Details & Insights",
+        heading: isAr ? `تفاصيل ومحاور رئيسية في ${topic}` : `Key Details of ${topic}`,
         paragraphs: [sentences.slice(3, 7).join(" ")],
         bullets: sentences.slice(1, 5),
         imageKeywords: includeImages ? `${wiki.englishTitle || topic} diagram` : undefined,
@@ -688,8 +819,8 @@ function buildFallbackDocFromWiki(
       heading: isAr ? `نظرة عامة حول ${topic}` : `Overview of ${topic}`,
       paragraphs: [
         isAr
-          ? `تعذّر الوصول لحظياً إلى محرك الذكاء الاصطناعي السحابي. يمكنك المحاولة مرة أخرى بعد قليل أو تعديل نص الموضوع للحصول على تقرير مفصل كامل حول «${topic}».`
-          : `The cloud AI engine could not be reached right now. Please retry shortly for a full detailed document on "${topic}".`,
+          ? `تعذّر الوصول لحظياً إلى محرك الذكاء الاصطناعي السحابي. يمكنك إعادة المحاولة بعد قليل للحصول على تقرير علمي مفصل من ${targetPages} صفحات حول «${topic}».`
+          : `The cloud AI engine could not be reached right now. Please retry shortly for a full ${targetPages}-page detailed document on "${topic}".`,
       ],
       imageKeywords: includeImages ? topic : undefined,
       imageCaption: includeImages ? topic : undefined,
@@ -704,7 +835,7 @@ function buildFallbackDocFromWiki(
       paragraphs: [],
       table: {
         headers: isAr ? ["الموضوع المرتبط", "نبذة تعريفية"] : ["Related Topic", "Summary"],
-        rows: wiki.sections.map((s) => [s.heading, s.text]),
+        rows: wiki.sections.map((s) => [cleanPdfText(s.heading), cleanPdfText(s.text)]),
       },
       imageKeywords: includeImages ? wiki.sections[0]?.heading : undefined,
       imageCaption: includeImages ? wiki.sections[0]?.heading : undefined,
@@ -713,15 +844,16 @@ function buildFallbackDocFromWiki(
   }
 
   return {
-    title: wiki.title || topic,
+    title: cleanPdfText(wiki.title) || topic,
     subtitle: isAr
-      ? "ملخص موثق تم إعداده من البحث المعرفي الموسّع"
-      : "Verified summary generated from expanded knowledge search",
+      ? `ملخص موثق حول «${topic}»`
+      : `Verified summary on "${topic}"`,
     category: isAr ? "ملخص بحثي" : "Research Summary",
     summary: sentences.slice(0, 2).join(" ") || (isAr ? `ملخص حول ${topic}.` : `Summary on ${topic}.`),
-    keyTakeaways: sentences.slice(0, 3),
+    keyTakeaways: sentences.slice(0, 4),
     dir: isAr ? "rtl" : "ltr",
     includeImages,
+    targetPages,
     themeId,
     sections,
     sources: wiki.summary ? [isAr ? "ويكيبيديا العربية" : "Wikipedia"] : [],
@@ -741,29 +873,46 @@ export async function generateAiPdfDocument(
   const audience = (options.audience || "").trim();
   const isAr = containsArabic(topic) || containsArabic(details) || !/[a-zA-Z]{5,}/.test(topic);
   const includeImages = resolveShouldIncludeImages(topic, details, options.includeImages);
-  const sectionRange =
-    options.pageTarget === "short"
-      ? "3-4"
-      : options.pageTarget === "long"
-        ? "6-7"
-        : "4-5";
+
+  // Clamp requested page count to [1..20]
+  const rawTargetPages =
+    typeof options.targetPages === "number" && Number.isFinite(options.targetPages)
+      ? Math.round(options.targetPages)
+      : options.pageTarget === "short"
+        ? 2
+        : options.pageTarget === "long"
+          ? 8
+          : 4;
+  const targetPages = Math.max(1, Math.min(20, rawTargetPages));
+
+  // Aim for rich section count matching the requested number of pages
+  const desiredSections = targetPages === 1 ? 2 : Math.max(targetPages, 2);
+  const initialBatchCount = Math.min(desiredSections, 5);
+  const sectionCountLabel =
+    desiredSections <= 5 ? String(desiredSections) : String(initialBatchCount);
 
   options.onProgress?.(
-    10,
+    8,
     isAr
-      ? "جاري تحليل الموضوع وجمع المراجع العلمية..."
-      : "Analyzing topic and gathering references..."
+      ? `جاري تحليل الموضوع «${topic.slice(0, 32)}» وإعداد خطة ${targetPages} صفحة...`
+      : `Analyzing topic and planning ${targetPages} pages...`
   );
 
   const wiki = await fetchWikiResearch(topic, isAr);
 
-  const systemPrompt = buildAiPdfSystemPrompt(isAr, includeImages, sectionRange);
+  const systemPrompt = buildAiPdfSystemPrompt(
+    isAr,
+    includeImages,
+    sectionCountLabel,
+    targetPages
+  );
   const userPromptParts = [
-    `${isAr ? "الموضوع" : "Topic"}: ${topic}`,
+    `${isAr ? "الموضوع المطلوب حصرياً" : "EXACT Required Topic"}: ${topic}`,
+    `${isAr ? "عدد صفحات الـ PDF المطلوب" : "Target PDF page count"}: ${targetPages}`,
     details ? `${isAr ? "تفاصيل وتعليمات إضافية" : "Additional details"}: ${details}` : "",
     audience ? `${isAr ? "الجمهور / المرحلة" : "Audience / Level"}: ${audience}` : "",
     wiki.summary
-      ? `${isAr ? "معلومات مرجعية موثقة" : "Reference context"}: ${wiki.summary.slice(0, 800)}`
+      ? `${isAr ? "معلومات مرجعية موثقة عن نفس الموضوع" : "Verified reference context on this exact topic"}: ${wiki.summary.slice(0, 900)}`
       : "",
     wiki.englishTitle && includeImages
       ? `English topic equivalent for accurate image keywords: ${wiki.englishTitle}`
@@ -772,10 +921,10 @@ export async function generateAiPdfDocument(
   const userPrompt = userPromptParts.join("\n\n");
 
   options.onProgress?.(
-    28,
+    22,
     isAr
-      ? "جاري كتابة وتنسيق المحتوى والجداول بالذكاء الاصطناعي..."
-      : "Writing and structuring content with AI..."
+      ? "جاري كتابة وتنسيق المحتوى العلمي والجداول بالذكاء الاصطناعي..."
+      : "Writing and structuring scientific content with AI..."
   );
 
   let doc: AiPdfDocument | null = null;
@@ -789,6 +938,7 @@ export async function generateAiPdfDocument(
         topicFallback: topic,
         isAr,
         includeImages,
+        targetPages,
         themeId: options.themeId,
         activeModels: wiki.summary
           ? ["Pollinations Cloud AI", "Wiki-Knowledge"]
@@ -800,7 +950,7 @@ export async function generateAiPdfDocument(
   // 2. Fallback Cloud AI: mistral
   if (!doc) {
     options.onProgress?.(
-      42,
+      34,
       isAr
         ? "جاري المحاولة عبر النموذج الاحتياطي لصياغة المستند..."
         : "Trying backup AI model..."
@@ -813,6 +963,7 @@ export async function generateAiPdfDocument(
           topicFallback: topic,
           isAr,
           includeImages,
+          targetPages,
           themeId: options.themeId,
           activeModels: ["Pollinations Cloud AI (Mistral)"],
         });
@@ -830,6 +981,7 @@ export async function generateAiPdfDocument(
           topicFallback: topic,
           isAr,
           includeImages,
+          targetPages,
           themeId: options.themeId,
           activeModels: ["Pollinations Cloud AI (Backup)"],
         });
@@ -837,24 +989,78 @@ export async function generateAiPdfDocument(
     }
   }
 
-  // 4. Structured Wikipedia fallback so the user ALWAYS gets a real, high-quality PDF
+  // 4. Verified Wikipedia fallback (never unrelated content)
   if (!doc) {
     doc = buildFallbackDocFromWiki(topic, wiki, {
       isAr,
       includeImages,
+      targetPages,
       themeId: options.themeId,
     });
+  }
+
+  // 5. Multi-batch expansion when user asked for more pages/sections (e.g. 6, 8, 10, 12+)
+  const maxBatches = 4;
+  let batchIdx = 0;
+  while (
+    doc.sections.length < desiredSections &&
+    batchIdx < maxBatches &&
+    doc.activeModels[0] !== "Wiki-Knowledge Search"
+  ) {
+    const needed = Math.min(4, desiredSections - doc.sections.length);
+    const progressPct = 40 + Math.round((doc.sections.length / Math.max(1, desiredSections)) * 20);
+    options.onProgress?.(
+      progressPct,
+      isAr
+        ? `جاري توليد محاور إضافية لتغطية ${targetPages} صفحة (${doc.sections.length}/${desiredSections})...`
+        : `Generating extra sections to fill ${targetPages} pages (${doc.sections.length}/${desiredSections})...`
+    );
+
+    const existingHeadings = doc.sections.map((s, i) => `${i + 1}. ${s.heading}`).join("\n");
+    const expandSys = buildExpansionSystemPrompt(isAr, includeImages, needed);
+    const expandUser = [
+      `${isAr ? "الموضوع المطلوب حصرياً" : "EXACT Topic"}: ${topic}`,
+      details ? `${isAr ? "تفاصيل إضافية" : "Extra details"}: ${details}` : "",
+      `${isAr ? "الأقسام الموجودة بالفعل (لا تكررها)" : "Existing sections (do NOT repeat)"}:\n${existingHeadings}`,
+      isAr
+        ? `أضف ${needed} أقسام جديدة ومعمقة تكمل التقرير وتغطي جوانب علمية وتطبيقية إضافية.`
+        : `Add ${needed} NEW in-depth sections covering additional scientific and practical aspects.`,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    const rawExp =
+      (await queryPollinationsJson(expandUser, expandSys, "openai")) ||
+      (await queryPollinationsJson(expandUser, expandSys, "mistral"));
+    const parsedExp = rawExp ? safeParseJsonObject(rawExp) : null;
+    const rawArr = parsedExp && Array.isArray(parsedExp.sections) ? parsedExp.sections : [];
+    if (rawArr.length === 0) break;
+
+    let added = 0;
+    rawArr.forEach((s) => {
+      const normalized = normalizeSingleSection(s, doc!.sections.length + added, {
+        topicFallback: topic,
+        isAr,
+        includeImages,
+      });
+      if (normalized) {
+        doc!.sections.push(normalized);
+        added += 1;
+      }
+    });
+    if (added === 0) break;
+    batchIdx += 1;
   }
 
   // STRICT Image Handling: Fetch real images from Wikimedia/Wikipedia ONLY when includeImages === true!
   if (includeImages) {
     const usedUrls = new Set<string>();
     const imageCredits: string[] = [];
-    // Attach up to 5 real unique images matched precisely to each section
-    const maxImages = Math.min(doc.sections.length, 5);
+    // Scale image cap with requested page count (up to 12 unique real images)
+    const maxImages = Math.min(doc.sections.length, Math.max(targetPages, 8), 12);
     for (let i = 0; i < maxImages; i++) {
       const sec = doc.sections[i];
-      const pct = 55 + Math.round(((i + 1) / Math.max(1, maxImages)) * 30);
+      const pct = 62 + Math.round(((i + 1) / Math.max(1, maxImages)) * 22);
       options.onProgress?.(
         pct,
         isAr
@@ -903,8 +1109,10 @@ export async function generateAiPdfDocument(
   }
 
   options.onProgress?.(
-    90,
-    isAr ? "تم تجهيز المحتوى — جاري بناء صفحات PDF..." : "Content ready — building PDF pages..."
+    86,
+    isAr
+      ? `تم تجهيز المحتوى — جاري بناء وتنسيق ${targetPages} صفحات PDF...`
+      : `Content ready — building ${targetPages} PDF pages...`
   );
 
   return doc;

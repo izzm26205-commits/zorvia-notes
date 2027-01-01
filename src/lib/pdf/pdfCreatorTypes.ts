@@ -231,6 +231,7 @@ export interface AiPdfDocument {
   keyTakeaways: string[];
   dir: "rtl" | "ltr";
   includeImages: boolean;
+  targetPages?: number;
   themeId: PdfThemeId;
   sections: AiPdfSection[];
   sources?: string[];

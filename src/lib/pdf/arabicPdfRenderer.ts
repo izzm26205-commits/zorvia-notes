@@ -17,6 +17,7 @@ import {
   type PdfThemePalette,
 } from "@/lib/pdf/pdfCreatorTypes";
 import { createNotebookFromPdf, openPdfDocumentFromBuffer } from "@/lib/pdf/pdfEngine";
+import { cleanLatexToReadableMath } from "@/lib/ai/responseSanitizer";
 
 let cachedFontStack: string | null = null;
 
@@ -115,7 +116,7 @@ function roundRectPath(
 }
 
 function cleanInlineMarkdown(text: string): string {
-  return text
+  return cleanLatexToReadableMath(text)
     .replace(/\*\*(.*?)\*\*/g, "$1")
     .replace(/__(.*?)__/g, "$1")
     .replace(/\*(.*?)\*/g, "$1")
@@ -1024,6 +1025,8 @@ export async function generateAiPdfBlob(
     curY = hy + 16;
   };
 
+  const targetPages = Math.max(1, Math.min(20, doc.targetPages || 0));
+
   for (let sIdx = 0; sIdx < doc.sections.length; sIdx++) {
     const sec = doc.sections[sIdx];
     onProgress?.(
@@ -1032,6 +1035,19 @@ export async function generateAiPdfBlob(
         ? `جاري تنسيق القسم ${sIdx + 1} من ${doc.sections.length}...`
         : `Laying out section ${sIdx + 1} of ${doc.sections.length}...`
     );
+
+    // Distribute sections nicely across the requested page count
+    if (
+      targetPages >= 2 &&
+      sIdx > 0 &&
+      pageCanvases.length < targetPages
+    ) {
+      const remainingSections = doc.sections.length - sIdx;
+      const remainingPagesNeeded = targetPages - pageCanvases.length;
+      if (remainingPagesNeeded >= remainingSections || curY > topYNormal + 240) {
+        startNewPage();
+      }
+    }
 
     drawSectionHeading(sec, sIdx);
 
@@ -1481,7 +1497,7 @@ export async function generateAiPdfBlob(
     if (i > 0) pdf.addPage("a4", "portrait");
     pdf.addImage(jpegUrl, "JPEG", 0, 0, A4_MM_WIDTH, A4_MM_HEIGHT, undefined, "FAST");
 
-    if (i < 8) {
+    if (i < 24) {
       previewDataUrls.push(c.toDataURL("image/jpeg", 0.68));
     }
 

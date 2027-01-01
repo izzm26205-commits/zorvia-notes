@@ -5,11 +5,23 @@
  */
 
 const LATEX_SYMBOL_MAP: Array<[RegExp, string]> = [
-  [/\\left\b|\\right\b|\\big\b|\\Big\b|\\bigg\b|\\Bigg\b/g, ""],
-  [/\\quad|\\qquad|\\;|\\:|\\,/g, " "],
+  [/\\left\b|\\right\b|\\big\b|\\Big\b|\\bigg\b|\\Bigg\b|\\displaystyle\b|\\limits\b|\\notag\b|\\nonumber\b/g, ""],
+  [/\\quad|\\qquad|\\;|\\:|\\,|\\!/g, " "],
+  [/\\rightleftharpoons/g, "⇌"],
+  [/\\xrightarrow\[[^\]\n]*\]\{([^{}]*)\}/g, " —($1)→ "],
+  [/\\xrightarrow\{([^{}]*)\}/g, " —($1)→ "],
+  [/\\xleftarrow\{([^{}]*)\}/g, " ←($1)— "],
+  [/\\leftrightarrow/g, "↔"],
+  [/\\longrightarrow|\\rightarrow|\\to\b/g, "→"],
+  [/\\longleftarrow|\\leftarrow|\\gets\b/g, "←"],
+  [/\\Longrightarrow|\\Rightarrow|\\implies/g, "⇒"],
+  [/\\Longleftarrow|\\Leftarrow/g, "⇐"],
+  [/\\Longleftrightarrow|\\Leftrightarrow|\\iff/g, "⇔"],
+  [/\\uparrow/g, "↑"],
+  [/\\downarrow/g, "↓"],
   [/\\times/g, "×"],
   [/\\div/g, "÷"],
-  [/\\cdot/g, "·"],
+  [/\\cdot|\\bullet/g, "·"],
   [/\\pm/g, "±"],
   [/\\mp/g, "∓"],
   [/\\leq|\\le\b/g, "≤"],
@@ -19,11 +31,6 @@ const LATEX_SYMBOL_MAP: Array<[RegExp, string]> = [
   [/\\equiv/g, "≡"],
   [/\\propto/g, "∝"],
   [/\\infty/g, "∞"],
-  [/\\rightarrow|\\to\b/g, "→"],
-  [/\\leftarrow/g, "←"],
-  [/\\Rightarrow|\\implies/g, "⇒"],
-  [/\\Leftarrow/g, "⇐"],
-  [/\\Leftrightarrow|\\iff/g, "⇔"],
   [/\\sum/g, "∑"],
   [/\\prod/g, "∏"],
   [/\\int/g, "∫"],
@@ -39,29 +46,51 @@ const LATEX_SYMBOL_MAP: Array<[RegExp, string]> = [
   [/\\therefore/g, "∴"],
   [/\\because/g, "∵"],
   [/\\degree|\\circ/g, "°"],
+  [/\\prime/g, "′"],
+  [/\\ell/g, "ℓ"],
   [/\\Delta/g, "Δ"],
   [/\\Sigma/g, "Σ"],
   [/\\Omega/g, "Ω"],
   [/\\Pi/g, "Π"],
+  [/\\Lambda/g, "Λ"],
+  [/\\Theta/g, "Θ"],
+  [/\\Phi/g, "Φ"],
+  [/\\Psi/g, "Ψ"],
+  [/\\Gamma/g, "Γ"],
   [/\\pi/g, "π"],
   [/\\alpha/g, "α"],
   [/\\beta/g, "β"],
   [/\\gamma/g, "γ"],
   [/\\delta/g, "δ"],
-  [/\\theta/g, "θ"],
+  [/\\varepsilon|\\epsilon/g, "ε"],
+  [/\\theta|\\vartheta/g, "θ"],
   [/\\lambda/g, "λ"],
   [/\\mu/g, "μ"],
+  [/\\nu/g, "ν"],
+  [/\\rho/g, "ρ"],
   [/\\sigma/g, "σ"],
+  [/\\tau/g, "τ"],
   [/\\omega/g, "ω"],
   [/\\phi|\\varphi/g, "φ"],
+  [/\\kappa/g, "κ"],
+  [/\\eta/g, "η"],
+  [/\\zeta/g, "ζ"],
+  [/\\xi/g, "ξ"],
+  [/\\psi/g, "ψ"],
+  [/\\chi/g, "χ"],
   [/\\sin\b/g, "sin"],
   [/\\cos\b/g, "cos"],
   [/\\tan\b/g, "tan"],
+  [/\\cot\b/g, "cot"],
+  [/\\sec\b/g, "sec"],
+  [/\\csc\b/g, "csc"],
   [/\\log\b/g, "log"],
   [/\\ln\b/g, "ln"],
+  [/\\exp\b/g, "exp"],
   [/\\lim\b/g, "lim"],
   [/\\max\b/g, "max"],
   [/\\min\b/g, "min"],
+  [/\\textbackslash/g, ""],
 ];
 
 const SUPERSCRIPT_MAP: Record<string, string> = {
@@ -77,7 +106,19 @@ const SUPERSCRIPT_MAP: Record<string, string> = {
   "9": "⁹",
   "+": "⁺",
   "-": "⁻",
-  "n": "ⁿ",
+  "−": "⁻",
+  "=": "⁼",
+  "(": "⁽",
+  ")": "⁾",
+  n: "ⁿ",
+  i: "ⁱ",
+  x: "ˣ",
+  y: "ʸ",
+  a: "ᵃ",
+  b: "ᵇ",
+  c: "ᶜ",
+  k: "ᵏ",
+  m: "ᵐ",
 };
 
 const SUBSCRIPT_MAP: Record<string, string> = {
@@ -91,70 +132,225 @@ const SUBSCRIPT_MAP: Record<string, string> = {
   "7": "₇",
   "8": "₈",
   "9": "₉",
+  "+": "₊",
+  "-": "₋",
+  "−": "₋",
+  "=": "₌",
+  "(": "₍",
+  ")": "₎",
 };
 
+function toUnicodeSup(str: string): string {
+  return str
+    .split("")
+    .map((ch) => SUPERSCRIPT_MAP[ch] ?? ch)
+    .join("");
+}
+
+function toUnicodeSub(str: string): string {
+  return str
+    .split("")
+    .map((ch) => SUBSCRIPT_MAP[ch] ?? ch)
+    .join("");
+}
+
 /**
- * Converts common LaTeX math expressions into crisp, readable Unicode notation.
+ * Strips CJK / Chinese / Japanese / Korean leaked tokens and replacement symbols.
+ */
+export function stripForeignAndCorruptSymbols(input: string): string {
+  if (!input) return "";
+  return input
+    // Strip CJK unified ideographs, Hiragana, Katakana, Hangul, fullwidth junk
+    .replace(/[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF]+/g, "")
+    // Strip Unicode replacement character
+    .replace(/\uFFFD/g, "")
+    // Remove zero-width / weird invisible control characters (preserve \n \r \t)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u200B-\u200D\uFEFF]/g, "");
+}
+
+// Known chemical element symbols sorted longest-first for safe formula detection
+const CHEM_ELEMENTS_SRC =
+  "(?:He|Li|Be|Ne|Na|Mg|Al|Si|Cl|Ar|Ca|Sc|Ti|Cr|Mn|Fe|Co|Ni|Cu|Zn|Ga|Ge|As|Se|Br|Kr|Rb|Sr|Ag|Cd|Sn|Sb|Te|Xe|Cs|Ba|Pt|Au|Hg|Pb|Bi|Ra|Rn|H|B|C|N|O|F|P|S|K|V|I|U)";
+
+/**
+ * Formats plain chemical formulas and ionic charges written without `_` or `^`
+ * (e.g. H2O -> H₂O, H2SO4 -> H₂SO₄, Fe2+ -> Fe²⁺, SO4^2- -> SO₄²⁻, Cl- -> Cl⁻).
+ */
+function formatNakedChemicalFormulas(input: string): string {
+  let s = input;
+
+  // 1. Common polyatomic ions with charge attached directly (e.g. SO42-, CO32-, PO43-, NO3-, NH4+, OH-)
+  const ionReplacements: Array<[RegExp, string]> = [
+    [/\bSO4\s*2[-−](?![A-Za-z0-9])/g, "SO₄²⁻"],
+    [/\bCO3\s*2[-−](?![A-Za-z0-9])/g, "CO₃²⁻"],
+    [/\bPO4\s*3[-−](?![A-Za-z0-9])/g, "PO₄³⁻"],
+    [/\bCr2O7\s*2[-−](?![A-Za-z0-9])/g, "Cr₂O₇²⁻"],
+    [/\bCrO4\s*2[-−](?![A-Za-z0-9])/g, "CrO₄²⁻"],
+    [/\bS2O3\s*2[-−](?![A-Za-z0-9])/g, "S₂O₃²⁻"],
+    [/\bNO3[-−](?![A-Za-z0-9])/g, "NO₃⁻"],
+    [/\bNO2[-−](?![A-Za-z0-9])/g, "NO₂⁻"],
+    [/\bHCO3[-−](?![A-Za-z0-9])/g, "HCO₃⁻"],
+    [/\bMnO4[-−](?![A-Za-z0-9])/g, "MnO₄⁻"],
+    [/\bOH[-−](?![A-Za-z0-9])/g, "OH⁻"],
+    [/\bCN[-−](?![A-Za-z0-9])/g, "CN⁻"],
+    [/\bNH4\+(?![A-Za-z0-9])/g, "NH₄⁺"],
+    [/\bH3O\+(?![A-Za-z0-9])/g, "H₃O⁺"],
+  ];
+  for (const [re, rep] of ionReplacements) {
+    s = s.replace(re, rep);
+  }
+
+  // 2. Monatomic ions with numeric charges (e.g. Fe2+, Fe3+, Cu2+, Ca2+, Mg2+, Al3+, O2-, S2-, N3-)
+  s = s.replace(
+    new RegExp(`(?<![A-Za-z0-9])(${CHEM_ELEMENTS_SRC})([2-4])([+\\-−])(?![A-Za-z0-9])`, "g"),
+    (match, elem: string, charge: string, sign: string) => {
+      // Guard against common math like x2+ or y2-
+      if (/^[a-z]/.test(elem)) return match;
+      return `${elem}${toUnicodeSup(charge + (sign === "−" ? "-" : sign))}`;
+    }
+  );
+
+  // 3. Monatomic single-charge ions (e.g. Na+, K+, H+, Ag+, Cl-, Br-, F-, I-, Li+)
+  s = s.replace(
+    /(?<![A-Za-z0-9])(Na|K|H|Ag|Li|Cu|Cl|Br|F|I)([+\-−])(?=(?:\s|\)|$|,|;|\.|→|⇌|\(|\[))/g,
+    (_, elem: string, sign: string) => `${elem}${toUnicodeSup(sign === "−" ? "-" : sign)}`
+  );
+
+  // 4. Chemical formulas with element atom counts (e.g. H2O, CO2, H2SO4, Ca(OH)2, O2, N2, C6H12O6)
+  // Run safely on tokens that look like chemical formulas (2+ elements or element + digit followed by space/punctuation/state/arrow)
+  const formulaTokenRe = new RegExp(
+    `(?<![A-Za-z0-9_])((?:\\d{1,2})?(?:(?:${CHEM_ELEMENTS_SRC}\\d*)|\\((?:${CHEM_ELEMENTS_SRC}\\d*)+\\)\\d*){2,}|(?:\\d{1,2})?(?:${CHEM_ELEMENTS_SRC})\\d+(?=\\s*(?:\\(|→|⇌|\\+|$|[.,;:؛،\\s])))`,
+    "g"
+  );
+  s = s.replace(formulaTokenRe, (token) => {
+    // Only convert tokens that actually contain a digit after an element or closing paren
+    if (!/(?:[A-Za-z)])\d/.test(token)) return token;
+    // Strip optional leading stoichiometric coefficient when checking single-element guards
+    const core = token.replace(/^\d{1,2}/, "");
+    // Skip pure math tokens or generic variable names like A1, B2, P1, Q2, V1, F1, T1, R1, M1
+    if (/^[A-Z]\d$/.test(core) && !/^(H2|O2|N2|F2|I2|S8|P4|C2|O3)$/.test(core)) {
+      return token;
+    }
+    // Skip lowercase units like m2, cm3, km2, kg1, s2, h2 (case-sensitive so H2 hydrogen is preserved!)
+    if (/^(?:mm|cm|dm|km|m|kg|g|s|h|min)\d$/.test(core)) return token;
+    // Keep leading stoichiometric coefficient (e.g. "2" in "2H2O" or "2H2") normal, subscript only digits after element/paren
+    return token.replace(/([A-Za-z)])(\d{1,2})/g, (_, prefix: string, digits: string) => {
+      return `${prefix}${toUnicodeSub(digits)}`;
+    });
+  });
+
+  // 5. Handle trailing atom counts inside closing parens already converted like Ca(OH)2 -> Ca(OH)₂
+  s = s.replace(
+    new RegExp(`(${CHEM_ELEMENTS_SRC}\\([A-Za-z₀-₉]+\\))(\\d{1,2})(?![A-Za-z0-9])`, "g"),
+    (_, prefix: string, digits: string) => `${prefix}${toUnicodeSub(digits)}`
+  );
+
+  return s;
+}
+
+/**
+ * Converts common LaTeX math and chemistry expressions into crisp, readable textbook Unicode notation.
+ * Removes raw \text, corrupted tab-escaped `ext{...}`, `{ }`, `^`, and leaked CJK characters.
  */
 export function cleanLatexToReadableMath(input: string): string {
   if (!input) return "";
-  let s = input;
+  let s = stripForeignAndCorruptSymbols(input);
+
+  // Fix JSON/AI double-escaping where `\text` turned into `<TAB>ext` or ` ext{...}`
+  s = s.replace(/\text\b/g, "");
+  s = s.replace(/(?<![A-Za-z])ext\s*\{([^{}]*)\}/g, "$1");
+  s = s.replace(/(?<![A-Za-z])ext\s*(?=\((?:aq|g|s|l)\))/gi, "");
+  s = s.replace(/(?<![A-Za-z])ext\s*(?=[A-Za-z\u0600-\u06FF])/g, (match, offset, full) => {
+    // Only strip standalone "ext" right after a formula/space/arrow, NOT inside words
+    const prev = offset > 0 ? full[offset - 1] : " ";
+    if (/[\s(\\=]/.test(prev)) return "";
+    return match;
+  });
 
   // Unwrap display and inline LaTeX delimiters: \[...\], \(...\), $$...$$
-  s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => ` ${inner.trim()} `);
-  s = s.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => inner.trim());
-  s = s.replace(/\$\$([\s\S]*?)\$\$/g, (_, inner) => `\n${inner.trim()}\n`);
+  s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => ` ${String(inner).trim()} `);
+  s = s.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner) => String(inner).trim());
+  s = s.replace(/\$\$([\s\S]*?)\$\$/g, (_, inner) => `\n${String(inner).trim()}\n`);
 
-  // Single $...$ only when it looks like math (no leading/trailing spaces, short)
-  s = s.replace(/(^|[^\\$])\$([^\s$][^$\n]{0,80}?[^\s$]|[^\s$])\$(?!\d)/g, "$1$2");
+  // Single $...$ when it looks like math/chem
+  s = s.replace(/(^|[^\\$])\$([^\s$][^$\n]{0,120}?[^\s$]|[^\s$])\$(?!\d)/g, "$1$2");
 
-  // Unwrap \text{...}, \mathrm{...}, \mathbf{...}, \textbf{...}, \operatorname{...}
-  for (let pass = 0; pass < 3; pass += 1) {
+  // Unwrap \ce{...}, \pu{...}, \text{...}, \mathrm{...}, \mathbf{...}, etc. (multiple passes for nesting)
+  for (let pass = 0; pass < 4; pass += 1) {
     s = s.replace(
-      /\\(?:text|mathrm|mathbf|textbf|mathit|textit|mathsf|operatorname)\{([^{}]*)\}/g,
+      /\\(?:ce|pu|text|mathrm|mathbf|textbf|mathit|textit|mathsf|mathtt|mathcal|mathbb|operatorname|boxed|underline|overline|tag)\s*\{([^{}]*)\}/g,
       "$1"
     );
-    s = s.replace(/\\d?frac\{([^{}]*)\}\{([^{}]*)\}/g, (_, num, den) => {
+    s = s.replace(/\\[cdt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, (_, num, den) => {
       const n = String(num).trim();
       const d = String(den).trim();
-      if (n.length <= 3 && d.length <= 3 && !/[\s+\-]/.test(n) && !/[\s+\-]/.test(d)) {
+      if (n.length <= 4 && d.length <= 4 && !/[\s+\-]/.test(n) && !/[\s+\-]/.test(d)) {
         return `${n}/${d}`;
       }
       return `(${n} ÷ ${d})`;
     });
-    s = s.replace(/\\sqrt\[([^{}\]]*)\]\{([^{}]*)\}/g, "($1)√($2)");
-    s = s.replace(/\\sqrt\{([^{}]*)\}/g, "√($1)");
+    s = s.replace(/\\sqrt\s*\[([^{}\]]*)\]\s*\{([^{}]*)\}/g, "($1)√($2)");
+    s = s.replace(/\\sqrt\s*\{([^{}]*)\}/g, "√($1)");
   }
 
   for (const [regex, replacement] of LATEX_SYMBOL_MAP) {
     s = s.replace(regex, replacement);
   }
 
-  // Convert simple exponents like x^2, a^{3}, 10^{-5}
-  s = s.replace(/\^\{([0-9+\-n]{1,4})\}/g, (_, exp: string) =>
-    exp
-      .split("")
-      .map((ch) => SUPERSCRIPT_MAP[ch] ?? ch)
-      .join("")
-  );
-  s = s.replace(/([A-Za-z0-9)\u0600-\u06FF])\^([0-9n])\b/g, (_, base: string, exp: string) => {
-    return `${base}${SUPERSCRIPT_MAP[exp] ?? `^${exp}`}`;
+  // Convert bracketed exponents like ^{2+}, ^{-5}, ^{2-}, ^{n}, ^{+1}
+  s = s.replace(/\^\s*\{([^{}]+)\}/g, (_, exp: string) => {
+    const cleaned = exp.replace(/\\(?:text|mathrm|ce)\s*/g, "").trim();
+    const mapped = toUnicodeSup(cleaned);
+    // If all chars mapped cleanly to superscript, return mapped; otherwise wrap gently
+    if (mapped !== cleaned || /^[+\-−0-9nxyabci]+$/.test(cleaned)) {
+      return mapped;
+    }
+    return mapped;
   });
 
-  // Convert chemical/math subscripts like H_2O, x_{1}
-  s = s.replace(/_\{([0-9]{1,3})\}/g, (_, sub: string) =>
-    sub
-      .split("")
-      .map((ch) => SUBSCRIPT_MAP[ch] ?? ch)
-      .join("")
+  // Convert unbraced exponents & charges like Fe^2+, SO4^2-, x^2, 10^-5, e^-, H^+, m/s^2, x^n
+  s = s.replace(
+    /\^\s*([+\-−]?[0-9]{1,3}[+\-−]?|[+\-−]|[nxyabci])/g,
+    (_, exp: string) => toUnicodeSup(exp.replace("−", "-"))
   );
-  s = s.replace(/([A-Za-z\)])_([0-9])(?![A-Za-z0-9_])/g, (_, base: string, sub: string) => {
-    return `${base}${SUBSCRIPT_MAP[sub] ?? `_${sub}`}`;
+
+  // Convert bracketed subscripts like _{2}, _{aq}, _{4}
+  s = s.replace(/_\s*\{([^{}]+)\}/g, (_, sub: string) => {
+    const cleaned = sub.replace(/\\(?:text|mathrm|ce)\s*/g, "").trim();
+    if (/^(?:aq|g|s|l)$/i.test(cleaned)) {
+      return `(${cleaned.toLowerCase()})`;
+    }
+    if (/^[0-9+\-−=()]+$/.test(cleaned)) {
+      return toUnicodeSub(cleaned);
+    }
+    return cleaned;
   });
 
-  // Strip stray escaped LaTeX braces \{ \} and linebreaks \\
+  // Convert simple numeric subscripts like H_2O, CO_2, SO_4, x_1
+  s = s.replace(/([A-Za-z0-9)\u0600-\u06FF])_([0-9]{1,3})(?![A-Za-z])/g, (_, base: string, sub: string) => {
+    return `${base}${toUnicodeSub(sub)}`;
+  });
+
+  // Normalize state-of-matter spacing: e.g. "( aq )" -> "(aq)"
+  s = s.replace(/\(\s*(aq|g|s|l)\s*\)/gi, (_, state: string) => {
+    const low = state.toLowerCase();
+    return `(${low})`;
+  });
+
+  // Convert naked chemical formulas & ionic charges (H2O -> H₂O, Fe2+ -> Fe²⁺, etc.)
+  s = formatNakedChemicalFormulas(s);
+
+  // Clean stray escaped LaTeX commands & linebreaks
   s = s.replace(/\\([{}])/g, "$1");
   s = s.replace(/\\\\\s*/g, "\n");
+  s = s.replace(/\\(?:text|mathrm|mathbf|textbf|mathit|textit|ce|pu|frac|sqrt)\b/gi, "");
+  // Remove any remaining stray LaTeX backslash commands (e.g. \alpha leftovers or \quad)
+  s = s.replace(/\\[A-Za-z]+/g, "");
+  // Remove stray untranslated curly braces { } and stray carets ^
+  s = s.replace(/[{}]/g, "");
+  s = s.replace(/\^+/g, "");
+  // Clean accidental double spaces caused by removals
+  s = s.replace(/[ \t]{2,}/g, " ");
 
   return s;
 }

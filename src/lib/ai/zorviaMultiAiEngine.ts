@@ -90,7 +90,8 @@ ${opts.subject ? `المادة الدراسية: ${opts.subject}.` : ""}
    ## خلاصة سريعة
    أهم النقاط التي يجب على الطالب تذكرها.
 4. توجيه النمط الحالي: ${modeNote}
-5. إذا كان السؤال متابعةً لرسالة سابقة في المحادثة (مثل "اشرح النقطة الثانية أكثر" أو "أعطني مثالاً آخر")، فاعتمد بدقة على سياق الرسائل السابقة وأجب مباشرة دون تكرار ما سبق.`;
+5. إذا كان السؤال متابعةً لرسالة سابقة في المحادثة (مثل "اشرح النقطة الثانية أكثر" أو "أعطني مثالاً آخر")، فاعتمد بدقة على سياق الرسائل السابقة وأجب مباشرة دون تكرار ما سبق.
+6. قاعدة صارمة للمعادلات العلمية والكيميائية والرياضية: اكتب المعادلات بصيغة الكتب الدراسية النظيفة باستخدام أرقام ورموز علوية وسفلية حقيقية (مثل: H₂O، CO₂، H₂SO₄، Fe²⁺، SO₄²⁻، Cl⁻، E = mc²، 2H₂(g) + O₂(g) → 2H₂O(l)). يُمنع منعاً باتاً استخدام كود LaTeX خام مثل \\text أو ext أو \\ce أو \\mathrm أو الأقواس { } أو علامة ^ أو أي حروف صينية أو رموز غريبة.`;
   }
 
   return `You are the "Zorvia Expert Academic Tutor", a university-level educator covering sciences, math, engineering, medicine, programming, and humanities.
@@ -106,7 +107,8 @@ Strict guidelines:
    ## Key Formulas / Concepts / Code (highlight clearly with inline code or code blocks)
    ## Worked Example
    ## Quick Summary
-4. If the user asks a follow-up question referring to earlier messages, rely closely on the conversation history and expand directly on the requested point.`;
+4. If the user asks a follow-up question referring to earlier messages, rely closely on the conversation history and expand directly on the requested point.
+5. STRICT EQUATION RULE: Always write chemical, physical, and mathematical equations using clean textbook Unicode notation (e.g., H₂O, CO₂, H₂SO₄, Fe²⁺, SO₄²⁻, Cl⁻, E = mc², 2H₂(g) + O₂(g) → 2H₂O(l)). NEVER output raw LaTeX like \\text, ext, \\ce, \\mathrm, curly braces { }, caret ^, or any CJK/Chinese characters.`;
 }
 
 function cleanSearchQuery(raw: string): string {

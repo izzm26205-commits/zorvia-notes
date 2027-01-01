@@ -55,6 +55,133 @@ interface UiMessage extends ChatMessage {
   usedFallback?: boolean;
 }
 
+const SUP_TO_ASCII: Record<string, string> = {
+  "⁰": "0",
+  "¹": "1",
+  "²": "2",
+  "³": "3",
+  "⁴": "4",
+  "⁵": "5",
+  "⁶": "6",
+  "⁷": "7",
+  "⁸": "8",
+  "⁹": "9",
+  "⁺": "+",
+  "⁻": "−",
+  "⁼": "=",
+  "⁽": "(",
+  "⁾": ")",
+  "ⁿ": "n",
+  "ⁱ": "i",
+  "ˣ": "x",
+  "ʸ": "y",
+  "ᵃ": "a",
+  "ᵇ": "b",
+  "ᶜ": "c",
+  "ᵏ": "k",
+  "ᵐ": "m",
+};
+
+const SUB_TO_ASCII: Record<string, string> = {
+  "₀": "0",
+  "₁": "1",
+  "₂": "2",
+  "₃": "3",
+  "₄": "4",
+  "₅": "5",
+  "₆": "6",
+  "₇": "7",
+  "₈": "8",
+  "₉": "9",
+  "₊": "+",
+  "₋": "−",
+  "₌": "=",
+  "₍": "(",
+  "₎": ")",
+};
+
+function decodeSupRun(raw: string): string {
+  return raw
+    .split("")
+    .map((ch) => SUP_TO_ASCII[ch] ?? ch)
+    .join("");
+}
+
+function decodeSubRun(raw: string): string {
+  return raw
+    .split("")
+    .map((ch) => SUB_TO_ASCII[ch] ?? ch)
+    .join("");
+}
+
+/**
+ * Renders scientific equations, chemical formulas, charges, exponents, and states of matter
+ * using real textbook HTML <sup> and <sub> elements with proper LTR direction.
+ */
+function renderScientificText(text: string, keyPrefix: string): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  // Matches: superscript runs, subscript runs, or chemical states of matter (aq)|(g)|(s)|(l)
+  const tokenRe =
+    /([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱˣʸᵃᵇᶜᵏᵐ]+)|([₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎]+)|(\((?:aq|g|s|l)\))/g;
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  let i = 0;
+
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > lastIdx) {
+      out.push(
+        <React.Fragment key={`${keyPrefix}-t-${i++}`}>
+          {text.slice(lastIdx, m.index)}
+        </React.Fragment>
+      );
+    }
+
+    if (m[1]) {
+      out.push(
+        <sup
+          key={`${keyPrefix}-sup-${i++}`}
+          dir="ltr"
+          className="text-[0.72em] leading-none font-bold text-amber-200 align-super inline-block mx-[0.5px]"
+        >
+          {decodeSupRun(m[1])}
+        </sup>
+      );
+    } else if (m[2]) {
+      out.push(
+        <sub
+          key={`${keyPrefix}-sub-${i++}`}
+          dir="ltr"
+          className="text-[0.72em] leading-none font-semibold text-sky-200 align-sub inline-block"
+        >
+          {decodeSubRun(m[2])}
+        </sub>
+      );
+    } else if (m[3]) {
+      out.push(
+        <sub
+          key={`${keyPrefix}-st-${i++}`}
+          dir="ltr"
+          className="text-[0.68em] leading-none font-semibold text-emerald-300/95 align-sub inline-block mx-[0.5px]"
+        >
+          {m[3]}
+        </sub>
+      );
+    }
+
+    lastIdx = m.index + m[0].length;
+  }
+
+  if (lastIdx < text.length) {
+    out.push(
+      <React.Fragment key={`${keyPrefix}-end`}>
+        {text.slice(lastIdx)}
+      </React.Fragment>
+    );
+  }
+
+  return out;
+}
+
 function renderInlineFormatted(text: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
   const regex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
@@ -64,23 +191,23 @@ function renderInlineFormatted(text: string): React.ReactNode[] {
 
   while ((match = regex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      parts.push(<React.Fragment key={key++}>{text.slice(lastIndex, match.index)}</React.Fragment>);
+      parts.push(...renderScientificText(text.slice(lastIndex, match.index), `p${key++}`));
     }
     const token = match[0];
     if (token.startsWith("**") && token.endsWith("**")) {
       parts.push(
         <strong key={key++} className="font-extrabold text-amber-200">
-          {token.slice(2, -2)}
+          {renderScientificText(token.slice(2, -2), `b${key}`)}
         </strong>
       );
     } else if (token.startsWith("`") && token.endsWith("`")) {
       parts.push(
         <code
           key={key++}
-          dir="auto"
-          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-sky-500/20 border border-sky-400/30 text-sky-200 font-mono text-[11px]"
+          dir="ltr"
+          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-sky-500/20 border border-sky-400/30 text-sky-100 font-semibold text-[11.5px] inline-block"
         >
-          {token.slice(1, -1)}
+          {renderScientificText(token.slice(1, -1), `c${key}`)}
         </code>
       );
     }
@@ -88,7 +215,7 @@ function renderInlineFormatted(text: string): React.ReactNode[] {
   }
 
   if (lastIndex < text.length) {
-    parts.push(<React.Fragment key={key++}>{text.slice(lastIndex)}</React.Fragment>);
+    parts.push(...renderScientificText(text.slice(lastIndex), `e${key++}`));
   }
   return parts;
 }

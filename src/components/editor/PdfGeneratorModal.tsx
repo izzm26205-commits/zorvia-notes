@@ -31,6 +31,7 @@ import {
   Plus,
   RefreshCw,
   Share2,
+  SlidersHorizontal,
   Sparkles,
   StickyNote,
   Trash2,
@@ -38,6 +39,8 @@ import {
   Unlock,
   Wand2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
@@ -83,13 +86,7 @@ const TEXT_COLOR_SWATCHES = [
   "#475569",
 ];
 
-const AI_QUICK_TOPICS = [
-  "دورة الماء في الطبيعة وأهميتها للحياة",
-  "قوانين نيوتن للحركة مع أمثلة تطبيقية",
-  "تاريخ الأهرامات في مصر القديمة",
-  "مقدمة شاملة في الذكاء الاصطناعي",
-  "تركيب الخلية النباتية والحيوانية",
-];
+const AI_PAGE_PRESETS = [2, 4, 6, 8, 10] as const;
 
 function createInitialManualDoc(): ManualPdfDocument {
   const theme = getPdfTheme("modern-indigo");
@@ -165,7 +162,7 @@ export function PdfGeneratorModal({
   const [aiTopic, setAiTopic] = useState("");
   const [aiDetails, setAiDetails] = useState("");
   const [aiAudience, setAiAudience] = useState("ثانوي / جامعي");
-  const [aiLength, setAiLength] = useState<"short" | "medium" | "long">("medium");
+  const [aiTargetPages, setAiTargetPages] = useState<number>(4);
   const [aiThemeId, setAiThemeId] = useState<PdfThemeId>("modern-indigo");
   const [aiIncludeImages, setAiIncludeImages] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
@@ -174,6 +171,8 @@ export function PdfGeneratorModal({
   const [aiDocData, setAiDocData] = useState<AiPdfDocument | null>(null);
   const [aiResult, setAiResult] = useState<GeneratedPdfResult | null>(null);
   const [aiPreviewIdx, setAiPreviewIdx] = useState(0);
+  const [aiShowSettings, setAiShowSettings] = useState(true);
+  const [aiPreviewZoom, setAiPreviewZoom] = useState(100);
 
   const [openingInEditor, setOpeningInEditor] = useState(false);
   const [toastMsg, setToastMsg] = useState("");
@@ -510,11 +509,12 @@ export function PdfGeneratorModal({
     setAiProgress({ pct: 5, label: "بدء التحضير..." });
 
     try {
+      const clampedPages = Math.max(1, Math.min(20, Math.round(aiTargetPages || 4)));
       const doc = await generateAiPdfDocument({
         topic: trimmedTopic,
         details: aiDetails,
         audience: aiAudience,
-        pageTarget: aiLength,
+        targetPages: clampedPages,
         includeImages: aiIncludeImages,
         themeId: aiThemeId,
         onProgress: (pct, label) => setAiProgress({ pct, label }),
@@ -525,11 +525,13 @@ export function PdfGeneratorModal({
       });
       setAiResult(rendered);
       setAiPreviewIdx(0);
+      setAiPreviewZoom(100);
+      setAiShowSettings(false);
       const imgCount = doc.sections.filter((s) => Boolean(s.image)).length;
       setToastMsg(
         doc.includeImages && imgCount > 0
           ? `تم توليد ملف PDF احترافي (${rendered.pageCount} صفحة) مع ${imgCount} صور توضيحية حقيقية!`
-          : `تم توليد ملف PDF احترافي (${rendered.pageCount} صفحة) جاهز للتنزيل والحفظ!`
+          : `تم توليد ملف PDF احترافي (${rendered.pageCount} صفحة) جاهز للمعاينة والتنزيل!`
       );
     } catch (err) {
       setAiError(
@@ -567,13 +569,10 @@ export function PdfGeneratorModal({
       aria-modal="true"
       aria-labelledby="pdf-generator-title"
       dir="rtl"
-      className="fixed inset-0 z-[130] bg-slate-950/82 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-3"
-      onClick={() => {
-        if (!manualBusy && !aiBusy && !openingInEditor) onClose();
-      }}
+      className="fixed inset-0 z-[130] bg-[#0b0f1c] flex flex-col w-screen h-[100dvh] overflow-hidden"
     >
       <div
-        className="w-full sm:max-w-[1260px] h-[96dvh] sm:h-[92vh] rounded-t-[26px] sm:rounded-[26px] bg-[#0b0f1c] border border-white/12 text-white shadow-[0_32px_90px_rgba(0,0,0,0.72)] flex flex-col overflow-hidden"
+        className="w-full h-full bg-[#0b0f1c] text-white flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Gradient Bar */}
@@ -1357,116 +1356,164 @@ export function PdfGeneratorModal({
            ===================================================================== */}
         {mode === "ai" && (
           <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-            {/* Prompt & Options Panel */}
-            <div className="w-full lg:w-[440px] border-b lg:border-b-0 lg:border-l border-white/8 bg-[#0e1424] overflow-y-auto p-4 sm:p-5 space-y-4 shrink-0">
-              <div className="space-y-2">
-                <label
-                  htmlFor="ai-pdf-topic"
-                  className="block text-xs font-extrabold text-white"
-                >
-                  موضوع الملف أو الدرس أو البحث المطلوب *
-                </label>
-                <textarea
-                  id="ai-pdf-topic"
-                  data-testid="ai-pdf-topic-input"
-                  rows={3}
-                  value={aiTopic}
-                  onChange={(e) => {
-                    setAiTopic(e.target.value);
-                    if (aiError) setAiError("");
-                  }}
-                  placeholder="مثال: بحث كامل عن الطاقة المتجددة وأنواعها ومستقبلها في العالم العربي..."
-                  className="w-full p-3 rounded-2xl bg-black/50 border border-white/15 focus:border-sky-400 text-xs sm:text-sm text-white placeholder:text-slate-500 outline-none leading-relaxed resize-none"
-                />
-
-                {/* Quick Example Chips */}
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {AI_QUICK_TOPICS.map((sample) => (
-                    <button
-                      key={sample}
-                      type="button"
-                      onClick={() => {
-                        setAiTopic(sample);
-                        setAiError("");
-                      }}
-                      className="px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-sky-500/20 border border-white/10 hover:border-sky-400/40 text-[10.5px] font-bold text-slate-300 hover:text-sky-200 transition-colors cursor-pointer"
-                    >
-                      {sample}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="ai-pdf-details" className="block text-[11px] font-bold text-slate-300">
-                  تعليمات أو محاور إضافية (اختياري)
-                </label>
-                <textarea
-                  id="ai-pdf-details"
-                  rows={2}
-                  value={aiDetails}
-                  onChange={(e) => setAiDetails(e.target.value)}
-                  placeholder="مثال: ركّز على المقارنات في جداول مع أمثلة عملية وملخص سريع في النهاية..."
-                  className="w-full p-2.5 rounded-xl bg-black/45 border border-white/12 focus:border-sky-400 text-xs text-white placeholder:text-slate-500 outline-none resize-none"
-                />
-              </div>
-
-              {/* CLEAR REQUIRED CHECKBOX / TOGGLE: "إرفاق صور توضيحية من البحث" */}
-              <label
-                htmlFor="ai-include-images-toggle"
-                className={`block rounded-2xl border p-3.5 cursor-pointer transition-all select-none ${
-                  effectiveAiImages
-                    ? "bg-gradient-to-l from-sky-500/18 to-indigo-500/10 border-sky-400/55 shadow-lg shadow-sky-500/10"
-                    : "bg-white/[0.03] border-white/12 hover:border-white/25"
-                }`}
+            {/* Prompt & Options Panel (collapses automatically when PDF is generated for full-screen preview) */}
+            {(!aiResult || aiShowSettings) && (
+              <div
+                className={`w-full ${
+                  aiResult ? "lg:w-[400px]" : "lg:w-[460px]"
+                } border-b lg:border-b-0 lg:border-l border-white/8 bg-[#0e1424] overflow-y-auto p-4 sm:p-5 space-y-4 shrink-0`}
               >
-                <div className="flex items-start gap-3">
-                  <input
-                    id="ai-include-images-toggle"
-                    data-testid="ai-include-images-checkbox"
-                    type="checkbox"
-                    checked={aiIncludeImages}
-                    onChange={(e) => setAiIncludeImages(e.target.checked)}
-                    className="mt-0.5 w-5 h-5 accent-sky-500 rounded cursor-pointer shrink-0"
+                <div className="space-y-2">
+                  <label
+                    htmlFor="ai-pdf-topic"
+                    className="block text-xs font-extrabold text-white"
+                  >
+                    اكتب موضوع الملف أو الدرس أو البحث المطلوب بدقة *
+                  </label>
+                  <textarea
+                    id="ai-pdf-topic"
+                    data-testid="ai-pdf-topic-input"
+                    rows={3}
+                    value={aiTopic}
+                    onChange={(e) => {
+                      setAiTopic(e.target.value);
+                      if (aiError) setAiError("");
+                    }}
+                    placeholder="اكتب هنا عنوان وموضوع البحث الذي تريده ليقوم الذكاء الاصطناعي بتوليد محتوى علمي أصيل حوله فقط..."
+                    className="w-full p-3 rounded-2xl bg-black/50 border border-white/15 focus:border-sky-400 text-xs sm:text-sm text-white placeholder:text-slate-500 outline-none leading-relaxed resize-none"
                   />
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Images
-                        className={`w-4 h-4 shrink-0 ${
-                          effectiveAiImages ? "text-sky-300" : "text-slate-400"
-                        }`}
-                      />
-                      <span className="text-xs sm:text-[13px] font-extrabold text-white">
-                        إرفاق صور توضيحية من البحث
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[9.5px] font-black ${
-                          effectiveAiImages
-                            ? "bg-sky-500/30 text-sky-200"
-                            : "bg-white/10 text-slate-400"
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="ai-pdf-details" className="block text-[11px] font-bold text-slate-300">
+                    تعليمات أو محاور إضافية (اختياري)
+                  </label>
+                  <textarea
+                    id="ai-pdf-details"
+                    rows={2}
+                    value={aiDetails}
+                    onChange={(e) => setAiDetails(e.target.value)}
+                    placeholder="حدد أي نقاط فرعية أو جداول أو معادلات أو أمثلة ترغب في التركيز عليها..."
+                    className="w-full p-2.5 rounded-xl bg-black/45 border border-white/12 focus:border-sky-400 text-xs text-white placeholder:text-slate-500 outline-none resize-none"
+                  />
+                </div>
+
+                {/* PAGE COUNT SELECTOR: Preset Buttons + Custom Numeric Input */}
+                <div
+                  data-testid="ai-page-count-selector"
+                  className="rounded-2xl bg-gradient-to-l from-violet-500/12 to-sky-500/10 border border-violet-400/35 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-white">
+                      عدد ورقات / صفحات الـ PDF
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/40 text-sky-200 text-[10.5px] font-black">
+                      {aiTargetPages} {aiTargetPages === 1 ? "صفحة" : aiTargetPages <= 10 ? "صفحات" : "صفحة"} A4
+                    </span>
+                  </div>
+
+                  {/* Quick Preset Page Count Buttons */}
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {AI_PAGE_PRESETS.map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        data-testid={`ai-page-preset-${num}`}
+                        onClick={() => setAiTargetPages(num)}
+                        className={`h-10 rounded-xl text-xs sm:text-sm font-black border transition-all cursor-pointer ${
+                          aiTargetPages === num
+                            ? "bg-gradient-to-r from-sky-500 to-indigo-500 border-sky-300 text-white shadow-lg shadow-sky-500/25 scale-[1.03]"
+                            : "bg-black/40 border-white/12 text-slate-200 hover:bg-white/10 hover:border-white/25"
                         }`}
                       >
-                        {effectiveAiImages ? "مفعّل" : "نصوص وجداول فقط"}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-300 leading-relaxed">
-                      {effectiveAiImages
-                        ? "سيقوم الذكاء الاصطناعي بتحديد الكلمات المفتاحية لكل فقرة وجلب صور حقيقية مطابقة للموضوع من البحث ووضعها بجانب الفقرة المناسبة داخل صفحات الـ PDF."
-                        : "سيقوم الذكاء الاصطناعي بكتابة وتنسيق ملف PDF احترافي كامل بالنصوص والعناوين والجداول والملخصات المنظمة فقط دون إضافة أي صور."}
-                    </p>
-                    {!aiIncludeImages && effectiveAiImages && (
-                      <p className="text-[10.5px] font-bold text-amber-300">
-                        ✨ تم اكتشاف طلب صور داخل وصفك، لذلك سيتم إرفاق صور توضيحية حقيقية تلقائياً.
-                      </p>
-                    )}
+                        {num}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Custom Page Count Input */}
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <label
+                      htmlFor="ai-custom-pages"
+                      className="text-[11px] font-bold text-slate-300 shrink-0"
+                    >
+                      أو أدخل عدداً مخصصاً (1–20):
+                    </label>
+                    <input
+                      id="ai-custom-pages"
+                      data-testid="ai-custom-pages-input"
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={aiTargetPages}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value, 10);
+                        if (Number.isFinite(val)) {
+                          setAiTargetPages(Math.max(1, Math.min(20, val)));
+                        } else if (e.target.value === "") {
+                          setAiTargetPages(1);
+                        }
+                      }}
+                      className="w-20 h-9 px-2.5 rounded-xl bg-black/55 border border-white/20 focus:border-sky-400 text-center text-sm font-black text-white outline-none"
+                    />
                   </div>
                 </div>
-              </label>
 
-              {/* Level, Length, Theme */}
-              <div className="grid grid-cols-2 gap-2.5">
+                {/* CLEAR REQUIRED CHECKBOX / TOGGLE: "إرفاق صور توضيحية من البحث" */}
+                <label
+                  htmlFor="ai-include-images-toggle"
+                  className={`block rounded-2xl border p-3.5 cursor-pointer transition-all select-none ${
+                    effectiveAiImages
+                      ? "bg-gradient-to-l from-sky-500/18 to-indigo-500/10 border-sky-400/55 shadow-lg shadow-sky-500/10"
+                      : "bg-white/[0.03] border-white/12 hover:border-white/25"
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <input
+                      id="ai-include-images-toggle"
+                      data-testid="ai-include-images-checkbox"
+                      type="checkbox"
+                      checked={aiIncludeImages}
+                      onChange={(e) => setAiIncludeImages(e.target.checked)}
+                      className="mt-0.5 w-5 h-5 accent-sky-500 rounded cursor-pointer shrink-0"
+                    />
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Images
+                          className={`w-4 h-4 shrink-0 ${
+                            effectiveAiImages ? "text-sky-300" : "text-slate-400"
+                          }`}
+                        />
+                        <span className="text-xs sm:text-[13px] font-extrabold text-white">
+                          إرفاق صور توضيحية من البحث
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[9.5px] font-black ${
+                            effectiveAiImages
+                              ? "bg-sky-500/30 text-sky-200"
+                              : "bg-white/10 text-slate-400"
+                          }`}
+                        >
+                          {effectiveAiImages ? "مفعّل" : "نصوص وجداول فقط"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        {effectiveAiImages
+                          ? "سيقوم الذكاء الاصطناعي بجلب صور حقيقية مطابقة لموضوعك فقط ووضعها بجانب الفقرات المناسبة داخل صفحات الـ PDF."
+                          : "سيتم توليد ملف PDF احترافي كامل بالنصوص والعناوين والجداول والمعادلات والملخصات المنظمة فقط."}
+                      </p>
+                      {!aiIncludeImages && effectiveAiImages && (
+                        <p className="text-[10.5px] font-bold text-amber-300">
+                          ✨ تم اكتشاف طلب صور داخل وصفك، لذلك سيتم إرفاق صور توضيحية حقيقية تلقائياً.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </label>
+
+                {/* Level */}
                 <div className="space-y-1">
-                  <span className="block text-[11px] font-bold text-slate-300">المستوى</span>
+                  <span className="block text-[11px] font-bold text-slate-300">المستوى الأكاديمي</span>
                   <select
                     value={aiAudience}
                     onChange={(e) => setAiAudience(e.target.value)}
@@ -1478,89 +1525,79 @@ export function PdfGeneratorModal({
                     <option value="تقرير احترافي للأعمال">تقرير احترافي</option>
                   </select>
                 </div>
-                <div className="space-y-1">
-                  <span className="block text-[11px] font-bold text-slate-300">طول الملف</span>
-                  <select
-                    value={aiLength}
-                    onChange={(e) =>
-                      setAiLength(e.target.value as "short" | "medium" | "long")
-                    }
-                    className="w-full h-9 px-2.5 rounded-xl bg-black/50 border border-white/12 text-xs text-white font-bold outline-none"
-                  >
-                    <option value="short">موجز (3-4 أقسام)</option>
-                    <option value="medium">متوسط (4-5 أقسام)</option>
-                    <option value="long">مفصّل (6-7 أقسام)</option>
-                  </select>
-                </div>
-              </div>
 
-              <div className="flex items-center justify-between gap-2 px-1">
-                <span className="text-[11px] font-bold text-slate-300">نمط التصميم:</span>
-                <div className="flex items-center gap-2">
-                  {PDF_THEMES.map((th) => (
-                    <button
-                      key={th.id}
-                      type="button"
-                      title={th.labelAr}
-                      onClick={() => setAiThemeId(th.id)}
-                      style={{ background: th.swatch }}
-                      className={`w-7 h-7 rounded-full cursor-pointer transition-transform ${
-                        aiThemeId === th.id
-                          ? "ring-2 ring-white ring-offset-2 ring-offset-[#0e1424] scale-110"
-                          : "opacity-75 hover:opacity-100"
-                      }`}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              {aiError && (
-                <div className="rounded-xl bg-rose-500/15 border border-rose-400/40 p-3 text-rose-200 text-xs font-bold flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-                  <span>{aiError}</span>
-                </div>
-              )}
-
-              {aiBusy && (
-                <div
-                  data-testid="ai-pdf-progress"
-                  className="rounded-2xl bg-sky-500/14 border border-sky-400/40 p-3.5 space-y-2"
-                >
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span className="flex items-center gap-2 text-white">
-                      <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
-                      <span>{aiProgress.label}</span>
-                    </span>
-                    <span className="font-mono text-sky-300">{aiProgress.pct}%</span>
-                  </div>
-                  <div className="h-2.5 rounded-full bg-black/50 overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-sky-400 via-violet-400 to-fuchsia-400 transition-all duration-300"
-                      style={{ width: `${Math.max(6, aiProgress.pct)}%` }}
-                    />
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <span className="text-[11px] font-bold text-slate-300">نمط التصميم:</span>
+                  <div className="flex items-center gap-2">
+                    {PDF_THEMES.map((th) => (
+                      <button
+                        key={th.id}
+                        type="button"
+                        title={th.labelAr}
+                        onClick={() => setAiThemeId(th.id)}
+                        style={{ background: th.swatch }}
+                        className={`w-7 h-7 rounded-full cursor-pointer transition-transform ${
+                          aiThemeId === th.id
+                            ? "ring-2 ring-white ring-offset-2 ring-offset-[#0e1424] scale-110"
+                            : "opacity-75 hover:opacity-100"
+                        }`}
+                      />
+                    ))}
                   </div>
                 </div>
-              )}
 
-              <button
-                type="button"
-                data-testid="ai-generate-pdf-btn"
-                disabled={aiBusy || !aiTopic.trim()}
-                onClick={handleGenerateAiPdf}
-                className="w-full h-12 rounded-2xl bg-gradient-to-r from-sky-500 via-indigo-500 to-violet-600 hover:from-sky-400 hover:to-violet-500 disabled:opacity-45 text-white text-sm font-black shadow-lg shadow-sky-500/25 flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {aiBusy ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : aiResult ? (
-                  <RefreshCw className="w-4 h-4" />
-                ) : (
-                  <Sparkles className="w-4 h-4" />
+                {aiError && (
+                  <div className="rounded-xl bg-rose-500/15 border border-rose-400/40 p-3 text-rose-200 text-xs font-bold flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                    <span>{aiError}</span>
+                  </div>
                 )}
-                <span>{aiResult ? "إعادة توليد الملف" : "توليد ملف PDF بالذكاء الاصطناعي"}</span>
-              </button>
-            </div>
 
-            {/* Live AI PDF Result & Page Preview Panel */}
+                {aiBusy && (
+                  <div
+                    data-testid="ai-pdf-progress"
+                    className="rounded-2xl bg-sky-500/14 border border-sky-400/40 p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span className="flex items-center gap-2 text-white">
+                        <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
+                        <span>{aiProgress.label}</span>
+                      </span>
+                      <span className="font-mono text-sky-300">{aiProgress.pct}%</span>
+                    </div>
+                    <div className="h-2.5 rounded-full bg-black/50 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-sky-400 via-violet-400 to-fuchsia-400 transition-all duration-300"
+                        style={{ width: `${Math.max(6, aiProgress.pct)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="ai-generate-pdf-btn"
+                  disabled={aiBusy || !aiTopic.trim()}
+                  onClick={handleGenerateAiPdf}
+                  className="w-full h-12 rounded-2xl bg-gradient-to-r from-sky-500 via-indigo-500 to-violet-600 hover:from-sky-400 hover:to-violet-500 disabled:opacity-45 text-white text-sm font-black shadow-lg shadow-sky-500/25 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {aiBusy ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : aiResult ? (
+                    <RefreshCw className="w-4 h-4" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>
+                    {aiResult
+                      ? `إعادة توليد الملف (${aiTargetPages} صفحة)`
+                      : `توليد ملف PDF (${aiTargetPages} ${aiTargetPages === 1 ? "صفحة" : aiTargetPages <= 10 ? "صفحات" : "صفحة"})`}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {/* Live Full-Screen AI PDF Result & Page Preview Panel */}
             <div className="flex-1 min-h-0 flex flex-col bg-[#080c17] overflow-hidden">
               {!aiResult ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-4">
@@ -1569,63 +1606,96 @@ export function PdfGeneratorModal({
                   </div>
                   <div className="space-y-1.5 max-w-md">
                     <h3 className="text-base sm:text-lg font-extrabold text-white">
-                      جاهز لإعداد ملف PDF احترافي متكامل
+                      جاهز لإعداد ملف PDF احترافي بملء الشاشة
                     </h3>
                     <p className="text-xs sm:text-[13px] text-slate-400 leading-relaxed">
-                      اكتب موضوع الدرس أو البحث على اليمين، واختر ما إذا كنت تريد الاكتفاء بالنصوص
-                      والجداول والملخصات المنظمة أو تفعيل خيار{" "}
-                      <strong className="text-sky-300">«إرفاق صور توضيحية من البحث»</strong> لجلب
-                      صور حقيقية مطابقة لكل فقرة تلقائياً.
+                      اكتب موضوعك بدقة، ثم اختر{" "}
+                      <strong className="text-sky-300">عدد ورقات / صفحات الـ PDF</strong> المطلوبة،
+                      وسيقوم المحرك بتوليد صفحات كاملة ومنسقة وعرضها لك بوضوح كامل على الشاشة.
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-xl w-full pt-2">
                     <div className="rounded-2xl bg-white/[0.03] border border-white/8 p-3 text-right">
-                      <div className="text-xs font-extrabold text-white">عربي RTL سليم</div>
+                      <div className="text-xs font-extrabold text-white">التزام 100% بالموضوع</div>
                       <div className="text-[10.5px] text-slate-400 mt-0.5">
-                        خطوط Cairo و Tajawal متصلة ومرقمة
+                        بدون أمثلة جاهزة أو محتوى عشوائي
                       </div>
                     </div>
                     <div className="rounded-2xl bg-white/[0.03] border border-white/8 p-3 text-right">
-                      <div className="text-xs font-extrabold text-white">جداول وملخصات</div>
+                      <div className="text-xs font-extrabold text-white">تحكم كامل بعدد الصفحات</div>
                       <div className="text-[10.5px] text-slate-400 mt-0.5">
-                        تنسيق أكاديمي بهوامش وترقيم صفحات
+                        اختر 2، 4، 6، 8، 10 أو أي رقم مخصص
                       </div>
                     </div>
                     <div className="rounded-2xl bg-white/[0.03] border border-white/8 p-3 text-right">
-                      <div className="text-xs font-extrabold text-white">صور حقيقية من البحث</div>
+                      <div className="text-xs font-extrabold text-white">معاينة كاملة وتنزيل فوري</div>
                       <div className="text-[10.5px] text-slate-400 mt-0.5">
-                        تُضاف فقط عند تفعيل الخيار أو طلبها
+                        عرض واضح بملء الشاشة وفتح بالمحرر
                       </div>
                     </div>
                   </div>
                 </div>
               ) : (
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                  {/* Top Result Action Bar */}
+                  {/* Top Full-Screen Result Action Bar */}
                   <div
                     data-testid="ai-pdf-result-bar"
-                    className="px-4 sm:px-5 py-3 border-b border-white/8 bg-[#0c1324] flex flex-wrap items-center justify-between gap-2.5 shrink-0"
+                    className="px-4 sm:px-6 py-3 border-b border-white/10 bg-[#0c1324] flex flex-wrap items-center justify-between gap-2.5 shrink-0"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs sm:text-sm font-extrabold text-white truncate max-w-[260px]">
-                          {aiDocData?.title || aiResult.fileName}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black">
-                          {aiResult.pageCount} صفحة
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[10px] font-bold">
-                          {aiDocData?.includeImages
-                            ? `${aiDocData.sections.filter((s) => Boolean(s.image)).length} صور توضيحية`
-                            : "نصوص وجداول فقط"}
-                        </span>
-                      </div>
-                      <div className="text-[10.5px] text-slate-400 mt-0.5">
-                        الحجم: {(aiResult.blob.size / 1024).toFixed(0)} KB · جاهز للتنزيل المباشر
+                    <div className="min-w-0 flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setAiShowSettings((v) => !v)}
+                        className="h-9 px-3 rounded-xl bg-white/8 hover:bg-white/16 border border-white/12 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        <span>{aiShowSettings ? "إخفاء الإعدادات" : "تعديل / توليد جديد"}</span>
+                      </button>
+
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs sm:text-sm font-extrabold text-white truncate max-w-[280px] sm:max-w-[380px]">
+                            {aiDocData?.title || aiResult.fileName}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black">
+                            {aiResult.pageCount} صفحة
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[10px] font-bold">
+                            {aiDocData?.includeImages
+                              ? `${aiDocData.sections.filter((s) => Boolean(s.image)).length} صور توضيحية`
+                              : "نصوص وجداول فقط"}
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] text-slate-400 mt-0.5">
+                          الحجم: {(aiResult.blob.size / 1024).toFixed(0)} KB · معاينة كاملة بدقة عالية
+                        </div>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap">
+                      {/* Zoom Controls */}
+                      <div className="hidden sm:flex items-center gap-1 bg-white/[0.06] border border-white/10 rounded-xl p-1">
+                        <button
+                          type="button"
+                          onClick={() => setAiPreviewZoom((z) => Math.max(60, z - 15))}
+                          className="w-7 h-7 rounded-lg hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                          title="تصغير"
+                        >
+                          <ZoomOut className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="text-[11px] font-mono font-bold px-1.5 text-slate-200 min-w-[44px] text-center">
+                          {aiPreviewZoom}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAiPreviewZoom((z) => Math.min(180, z + 15))}
+                          className="w-7 h-7 rounded-lg hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                          title="تكبير"
+                        >
+                          <ZoomIn className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
                       <button
                         type="button"
                         data-testid="ai-download-pdf-btn"
@@ -1633,7 +1703,7 @@ export function PdfGeneratorModal({
                         className="h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 cursor-pointer"
                       >
                         <Download className="w-4 h-4" />
-                        <span>تنزيل وحفظ PDF</span>
+                        <span>تنزيل PDF</span>
                       </button>
                       <button
                         type="button"
@@ -1667,20 +1737,20 @@ export function PdfGeneratorModal({
                     </div>
                   </div>
 
-                  {/* Page Navigation + Preview */}
-                  <div className="flex-1 overflow-y-auto p-4 sm:p-6 flex flex-col items-center gap-4">
+                  {/* Full-Screen Page Navigation + Preview */}
+                  <div className="flex-1 overflow-auto p-4 sm:p-6 flex flex-col items-center gap-4">
                     {aiResult.previewDataUrls.length > 0 && (
                       <>
-                        <div className="flex items-center gap-2 bg-white/[0.06] border border-white/10 rounded-full px-3 py-1.5">
+                        <div className="flex items-center gap-2 bg-white/[0.06] border border-white/10 rounded-full px-3 py-1.5 shrink-0">
                           <button
                             type="button"
                             disabled={aiPreviewIdx <= 0}
                             onClick={() => setAiPreviewIdx((v) => Math.max(0, v - 1))}
-                            className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center justify-center cursor-pointer"
                           >
                             <ChevronRight className="w-4 h-4" />
                           </button>
-                          <span className="text-xs font-bold text-slate-200 px-2">
+                          <span className="text-xs font-extrabold text-slate-100 px-3">
                             صفحة {aiPreviewIdx + 1} من {aiResult.previewDataUrls.length}
                           </span>
                           <button
@@ -1691,44 +1761,50 @@ export function PdfGeneratorModal({
                                 Math.min(aiResult.previewDataUrls.length - 1, v + 1)
                               )
                             }
-                            className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center justify-center cursor-pointer"
                           >
                             <ChevronLeft className="w-4 h-4" />
                           </button>
                         </div>
 
-                        <img
-                          src={aiResult.previewDataUrls[aiPreviewIdx]}
-                          alt={`صفحة ${aiPreviewIdx + 1}`}
-                          className="w-full max-w-[540px] rounded-xl shadow-[0_24px_60px_rgba(0,0,0,0.55)] border border-white/15 bg-white"
-                        />
+                        <div className="w-full flex justify-center">
+                          <img
+                            src={aiResult.previewDataUrls[aiPreviewIdx]}
+                            alt={`صفحة ${aiPreviewIdx + 1}`}
+                            style={{ width: `${Math.round(740 * (aiPreviewZoom / 100))}px` }}
+                            className="max-w-full rounded-xl shadow-[0_24px_70px_rgba(0,0,0,0.65)] border border-white/15 bg-white transition-all"
+                          />
+                        </div>
                       </>
                     )}
-
-                    {/* Thumbnail Strip */}
-                    {aiResult.previewDataUrls.length > 1 && (
-                      <div className="flex items-center gap-2 overflow-x-auto max-w-full pb-2">
-                        {aiResult.previewDataUrls.map((url, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => setAiPreviewIdx(idx)}
-                            className={`rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer transition-all ${
-                              idx === aiPreviewIdx
-                                ? "border-sky-400 scale-105 shadow-lg"
-                                : "border-white/15 opacity-70 hover:opacity-100"
-                            }`}
-                          >
-                            <img
-                              src={url}
-                              alt={`مصغر ${idx + 1}`}
-                              className="w-16 h-22 object-cover bg-white"
-                            />
-                          </button>
-                        ))}
-                      </div>
-                    )}
                   </div>
+
+                  {/* Sticky Bottom Thumbnail Strip for ALL Generated Pages */}
+                  {aiResult.previewDataUrls.length > 1 && (
+                    <div className="px-4 py-2.5 border-t border-white/10 bg-[#0b1120] flex items-center justify-center gap-2 overflow-x-auto shrink-0">
+                      {aiResult.previewDataUrls.map((url, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setAiPreviewIdx(idx)}
+                          className={`relative rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer transition-all ${
+                            idx === aiPreviewIdx
+                              ? "border-sky-400 scale-105 shadow-lg shadow-sky-500/20"
+                              : "border-white/15 opacity-70 hover:opacity-100"
+                          }`}
+                        >
+                          <img
+                            src={url}
+                            alt={`مصغر ${idx + 1}`}
+                            className="w-12 h-16 sm:w-14 sm:h-[74px] object-cover bg-white"
+                          />
+                          <span className="absolute bottom-0 inset-x-0 bg-slate-950/75 text-[9px] font-bold text-white text-center py-0.5">
+                            {idx + 1}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
