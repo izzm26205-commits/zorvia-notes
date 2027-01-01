@@ -136,6 +136,7 @@ import {
   updatePage,
 } from "@/lib/db/workspaceService";
 import {
+  getCurrentOwnerUserId,
   getZorviaDb,
   type PageOrientation,
   type PageRecord,
@@ -591,8 +592,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   // Live Dexie query for notebook, pages, and all strokes in this notebook
   const data = useLiveQuery(async () => {
     const db = getZorviaDb();
+    const ownerId = getCurrentOwnerUserId();
     const notebook = await db.notebooks.get(notebookId);
-    if (!notebook) {
+    if (!notebook || (notebook.ownerUserId && notebook.ownerUserId !== ownerId)) {
       return {
         notebook: null,
         pages: [] as PageRecord[],

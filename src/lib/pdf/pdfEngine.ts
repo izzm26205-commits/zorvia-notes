@@ -6,6 +6,7 @@ import type {
 import { getCoverById } from "@/lib/covers/notebookCovers";
 import { genId, syncStorageUsedBytes } from "@/lib/db/workspaceService";
 import {
+  getCurrentOwnerUserId,
   getZorviaDb,
   type NotebookRecord,
   type PageOrientation,
@@ -515,7 +516,8 @@ export async function getPdfDocumentById(
 ): Promise<{ doc: PDFDocumentProxy; record: PdfDocumentRecord }> {
   const db = getZorviaDb();
   const record = await db.pdfDocuments.get(pdfDocId);
-  if (!record) {
+  const ownerId = getCurrentOwnerUserId();
+  if (!record || (record.ownerUserId && record.ownerUserId !== ownerId)) {
     throw new PdfEngineError("not-found", "بيانات ملف PDF غير موجودة في التخزين المحلي.", pdfDocId);
   }
 
@@ -716,6 +718,7 @@ export async function createNotebookFromPdf(
   } = input;
 
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const now = Date.now();
   const totalPages = pdfDoc.numPages;
   const notebookId = genId("nb");
@@ -729,6 +732,7 @@ export async function createNotebookFromPdf(
 
   const pdfRecord: PdfDocumentRecord = {
     id: pdfDocId,
+    ownerUserId: ownerId,
     notebookId,
     fileName: fileName || `${cleanTitle}.pdf`,
     mimeType: "application/pdf",
@@ -754,6 +758,7 @@ export async function createNotebookFromPdf(
   for (let i = 1; i <= totalPages; i++) {
     pageRecords[i - 1] = {
       id: genId("pg"),
+      ownerUserId: ownerId,
       notebookId,
       pageNumber: i,
       pageType: "pdf",
@@ -776,6 +781,7 @@ export async function createNotebookFromPdf(
   const firstPage = pageRecords[0];
   const notebook: NotebookRecord = {
     id: notebookId,
+    ownerUserId: ownerId,
     title: cleanTitle,
     subjectTag: "PDF",
     folderId: null,

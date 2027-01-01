@@ -608,8 +608,12 @@ export async function openGoogleDrivePicker(
   fileId: string;
   byteSize: number;
 }> {
-  const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
-  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_API_KEY;
+  const { getGoogleClientId, getValidGoogleAccessToken, saveGoogleAccessToken } = await import(
+    "@/lib/auth/authService"
+  );
+  const clientId =
+    process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim() || getGoogleClientId();
+  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_API_KEY?.trim();
   if (!clientId || !apiKey) {
     throw new GoogleDriveImportError(
       "PICKER_NOT_CONFIGURED",
@@ -641,33 +645,55 @@ export async function openGoogleDrivePicker(
     win.gapi!.load("picker", () => resolve());
   });
 
-  const accessToken = await new Promise<string>((resolve, reject) => {
-    const client = win.google!.accounts!.oauth2!.initTokenClient({
-      client_id: clientId,
-      scope: "https://www.googleapis.com/auth/drive.readonly",
-      callback: (resp) => {
-        if (resp.access_token) {
-          resolve(resp.access_token);
-        } else {
+  let accessToken = await getValidGoogleAccessToken();
+  if (!accessToken) {
+    accessToken = await new Promise<string>((resolve, reject) => {
+      const client = (
+        win.google!.accounts!.oauth2!.initTokenClient as unknown as (cfg: {
+          client_id: string;
+          scope: string;
+          ux_mode: "popup";
+          prompt: string;
+          include_granted_scopes: boolean;
+          callback: (resp: { access_token?: string; expires_in?: number | string; error?: string; error_description?: string }) => void;
+          error_callback?: (err: unknown) => void;
+        }) => { requestAccessToken: (opts?: { prompt?: string }) => void }
+      )({
+        client_id: clientId,
+        scope: "https://www.googleapis.com/auth/drive.file",
+        ux_mode: "popup",
+        prompt: "select_account",
+        include_granted_scopes: true,
+        callback: (resp) => {
+          if (resp.access_token) {
+            const expSec = Number(resp.expires_in);
+            const expiresAt =
+              Number.isFinite(expSec) && expSec > 0
+                ? Date.now() + expSec * 1000
+                : Date.now() + 3600 * 1000;
+            void saveGoogleAccessToken(resp.access_token, expiresAt);
+            resolve(resp.access_token);
+          } else {
+            reject(
+              new GoogleDriveImportError(
+                "PICKER_CANCELLED",
+                resp.error_description || "تم إلغاء تسجيل الدخول إلى Google Drive."
+              )
+            );
+          }
+        },
+        error_callback: () => {
           reject(
             new GoogleDriveImportError(
               "PICKER_CANCELLED",
-              "تم إلغاء تسجيل الدخول إلى Google Drive."
+              "تم إغلاق نافذة تسجيل الدخول إلى Google Drive."
             )
           );
-        }
-      },
-      error_callback: () => {
-        reject(
-          new GoogleDriveImportError(
-            "PICKER_CANCELLED",
-            "تم إغلاق نافذة تسجيل الدخول إلى Google Drive."
-          )
-        );
-      },
+        },
+      });
+      client.requestAccessToken({ prompt: "select_account" });
     });
-    client.requestAccessToken();
-  });
+  }
 
   const picked = await new Promise<{ id: string; name: string }>((resolve, reject) => {
     const pickerApi = win.google?.picker;

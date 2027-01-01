@@ -10,6 +10,7 @@ export type PdfMarginPatternType = "blank" | "lined" | "grid" | "dots";
 
 export interface PdfDocumentRecord {
   id: string;
+  ownerUserId?: string;
   notebookId: string;
   fileName: string;
   mimeType: string;
@@ -23,6 +24,7 @@ export interface PdfDocumentRecord {
 
 export interface FolderRecord {
   id: string;
+  ownerUserId?: string;
   name: string;
   color: string;
   icon: string;
@@ -34,6 +36,7 @@ export interface FolderRecord {
 
 export interface NotebookRecord {
   id: string;
+  ownerUserId?: string;
   title: string;
   subjectTag?: string;
   folderId: string | null;
@@ -110,6 +113,7 @@ export interface PageShapeRecord {
 
 export interface PageRecord {
   id: string;
+  ownerUserId?: string;
   notebookId: string;
   pageNumber: number;
   pageType?: PageType;
@@ -151,6 +155,7 @@ export interface StrokePoint {
 
 export interface StrokeRecord {
   id: string;
+  ownerUserId?: string;
   pageId: string;
   notebookId: string;
   /** Coordinate space separation: "page" = PDF page-relative; "workspace" = infinite surround/split space */
@@ -191,6 +196,7 @@ export interface FavoriteColorRecord {
 
 export interface AudioRecordingRecord {
   id: string;
+  ownerUserId?: string;
   notebookId: string;
   pageId: string | null;
   title: string;
@@ -342,7 +348,150 @@ export class ZorviaDatabase extends Dexie {
             }
           });
       });
+
+    this.version(5)
+      .stores({
+        folders: "id, ownerUserId, name, parentId, sortOrder, createdAt, updatedAt",
+        notebooks:
+          "id, ownerUserId, title, subjectTag, folderId, isFavorite, isTrashed, trashedAt, lastOpenedAt, sourcePdfDocId, createdAt, updatedAt",
+        pages:
+          "id, ownerUserId, notebookId, pageNumber, pageType, pdfDocId, isBookmarked, createdAt, updatedAt",
+        strokes: "id, ownerUserId, pageId, notebookId, brushId, createdAt",
+        pdfDocuments: "id, ownerUserId, notebookId, createdAt, updatedAt",
+        colorPalettes: "id, name, createdAt, updatedAt",
+        favoriteColors: "hex, createdAt",
+        audioRecordings: "id, ownerUserId, notebookId, pageId, createdAt",
+        userProfile: "id, authMode, email, updatedAt",
+      })
+      .upgrade(async (tx) => {
+        let inferredOwnerId = GUEST_OWNER_ID;
+        try {
+          const activeProfile = await tx
+            .table<UserProfileRecord>("userProfile")
+            .get("active_user");
+          if (activeProfile && activeProfile.authMode !== "guest") {
+            inferredOwnerId = resolveOwnerUserId(activeProfile);
+          } else if (typeof window !== "undefined") {
+            const rawSession = window.localStorage.getItem("zorvia_auth_session_v1");
+            if (rawSession) {
+              const s = JSON.parse(rawSession) as {
+                authMode?: AuthMode;
+                email?: string | null;
+                googleSub?: string | null;
+              };
+              inferredOwnerId = resolveOwnerUserId({
+                authMode: s.authMode ?? "guest",
+                email: s.email ?? null,
+                googleSub: s.googleSub ?? null,
+              });
+            }
+          }
+        } catch {
+          inferredOwnerId = GUEST_OWNER_ID;
+        }
+
+        const tables = [
+          "folders",
+          "notebooks",
+          "pages",
+          "strokes",
+          "pdfDocuments",
+          "audioRecordings",
+        ];
+        for (const tableName of tables) {
+          await tx
+            .table<{ ownerUserId?: string }>(tableName)
+            .toCollection()
+            .modify((rec) => {
+              if (!rec.ownerUserId) {
+                rec.ownerUserId = inferredOwnerId;
+              }
+            });
+        }
+      });
   }
+}
+
+export const GUEST_OWNER_ID = "local_guest";
+export const ACTIVE_OWNER_ID_LS_KEY = "zorvia_active_owner_id_v1";
+
+let inMemoryOwnerUserId: string | null = null;
+
+export function resolveOwnerUserId(
+  profile?: Pick<UserProfileRecord, "authMode" | "email" | "googleSub"> | null
+): string {
+  if (!profile || profile.authMode === "guest") return GUEST_OWNER_ID;
+  const cleanEmail = profile.email?.trim().toLowerCase();
+  if (cleanEmail) return cleanEmail;
+  const cleanSub = profile.googleSub?.trim();
+  if (cleanSub) return `google:${cleanSub}`;
+  return GUEST_OWNER_ID;
+}
+
+export function setCurrentOwnerUserId(ownerId: string | null): void {
+  const normalized = ownerId?.trim().toLowerCase() || null;
+  inMemoryOwnerUserId = normalized;
+  if (typeof window === "undefined") return;
+  try {
+    if (normalized) {
+      window.localStorage.setItem(ACTIVE_OWNER_ID_LS_KEY, normalized);
+    } else {
+      window.localStorage.removeItem(ACTIVE_OWNER_ID_LS_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getCurrentOwnerUserId(): string {
+  if (inMemoryOwnerUserId) return inMemoryOwnerUserId;
+  if (typeof window === "undefined") return GUEST_OWNER_ID;
+  try {
+    const stored = window.localStorage.getItem(ACTIVE_OWNER_ID_LS_KEY)?.trim().toLowerCase();
+    if (stored) {
+      inMemoryOwnerUserId = stored;
+      return stored;
+    }
+    const rawSession = window.localStorage.getItem("zorvia_auth_session_v1");
+    if (rawSession) {
+      const parsed = JSON.parse(rawSession) as {
+        sessionActive?: boolean;
+        explicitSignOut?: boolean;
+        authMode?: AuthMode;
+        email?: string | null;
+        googleSub?: string | null;
+      };
+      if (parsed && !parsed.explicitSignOut && parsed.sessionActive) {
+        const resolved = resolveOwnerUserId({
+          authMode: parsed.authMode ?? "guest",
+          email: parsed.email ?? null,
+          googleSub: parsed.googleSub ?? null,
+        });
+        inMemoryOwnerUserId = resolved;
+        return resolved;
+      }
+    }
+  } catch {
+    // Ignore parse/storage errors
+  }
+  return GUEST_OWNER_ID;
+}
+
+export function getScopedStorageKey(baseKey: string, ownerUserId?: string): string {
+  const owner = (ownerUserId?.trim().toLowerCase() || getCurrentOwnerUserId()).replace(
+    /[^a-z0-9@._:-]/g,
+    "_"
+  );
+  return `${baseKey}::${owner}`;
+}
+
+export function isOwnedByCurrentUser(
+  record?: { ownerUserId?: string } | null,
+  ownerUserId?: string
+): boolean {
+  if (!record) return false;
+  const target = ownerUserId?.trim().toLowerCase() || getCurrentOwnerUserId();
+  return record.ownerUserId === target;
 }
 
 let dbInstance: ZorviaDatabase | null = null;
@@ -402,7 +551,7 @@ export async function upsertActiveUserProfile(
   return updated;
 }
 
-export async function getDashboardCounts(): Promise<{
+export async function getDashboardCounts(ownerUserId?: string): Promise<{
   allNotes: number;
   favorites: number;
   recent: number;
@@ -413,9 +562,10 @@ export async function getDashboardCounts(): Promise<{
     return { allNotes: 0, favorites: 0, recent: 0, trash: 0, folders: 0 };
   }
   const db = getZorviaDb();
+  const ownerId = ownerUserId?.trim().toLowerCase() || getCurrentOwnerUserId();
   const [notebooks, folders] = await Promise.all([
-    db.notebooks.toArray(),
-    db.folders.count(),
+    db.notebooks.where("ownerUserId").equals(ownerId).toArray(),
+    db.folders.where("ownerUserId").equals(ownerId).count(),
   ]);
 
   let allNotes = 0;

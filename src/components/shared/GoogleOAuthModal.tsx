@@ -51,7 +51,7 @@ export function GoogleOAuthModal({
 
   const origin =
     typeof window !== "undefined"
-      ? window.location.origin
+      ? window.location.origin.replace(/\/+$/, "")
       : "https://zorvia-notes.vercel.app";
 
   useEffect(() => {
@@ -61,6 +61,7 @@ export function GoogleOAuthModal({
     setClientIdInput(existing ?? "");
     setError(initialError);
     setLoading(false);
+    void import("@/lib/auth/authService").then((m) => m.loadGoogleGsiScript().catch(() => {}));
   }, [open, initialError]);
 
   if (!open) return null;
@@ -221,8 +222,8 @@ export function GoogleOAuthModal({
             </li>
             <li>
               {isAr
-                ? "أضف النطاق التالي في Authorized JavaScript origins و Authorized redirect URIs:"
-                : "Add this origin under Authorized JavaScript origins and redirect URIs:"}
+                ? "أضف النطاق التالي كما هو تماماً (بدون شرطة / في النهاية) في Authorized JavaScript origins و Authorized redirect URIs:"
+                : "Add this exact origin (no trailing slash) under Authorized JavaScript origins and Authorized redirect URIs:"}
             </li>
             <li>
               {isAr

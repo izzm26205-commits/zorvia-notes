@@ -23,7 +23,10 @@ import {
   OWNER_STATE_EVENT,
   readLocalCloudState,
 } from "@/lib/analytics/ownerTelemetry";
-import { isVerifiedOwnerProfile } from "@/lib/subscriptions/ownerAccess";
+import {
+  formatPlanStorageLabel,
+  isVerifiedOwnerProfile,
+} from "@/lib/subscriptions/ownerAccess";
 
 interface SettingsViewProps {
   onOpenGoogleLink: () => void;
@@ -44,6 +47,12 @@ export function SettingsView({
   const deferredInstallPrompt = useAppStore((s) => s.deferredInstallPrompt);
   const isPwaInstalled = useAppStore((s) => s.isPwaInstalled);
   const isOwner = isVerifiedOwnerProfile(userProfile);
+  const isGuest =
+    !userProfile ||
+    userProfile.authMode === "guest" ||
+    (!userProfile.email && !isOwner);
+  const effectivePlan = isOwner ? "VIP_UNLIMITED" : (userProfile?.plan_type ?? "FREE");
+  const isUnlimited = effectivePlan === "VIP_UNLIMITED";
   const [cloudTick, setCloudTick] = React.useState(0);
   React.useEffect(() => {
     const refresh = () => setCloudTick((x) => x + 1);
@@ -58,6 +67,12 @@ export function SettingsView({
     void cloudTick;
     return readLocalCloudState().config;
   }, [cloudTick]);
+  const storageLimitLabel = formatPlanStorageLabel({
+    planType: effectivePlan,
+    storageLimitGb: userProfile?.storage_limit_gb ?? activeConfig.freeStorageGb,
+    isOwner,
+    locale,
+  });
   const [avatarBroken, setAvatarBroken] = React.useState(false);
 
   React.useEffect(() => {
@@ -102,9 +117,11 @@ export function SettingsView({
                 {t.dashboard.settings.accountSection}
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                {userProfile?.displayName ?? "Guest Explorer"} ·{" "}
-                {userProfile?.email ?? t.common.guestBadge}
-                {userProfile?.emailVerified ? (
+                {userProfile?.displayName ?? (locale === "ar" ? "مستكشف محلي" : "Guest Explorer")} ·{" "}
+                {isGuest
+                  ? t.common.guestBadge
+                  : userProfile?.email || userProfile?.googleDriveEmail}
+                {!isGuest && userProfile?.emailVerified ? (
                   <span className="ms-1.5 inline-flex items-center gap-0.5 text-emerald-500 font-semibold">
                     ✓ {locale === "ar" ? "موثّق" : "Verified"}
                   </span>
@@ -115,20 +132,32 @@ export function SettingsView({
 
           <span
             className={`px-3 py-1 rounded-full text-xs font-bold border ${
-              userProfile?.googleDriveLinked
-                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-400"
-                : "bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300"
+              isOwner
+                ? "bg-amber-500/15 border-amber-500/40 text-amber-600 dark:text-amber-300"
+                : userProfile?.googleDriveLinked
+                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-400"
+                  : !isGuest
+                    ? "bg-violet-500/15 border-violet-500/35 text-violet-700 dark:text-violet-300"
+                    : "bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300"
             }`}
           >
-            {userProfile?.googleDriveLinked
-              ? t.common.googleBadge
-              : t.common.guestBadge}
+            {isOwner
+              ? locale === "ar"
+                ? "حساب المالك · موثّق"
+                : "Verified Owner"
+              : userProfile?.googleDriveLinked
+                ? t.common.googleBadge
+                : !isGuest
+                  ? locale === "ar"
+                    ? "حساب موثّق"
+                    : "Verified Account"
+                  : t.common.guestBadge}
           </span>
         </div>
 
         <div className="rounded-2xl p-4 bg-[var(--bg-input)] border border-[var(--border-glass)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
-            {userProfile?.googleDriveLinked ? (
+            {userProfile?.googleDriveLinked || !isGuest ? (
               <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
             ) : (
               <CloudOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -140,6 +169,17 @@ export function SettingsView({
                     {userProfile.googleDriveEmail}
                   </p>
                   <p>{t.dashboard.settings.linkedNotice}</p>
+                </>
+              ) : !isGuest ? (
+                <>
+                  <p className="font-semibold text-[var(--text-primary)]">
+                    {userProfile?.email}
+                  </p>
+                  <p>
+                    {locale === "ar"
+                      ? "أنت مسجّل الدخول بحساب حقيقي ومفصول بالكامل على هذا الجهاز. يمكنك ربط Google Drive اختيارياً للنسخ الاحتياطي السحابي."
+                      : "You are signed in with a real isolated account on this device. You can optionally link Google Drive for cloud backup."}
+                  </p>
                 </>
               ) : (
                 <p>{t.dashboard.settings.guestNotice}</p>
@@ -182,7 +222,7 @@ export function SettingsView({
               {t.dashboard.settings.planType}
             </div>
             <div className="mt-1 text-lg font-extrabold text-violet-600 dark:text-violet-400">
-              {userProfile?.plan_type ?? "FREE"}
+              {effectivePlan}
             </div>
           </div>
 
@@ -192,7 +232,7 @@ export function SettingsView({
               <span>{t.dashboard.settings.storageLimit}</span>
             </div>
             <div className="mt-1 text-lg font-extrabold text-[var(--text-primary)]">
-              {userProfile?.storage_limit_gb ?? 10} GB
+              {storageLimitLabel}
             </div>
             <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
               {formatStorageBytes(userProfile?.storage_used_bytes ?? 0, locale)}{" "}
@@ -206,7 +246,7 @@ export function SettingsView({
               <span>{t.dashboard.settings.aiCredits}</span>
             </div>
             <div className="mt-1 text-lg font-extrabold text-[var(--text-primary)]">
-              {userProfile?.plan_type === "VIP_UNLIMITED"
+              {isUnlimited
                 ? "∞"
                 : `${userProfile?.ai_daily_credits ?? 2} / ${userProfile?.ai_credits_max ?? 2}`}
             </div>

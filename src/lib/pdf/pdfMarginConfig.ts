@@ -1,11 +1,12 @@
 import type { CSSProperties } from "react";
-import type {
-  NotebookRecord,
-  PageRecord,
-  PdfMarginPatternType,
-  PdfWorkspaceMode,
-  StrokeCoordSpace,
-  StrokeRecord,
+import {
+  getScopedStorageKey,
+  type NotebookRecord,
+  type PageRecord,
+  type PdfMarginPatternType,
+  type PdfWorkspaceMode,
+  type StrokeCoordSpace,
+  type StrokeRecord,
 } from "@/lib/db/zorviaDb";
 import { isDarkPaperColor } from "@/lib/templates/paperTemplates";
 
@@ -140,7 +141,7 @@ export function readDefaultPdfMarginPrefs(): Omit<PdfMarginConfig, "enabled"> {
     };
   }
   try {
-    const raw = window.localStorage.getItem(PDF_MARGIN_PREFS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getScopedStorageKey(PDF_MARGIN_PREFS_STORAGE_KEY));
     if (!raw) {
       return {
         color: DEFAULT_PDF_MARGIN_COLOR,
@@ -185,7 +186,7 @@ export function saveDefaultPdfMarginPrefs(
   try {
     const cur = readDefaultPdfMarginPrefs();
     window.localStorage.setItem(
-      PDF_MARGIN_PREFS_STORAGE_KEY,
+      getScopedStorageKey(PDF_MARGIN_PREFS_STORAGE_KEY),
       JSON.stringify({ ...cur, ...patch })
     );
   } catch {

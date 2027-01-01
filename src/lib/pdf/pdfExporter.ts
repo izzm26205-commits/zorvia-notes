@@ -1,7 +1,7 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { getBrushById } from "@/lib/brushes/penCatalog";
 import { renderStrokesToCanvas } from "@/lib/brushes/strokeRenderer";
-import { getZorviaDb, type PageRecord, type StrokeRecord } from "@/lib/db/zorviaDb";
+import { getCurrentOwnerUserId, getZorviaDb, type PageRecord, type StrokeRecord } from "@/lib/db/zorviaDb";
 import {
   clampRenderDimensions,
   getPdfDocumentById,
@@ -340,11 +340,16 @@ export async function exportNotebookToAnnotatedPdf(
   } = options;
 
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const [notebook, pages, allStrokes] = await Promise.all([
     db.notebooks.get(notebookId),
     db.pages.where("notebookId").equals(notebookId).sortBy("pageNumber"),
     db.strokes.where("notebookId").equals(notebookId).toArray(),
   ]);
+
+  if (!notebook || (notebook.ownerUserId && notebook.ownerUserId !== ownerId)) {
+    throw new Error("غير مصرح بتصدير هذا الدفتر.");
+  }
 
   if (!pages || pages.length === 0) {
     throw new Error("لا توجد صفحات في هذا الدفتر لتصديرها.");

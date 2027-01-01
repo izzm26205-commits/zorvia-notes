@@ -29,7 +29,7 @@ export const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
 export const OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
 export const OTP_MAX_ATTEMPTS = 5;
 
-const DEFAULT_ANDROID_REDIRECT_URI = "https://zorvia-notes.vercel.app/";
+const DEFAULT_ANDROID_REDIRECT_URI = "https://zorvia-notes.vercel.app";
 export const ANDROID_OAUTH_SCHEME_CALLBACK = "com.zorvia.notes://oauth/callback";
 
 export interface GoogleAuthAccount {
@@ -96,10 +96,21 @@ interface ZorviaNativeAuthBridge {
 interface GoogleGsiWindow {
   google?: {
     accounts?: {
+      id?: {
+        initialize: (cfg: {
+          client_id: string;
+          callback: (resp: { credential?: string }) => void;
+          auto_select?: boolean;
+          cancel_on_tap_outside?: boolean;
+          ux_mode?: "popup" | "redirect";
+        }) => void;
+        prompt: (cb?: (notification: { isNotDisplayed?: () => boolean; isSkippedMoment?: () => boolean }) => void) => void;
+      };
       oauth2?: {
         initTokenClient: (cfg: {
           client_id: string;
           scope: string;
+          ux_mode?: "popup" | "redirect";
           prompt?: string;
           include_granted_scopes?: boolean;
           callback: (resp: {
@@ -111,7 +122,11 @@ interface GoogleGsiWindow {
           }) => void;
           error_callback?: (err: { type?: string; message?: string }) => void;
         }) => {
-          requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+          requestAccessToken: (overrideConfig?: {
+            prompt?: string;
+            hint?: string;
+            scope?: string;
+          }) => void;
         };
       };
     };
@@ -1016,18 +1031,15 @@ export async function fetchGoogleUserInfo(
 
 function getOAuthRedirectUri(): string {
   if (typeof window === "undefined") return DEFAULT_ANDROID_REDIRECT_URI;
-  const origin = window.location.origin;
-  if (origin.startsWith("https://") || origin.startsWith("http://localhost")) {
-    return `${origin}/`;
+  const origin = window.location.origin.replace(/\/+$/, "");
+  if (origin.startsWith("https://") || origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1")) {
+    return origin;
   }
   return DEFAULT_ANDROID_REDIRECT_URI;
 }
 
 function buildGoogleOAuthUrl(clientId: string, state: string, mode: "signin" | "link"): string {
-  const redirectUri =
-    state.startsWith("android_cap_")
-      ? DEFAULT_ANDROID_REDIRECT_URI
-      : getOAuthRedirectUri();
+  const redirectUri = getOAuthRedirectUri();
 
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   url.searchParams.set("client_id", clientId);
@@ -1101,22 +1113,17 @@ export async function startGoogleOAuth(
     return { ok: false, reason: "NOT_CONFIGURED" };
   }
 
-  // Android Capacitor WebView: open Google OAuth in real system Chrome browser
-  // to show all device Google accounts and avoid Google's disallowed_useragent block.
   const win = window as unknown as GoogleGsiWindow;
-  if (isNativeAndroidCapacitor() && win.ZorviaNativeAuth?.openExternalOAuth) {
-    const state = `android_cap_${randomHex(16)}`;
-    await savePendingOAuthState(state, mode);
-    const oauthUrl = buildGoogleOAuthUrl(clientId, state, mode);
-    win.ZorviaNativeAuth.openExternalOAuth(oauthUrl);
-    return { ok: false, reason: "REDIRECT_STARTED" };
-  }
 
-  // Web / PWA: Google Identity Services token client with account chooser
-  try {
-    await loadGoogleGsiScript();
-  } catch {
-    return { ok: false, reason: "SCRIPT_FAILED" };
+  // Prefer Google Identity Services (GIS) Token Client in popup mode on BOTH web/PWA and Android WebView.
+  // GIS popup mode uses window.location.origin (no custom unregistered redirect_uri), eliminating Error 400: redirect_uri_mismatch
+  // and showing the real Google Account Chooser directly without kicking users out to a broken external browser.
+  if (!win.google?.accounts?.oauth2) {
+    try {
+      await loadGoogleGsiScript();
+    } catch {
+      return { ok: false, reason: "SCRIPT_FAILED" };
+    }
   }
 
   if (!win.google?.accounts?.oauth2) {
@@ -1135,6 +1142,7 @@ export async function startGoogleOAuth(
       const client = win.google!.accounts!.oauth2!.initTokenClient({
         client_id: clientId,
         scope: GOOGLE_OAUTH_SCOPES.join(" "),
+        ux_mode: "popup",
         prompt: "select_account",
         include_granted_scopes: true,
         callback: async (resp) => {
@@ -1142,10 +1150,14 @@ export async function startGoogleOAuth(
             if (resp.error === "access_denied") {
               finish({ ok: false, reason: "CANCELLED" });
             } else {
+              const rawMsg = resp.error_description || resp.error;
+              const friendly = /redirect_uri_mismatch|origin_mismatch/i.test(rawMsg)
+                ? `تأكد من إضافة النطاق ${getOAuthRedirectUri()} في Authorized JavaScript origins و Authorized redirect URIs داخل Google Cloud Console.`
+                : rawMsg;
               finish({
                 ok: false,
                 reason: "FAILED",
-                message: resp.error_description || resp.error,
+                message: friendly,
               });
             }
             return;
@@ -1171,10 +1183,16 @@ export async function startGoogleOAuth(
         },
         error_callback: async (err) => {
           if (err?.type === "popup_failed_to_open") {
-            // Fallback to full-page OAuth 2.0 redirect flow when popup is blocked
-            const state = `web_oauth_${randomHex(16)}`;
+            // Only fall back to implicit redirect with exact window.location.origin when popups are strictly blocked
+            const statePrefix = isNativeAndroidCapacitor() ? "android_cap_" : "web_oauth_";
+            const state = `${statePrefix}${randomHex(16)}`;
             await savePendingOAuthState(state, mode);
-            window.location.assign(buildGoogleOAuthUrl(clientId, state, mode));
+            const oauthUrl = buildGoogleOAuthUrl(clientId, state, mode);
+            if (isNativeAndroidCapacitor() && win.ZorviaNativeAuth?.openExternalOAuth) {
+              win.ZorviaNativeAuth.openExternalOAuth(oauthUrl);
+            } else {
+              window.location.assign(oauthUrl);
+            }
             finish({ ok: false, reason: "REDIRECT_STARTED" });
             return;
           }
@@ -1182,10 +1200,13 @@ export async function startGoogleOAuth(
             finish({ ok: false, reason: "CANCELLED" });
             return;
           }
+          const errText = err?.message || err?.type || "OAuth popup error";
           finish({
             ok: false,
             reason: "FAILED",
-            message: err?.message || err?.type || "OAuth popup error",
+            message: /redirect_uri_mismatch|origin_mismatch/i.test(errText)
+              ? `تأكد من إضافة النطاق ${getOAuthRedirectUri()} في Authorized JavaScript origins داخل Google Cloud Console.`
+              : errText,
           });
         },
       });

@@ -27,8 +27,8 @@ import { useTranslation } from "@/hooks/useTranslation";
 import { useAppStore } from "@/store/useAppStore";
 import {
   clearPendingOtp,
-  consumeOAuthCallbackFragment,
   getEmailJsConfig,
+  loadGoogleGsiScript,
   OTP_LENGTH,
   resendEmailSignupOtp,
   saveEmailJsConfig,
@@ -92,6 +92,11 @@ export function AuthScreen() {
     },
     [signInWithGoogle]
   );
+
+  // Preload Google Identity Services so clicking "Continue with Google" opens Account Chooser immediately without popup-blocker delay
+  useEffect(() => {
+    void loadGoogleGsiScript().catch(() => {});
+  }, []);
 
   // Live countdown ticker while in OTP step
   useEffect(() => {

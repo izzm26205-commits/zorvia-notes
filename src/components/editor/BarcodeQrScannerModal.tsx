@@ -32,7 +32,6 @@ import {
   SwitchCamera,
   AlertTriangle,
   Upload,
-  Loader2,
   Link2,
 } from "lucide-react";
 import jsQR from "jsqr";
@@ -345,7 +344,7 @@ export function BarcodeQrScannerModal({
 
   // Camera states
   const [camErr, setCamErr] = useState<CameraErrorState | null>(null);
-  const [camLoading, setCamLoading] = useState(false);
+  const [camReady, setCamReady] = useState(false);
   const [camTrigger, setCamTrigger] = useState(0);
   const [facing, setFacing] = useState<"environment" | "user">("environment");
   const [torchOn, setTorchOn] = useState(false);
@@ -456,7 +455,7 @@ export function BarcodeQrScannerModal({
     let busyDetecting = false;
     lastCodeRef.current = "";
     setCamErr(null);
-    setCamLoading(true);
+    setCamReady(false);
 
     navigator.mediaDevices
       .getUserMedia({
@@ -473,7 +472,6 @@ export function BarcodeQrScannerModal({
           return;
         }
         streamRef.current = s;
-        setCamLoading(false);
 
         const track = s.getVideoTracks()[0];
         if (track && typeof track.getCapabilities === "function") {
@@ -487,14 +485,17 @@ export function BarcodeQrScannerModal({
 
         if (videoRef.current) {
           videoRef.current.srcObject = s;
-          videoRef.current.play().catch(() => {});
+          videoRef.current.play().then(() => {
+            if (active) setCamReady(true);
+          }).catch(() => {});
         }
 
         const scanTick = async () => {
           if (!active) return;
           const v = videoRef.current;
           const c = canvasRef.current;
-          if (v && c && v.readyState === v.HAVE_ENOUGH_DATA && !busyDetecting) {
+          if (v && c && v.readyState >= 2 && v.videoWidth > 0 && !busyDetecting) {
+            setCamReady((prev) => (prev ? prev : true));
             busyDetecting = true;
             try {
               let found = false;
@@ -538,7 +539,7 @@ export function BarcodeQrScannerModal({
       })
       .catch((err) => {
         if (!active) return;
-        setCamLoading(false);
+        setCamReady(false);
         setCamErr(classifyCameraError(err));
       });
 
@@ -1114,8 +1115,11 @@ export function BarcodeQrScannerModal({
           <div className="absolute inset-0 bg-[#04070d]">
             <video
               ref={videoRef}
+              autoPlay
               playsInline
               muted
+              onLoadedData={() => setCamReady(true)}
+              onPlaying={() => setCamReady(true)}
               className="absolute inset-0 w-full h-full object-cover"
             />
             <canvas ref={canvasRef} className="hidden" />
@@ -1139,6 +1143,7 @@ export function BarcodeQrScannerModal({
                     type="button"
                     onClick={() => {
                       setCamErr(null);
+                      setCamReady(false);
                       setCamTrigger((n) => n + 1);
                     }}
                     className="px-4 py-2.5 rounded-full bg-white text-slate-950 hover:bg-slate-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
@@ -1169,11 +1174,6 @@ export function BarcodeQrScannerModal({
                 <div className="px-3.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/50 backdrop-blur-md text-[11px] font-bold text-emerald-200 flex items-center gap-1.5 shadow-[0_6px_24px_rgba(16,185,129,0.28)]">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
                   <span>تم التعرّف على الرمز</span>
-                </div>
-              ) : camLoading ? (
-                <div className="px-3.5 py-1 rounded-full bg-black/60 border border-white/15 backdrop-blur-md text-[11px] font-medium text-slate-200 flex items-center gap-2">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                  <span>جاري تشغيل الكاميرا...</span>
                 </div>
               ) : null}
             </div>
@@ -1208,8 +1208,20 @@ export function BarcodeQrScannerModal({
                 />
               </div>
 
+              {/* Sleek Zorvia QR emblem shown only until the very first camera frame renders */}
+              {!camReady && !parsed && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 opacity-80">
+                  <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-violet-500/25 to-emerald-500/20 border border-white/15 flex items-center justify-center shadow-[0_0_24px_rgba(124,58,237,0.3)]">
+                    <QrCode className="w-6 h-6 text-violet-200" />
+                  </div>
+                  <span className="text-[10px] font-bold tracking-[0.18em] text-white/60 uppercase">
+                    Zorvia QR
+                  </span>
+                </div>
+              )}
+
               {/* Animated Smooth Laser Scan Line */}
-              {!camLoading && !parsed && (
+              {!parsed && (
                 <div className="absolute inset-2 overflow-hidden rounded-[22px]">
                   <div className="qr-scan-line absolute inset-x-3 h-[2px]">
                     <div className="h-full w-full rounded-full bg-gradient-to-r from-transparent via-emerald-300 to-transparent shadow-[0_0_16px_2px_rgba(52,211,153,0.85)]" />
@@ -1220,7 +1232,7 @@ export function BarcodeQrScannerModal({
             </div>
 
             {/* Subtle Instruction Pill Below Frame */}
-            {!parsed && !camLoading && (
+            {!parsed && (
               <p className="mt-5 px-4 py-1.5 rounded-full bg-black/52 border border-white/12 backdrop-blur-md text-xs font-medium text-white/90 shadow-lg">
                 وجّه الكاميرا نحو رمز QR أو الباركود
               </p>
@@ -1245,11 +1257,7 @@ export function BarcodeQrScannerModal({
                 className={`w-2 h-2 rounded-full ${
                   camErr
                     ? "bg-amber-400"
-                    : parsed
-                      ? "bg-emerald-400"
-                      : camLoading
-                        ? "bg-amber-300 animate-pulse"
-                        : "bg-emerald-400 animate-pulse"
+                    : "bg-emerald-400 animate-pulse"
                 }`}
               />
               <h3 className="font-bold text-xs sm:text-sm text-white leading-none">

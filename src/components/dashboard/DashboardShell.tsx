@@ -7,6 +7,8 @@ import {
   syncUserHeartbeat,
 } from "@/lib/analytics/ownerTelemetry";
 import {
+  formatPlanStorageLabel,
+  formatPlanTierName,
   isVerifiedOwnerProfile,
   planTypeToTelemetryTier,
 } from "@/lib/subscriptions/ownerAccess";
@@ -70,7 +72,7 @@ import { SettingsView } from "@/components/dashboard/SettingsView";
 import { SmartSearchBar } from "@/components/dashboard/SmartSearchBar";
 import { AppBrandLogo } from "@/components/shared/AppBrandLogo";
 import { GoogleOAuthModal } from "@/components/shared/GoogleOAuthModal";
-import { startGoogleOAuth } from "@/lib/auth/authService";
+import { loadGoogleGsiScript, startGoogleOAuth } from "@/lib/auth/authService";
 import { ThemeAndLangControls } from "@/components/shared/ThemeAndLangControls";
 import { useTranslation } from "@/hooks/useTranslation";
 import {
@@ -96,6 +98,7 @@ import {
 } from "@/lib/db/workspaceService";
 import {
   getZorviaDb,
+  resolveOwnerUserId,
   type FolderRecord,
   type NotebookRecord,
 } from "@/lib/db/zorviaDb";
@@ -141,6 +144,13 @@ export function DashboardShell() {
   const [dismissedBroadcastId, setDismissedBroadcastId] = useState<string | null>(null);
 
   const isOwner = isVerifiedOwnerProfile(userProfile);
+  const ownerUserId = resolveOwnerUserId(userProfile);
+  const effectivePlan = isOwner ? "VIP_UNLIMITED" : (userProfile?.plan_type ?? "FREE");
+  const isUnlimited = effectivePlan === "VIP_UNLIMITED";
+
+  useEffect(() => {
+    void loadGoogleGsiScript().catch(() => {});
+  }, []);
 
   useEffect(() => {
     const refresh = () => {
@@ -264,10 +274,10 @@ export function DashboardShell() {
     | null
   >(null);
 
-  // Auto-purge trash items older than 30 days on dashboard mount
+  // Auto-purge trash items older than 30 days on dashboard mount / account switch
   useEffect(() => {
     purgeExpiredTrash().catch(() => {});
-  }, []);
+  }, [ownerUserId]);
 
   useEffect(() => {
     if (!statusToast) return;
@@ -275,17 +285,37 @@ export function DashboardShell() {
     return () => clearTimeout(timer);
   }, [statusToast, showToast]);
 
-  // Live IndexedDB queries via dexie-react-hooks
-  const foldersRaw = useLiveQuery(() => getZorviaDb().folders.toArray(), []);
+  // Live IndexedDB queries strictly isolated to the current account's ownerUserId
+  const foldersRaw = useLiveQuery(
+    () => getZorviaDb().folders.where("ownerUserId").equals(ownerUserId).toArray(),
+    [ownerUserId]
+  );
   const notebooksRaw = useLiveQuery(
-    () => getZorviaDb().notebooks.toArray(),
-    []
+    () => getZorviaDb().notebooks.where("ownerUserId").equals(ownerUserId).toArray(),
+    [ownerUserId]
   );
   const storageLimitGb = userProfile?.storage_limit_gb ?? 10;
   const storageStats = useLiveQuery(
-    () => calculateStorageUsage(storageLimitGb),
-    [storageLimitGb, foldersRaw?.length, notebooksRaw?.length]
+    () => calculateStorageUsage(storageLimitGb, ownerUserId),
+    [storageLimitGb, ownerUserId, foldersRaw?.length, notebooksRaw?.length]
   );
+
+  const planStorageLabel = formatPlanStorageLabel({
+    planType: effectivePlan,
+    storageLimitGb:
+      effectivePlan === "VIP_UNLIMITED"
+        ? cloudSnapshot.config.unlimitedStorageGb
+        : effectivePlan === "VIP"
+          ? (userProfile?.storage_limit_gb ?? cloudSnapshot.config.vipStorageGb)
+          : (userProfile?.storage_limit_gb ?? cloudSnapshot.config.freeStorageGb),
+    isOwner,
+    locale,
+  });
+  const planTierName = formatPlanTierName({
+    planType: effectivePlan,
+    isOwner,
+    locale,
+  });
 
   const folders = useMemo(() => foldersRaw ?? [], [foldersRaw]);
   const notebooks = useMemo(() => notebooksRaw ?? [], [notebooksRaw]);
@@ -403,7 +433,6 @@ export function DashboardShell() {
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: "ai", label: t.dashboard.nav.aiFeatures, icon: Sparkles },
     { id: "settings", label: t.dashboard.nav.settings, icon: Settings },
     { id: "support", label: t.dashboard.nav.support, icon: Headphones },
   ];
@@ -562,14 +591,7 @@ export function DashboardShell() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  if (item.id === "ai") {
-                    setDashWbOpen(true);
-                    setSidebarOpen(false);
-                  } else {
-                    setActiveSection(item.id);
-                  }
-                }}
+                onClick={() => setActiveSection(item.id)}
                 className={`w-full h-9 px-3.5 rounded-2xl flex items-center gap-3 text-xs sm:text-sm font-medium transition-all cursor-pointer ${
                   active
                     ? "zorvia-btn-primary font-semibold"
@@ -584,7 +606,7 @@ export function DashboardShell() {
         </nav>
       </div>
 
-      {/* Bottom Profile + Live Storage Quota Card (10GB Free Tier) */}
+      {/* Bottom Profile + Live Storage Quota Card */}
       <div className="space-y-2.5 pt-4 mt-4 border-t border-[var(--border-subtle)]">
         <button
           type="button"
@@ -608,12 +630,9 @@ export function DashboardShell() {
             <div className="text-xs font-bold text-[var(--text-primary)] truncate">
               {userProfile?.displayName ?? "Guest Explorer"}
             </div>
-            <div className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1 font-semibold">
-              <Crown className="w-3 h-3" />
-              <span>
-                {userProfile?.plan_type ?? "FREE"} ·{" "}
-                {t.dashboard.userCard.planLabel}
-              </span>
+            <div className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1 font-semibold truncate">
+              <Crown className="w-3 h-3 shrink-0" />
+              <span className="truncate">{planTierName}</span>
             </div>
           </div>
         </button>
@@ -630,7 +649,7 @@ export function DashboardShell() {
                   {t.workspace.storage.localStorage}
                 </div>
                 <div className="text-[11px] font-bold text-[var(--text-primary)] truncate">
-                  {formattedUsed} / {storageLimitGb} GB
+                  {formattedUsed} / {planStorageLabel}
                 </div>
               </div>
             </div>
@@ -657,9 +676,9 @@ export function DashboardShell() {
           </div>
 
           <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-            <span>{t.workspace.storage.freeTier}</span>
+            <span>{effectivePlan}</span>
             <span>
-              {userProfile?.ai_daily_credits ?? 2} AI
+              {isUnlimited ? "∞ AI" : `${userProfile?.ai_daily_credits ?? 2} AI`}
             </span>
           </div>
         </div>
@@ -1237,8 +1256,8 @@ export function DashboardShell() {
                       <Crown className="w-3.5 h-3.5" />
                       <span>
                         {locale === "ar"
-                          ? `الباقات (${cloudSnapshot.config.freeStorageGb}GB)`
-                          : `Plans (${cloudSnapshot.config.freeStorageGb}GB)`}
+                          ? `الباقات (${planStorageLabel})`
+                          : `Plans (${planStorageLabel})`}
                       </span>
                     </button>
 
@@ -1704,7 +1723,7 @@ export function DashboardShell() {
                   className="h-8 px-3 rounded-full bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-amber-500/20 cursor-pointer"
                 >
                   <Crown className="w-3.5 h-3.5" />
-                  <span>{locale === "ar" ? `الباقات (${cloudSnapshot.config.freeStorageGb}GB)` : `Plans (${cloudSnapshot.config.freeStorageGb}GB)`}</span>
+                  <span>{locale === "ar" ? `الباقات (${planStorageLabel})` : `Plans (${planStorageLabel})`}</span>
                 </button>
               </div>
             )}

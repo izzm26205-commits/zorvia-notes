@@ -5,11 +5,16 @@ import { persist, createJSONStorage } from "zustand/middleware";
 import {
   buildDefaultUserProfile,
   getActiveUserProfile,
+  getCurrentOwnerUserId,
+  getScopedStorageKey,
   GOOGLE_DRIVE_FILE_SCOPE,
+  resolveOwnerUserId,
+  setCurrentOwnerUserId,
   upsertActiveUserProfile,
   type PlanType,
   type UserProfileRecord,
 } from "@/lib/db/zorviaDb";
+import { calculateStorageUsage } from "@/lib/db/workspaceService";
 import {
   markExplicitSignOut,
   readPersistedAuthSession,
@@ -275,6 +280,75 @@ function applyAuthoritativeEntitlements(
   };
 }
 
+const ACCOUNT_PREFS_BASE_KEY = "zorvia_account_prefs_v1";
+
+interface AccountScopedPrefs {
+  sortBy?: SortOrder;
+  viewMode?: LibraryViewMode;
+  activeEditorTool?: EditorTool;
+  activePenId?: string;
+  activeHighlighterId?: string;
+  activeColor?: string;
+  activeHighlighterColor?: string;
+  brushOverrides?: Record<string, BrushOverrideSettings>;
+  eraserMode?: EraserMode;
+  eraserSizeMm?: number;
+  handEraseMode?: boolean;
+  handEraseThresholdPx?: number;
+  paperEdgeToEdge?: boolean;
+  floatingPenEnabled?: boolean;
+  floatingCalcEnabled?: boolean;
+  toolbarDockPosition?: ToolbarDockPosition;
+  recentColors?: string[];
+  expandedFolderIds?: string[];
+}
+
+function saveAccountScopedPrefs(ownerId: string, state: AppState) {
+  if (typeof window === "undefined" || !ownerId) return;
+  try {
+    const snapshot: AccountScopedPrefs = {
+      sortBy: state.sortBy,
+      viewMode: state.viewMode,
+      activeEditorTool: state.activeEditorTool,
+      activePenId: state.activePenId,
+      activeHighlighterId: state.activeHighlighterId,
+      activeColor: state.activeColor,
+      activeHighlighterColor: state.activeHighlighterColor,
+      brushOverrides: state.brushOverrides,
+      eraserMode: state.eraserMode,
+      eraserSizeMm: state.eraserSizeMm,
+      handEraseMode: state.handEraseMode,
+      handEraseThresholdPx: state.handEraseThresholdPx,
+      paperEdgeToEdge: state.paperEdgeToEdge,
+      floatingPenEnabled: state.floatingPenEnabled,
+      floatingCalcEnabled: state.floatingCalcEnabled,
+      toolbarDockPosition: state.toolbarDockPosition,
+      recentColors: state.recentColors,
+      expandedFolderIds: state.expandedFolderIds,
+    };
+    window.localStorage.setItem(
+      getScopedStorageKey(ACCOUNT_PREFS_BASE_KEY, ownerId),
+      JSON.stringify(snapshot)
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function loadAccountScopedPrefs(ownerId: string): Partial<AccountScopedPrefs> {
+  if (typeof window === "undefined" || !ownerId) return {};
+  try {
+    const raw = window.localStorage.getItem(
+      getScopedStorageKey(ACCOUNT_PREFS_BASE_KEY, ownerId)
+    );
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<AccountScopedPrefs>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
@@ -405,12 +479,17 @@ export const useAppStore = create<AppState>()(
         }
       },
       syncEntitlementsFromCloud: async () => {
-        const existing =
-          (await getActiveUserProfile()) ??
-          get().userProfile ??
-          buildDefaultUserProfile();
+        const current = get().userProfile;
+        const existing = (await getActiveUserProfile()) ?? current;
+        if (!existing || !get().isAuthenticated) return;
+        const ownerId = resolveOwnerUserId(existing);
+        setCurrentOwnerUserId(ownerId);
         const enforced = applyAuthoritativeEntitlements(existing);
-        const updated = await upsertActiveUserProfile(enforced);
+        const stats = await calculateStorageUsage(enforced.storage_limit_gb, ownerId);
+        const updated = await upsertActiveUserProfile({
+          ...enforced,
+          storage_used_bytes: stats.usedBytes,
+        });
         set({ userProfile: updated });
       },
 
@@ -502,11 +581,15 @@ export const useAppStore = create<AppState>()(
 
         // Respect explicit manual sign-out above everything else
         if (vaultSession?.explicitSignOut === true) {
+          setCurrentOwnerUserId(null);
           if (isAuthenticated) {
             set({ isAuthenticated: false });
           }
           set({
-            userProfile: profile,
+            userProfile: null,
+            activeFolderId: null,
+            expandedFolderIds: [],
+            searchQuery: "",
             appStage: hasCompletedOnboarding ? "auth" : "onboarding",
           });
           return;
@@ -549,7 +632,17 @@ export const useAppStore = create<AppState>()(
             clearLegacyOwnerSessionFlag();
           }
 
-          const saved = await upsertActiveUserProfile(mergedProfile);
+          const ownerId = resolveOwnerUserId(mergedProfile);
+          setCurrentOwnerUserId(ownerId);
+          const ownStorage = await calculateStorageUsage(
+            mergedProfile.storage_limit_gb,
+            ownerId
+          );
+          const saved = await upsertActiveUserProfile({
+            ...mergedProfile,
+            storage_used_bytes: ownStorage.usedBytes,
+          });
+
           if (saved.email && saved.authMode !== "guest") {
             void syncUserHeartbeat({
               email: saved.email,
@@ -579,19 +672,24 @@ export const useAppStore = create<AppState>()(
             });
           }
 
+          const scopedPrefs = loadAccountScopedPrefs(ownerId);
           set({
+            ...scopedPrefs,
             userProfile: saved,
             hasCompletedOnboarding: true,
             isAuthenticated: true,
             appStage: "dashboard",
+            activeFolderId: null,
+            searchQuery: "",
           });
           return;
         }
 
+        setCurrentOwnerUserId(null);
         if (!hasCompletedOnboarding) {
-          set({ userProfile: profile, appStage: "onboarding" });
+          set({ userProfile: null, appStage: "onboarding" });
         } else {
-          set({ userProfile: profile, appStage: "auth" });
+          set({ userProfile: null, appStage: "auth" });
         }
       },
 
@@ -604,56 +702,70 @@ export const useAppStore = create<AppState>()(
       },
 
       continueAsGuest: async (displayName) => {
+        const prevState = get();
+        if (prevState.isAuthenticated && prevState.userProfile) {
+          saveAccountScopedPrefs(resolveOwnerUserId(prevState.userProfile), prevState);
+        }
         const now = Date.now();
-        const existing = await getActiveUserProfile();
         clearLegacyOwnerSessionFlag();
-        const rawGuest = existing
-          ? {
-              ...existing,
-              authMode: "guest" as const,
-              email: null,
-              displayName:
-                displayName?.trim() ||
-                existing.displayName ||
-                (get().locale === "ar" ? "مستكشف محلي" : "Guest Explorer"),
-              sessionActive: true,
-              lastLoginAt: now,
-            }
-          : buildDefaultUserProfile({
-              authMode: "guest",
-              displayName:
-                displayName?.trim() ||
-                (get().locale === "ar" ? "مستكشف محلي" : "Guest Explorer"),
-              sessionActive: true,
-              lastLoginAt: now,
-            });
-        const profile = await upsertActiveUserProfile(
-          applyAuthoritativeEntitlements(rawGuest)
+        // Always start a clean isolated guest profile — never inherit a previous user's identity or Drive link
+        const guestBase = buildDefaultUserProfile({
+          authMode: "guest",
+          email: null,
+          avatarUrl: null,
+          googleSub: null,
+          googleDriveLinked: false,
+          googleDriveEmail: null,
+          googleScopes: [],
+          googleTokenExpiresAt: null,
+          emailVerified: false,
+          displayName:
+            displayName?.trim() ||
+            (get().locale === "ar" ? "مستكشف محلي" : "Guest Explorer"),
+          sessionActive: true,
+          lastLoginAt: now,
+        });
+        const guestOwnerId = resolveOwnerUserId(guestBase);
+        setCurrentOwnerUserId(guestOwnerId);
+        const entGuest = applyAuthoritativeEntitlements(guestBase);
+        const guestStorage = await calculateStorageUsage(
+          entGuest.storage_limit_gb,
+          guestOwnerId
         );
+        const profile = await upsertActiveUserProfile({
+          ...entGuest,
+          storage_used_bytes: guestStorage.usedBytes,
+        });
 
         await writePersistedAuthSession({
           sessionActive: true,
           explicitSignOut: false,
-          authMode: profile.authMode,
-          email: profile.email,
+          authMode: "guest",
+          email: null,
           displayName: profile.displayName,
-          avatarUrl: profile.avatarUrl,
-          googleSub: profile.googleSub ?? null,
-          googleDriveLinked: profile.googleDriveLinked,
-          googleDriveEmail: profile.googleDriveEmail,
-          googleScopes: profile.googleScopes,
-          googleTokenExpiresAt: profile.googleTokenExpiresAt ?? null,
-          emailVerified: Boolean(profile.emailVerified),
+          avatarUrl: null,
+          googleSub: null,
+          googleDriveLinked: false,
+          googleDriveEmail: null,
+          googleScopes: [],
+          googleTokenExpiresAt: null,
+          emailVerified: false,
           lastLoginAt: now,
           updatedAt: now,
         });
 
+        const scopedPrefs = loadAccountScopedPrefs(guestOwnerId);
         set({
+          ...scopedPrefs,
           userProfile: profile,
           hasCompletedOnboarding: true,
           isAuthenticated: true,
           appStage: "dashboard",
           activeSection: "home",
+          activeFolderId: null,
+          expandedFolderIds: scopedPrefs.expandedFolderIds ?? [],
+          searchQuery: "",
+          sidebarOpen: false,
         });
       },
 
@@ -666,10 +778,15 @@ export const useAppStore = create<AppState>()(
         scopes,
         emailVerified,
       }) => {
+        const prevState = get();
+        if (prevState.isAuthenticated && prevState.userProfile) {
+          saveAccountScopedPrefs(resolveOwnerUserId(prevState.userProfile), prevState);
+        }
         const now = Date.now();
         const cleanEmail = email.trim().toLowerCase();
         const existing = await getActiveUserProfile();
-        const base = existing ?? buildDefaultUserProfile();
+        const isSameUser = existing?.email?.trim().toLowerCase() === cleanEmail;
+        const base = isSameUser && existing ? existing : buildDefaultUserProfile();
         const resolvedScopes =
           scopes && scopes.length > 0
             ? scopes
@@ -679,24 +796,38 @@ export const useAppStore = create<AppState>()(
         if (!ownerLogin) {
           clearLegacyOwnerSessionFlag();
         }
-        const profile = await upsertActiveUserProfile(
-          applyAuthoritativeEntitlements({
-            ...base,
-            authMode: "google",
-            email: cleanEmail,
-            displayName: displayName.trim() || cleanEmail.split("@")[0],
-            avatarUrl: avatarUrl ?? null,
-            googleSub: googleSub ?? base.googleSub ?? null,
-            googleDriveLinked: true,
-            googleDriveEmail: cleanEmail,
-            googleScopes: resolvedScopes,
-            googleTokenExpiresAt: expiresAt ?? null,
-            emailVerified: emailVerified ?? true,
-            sessionActive: true,
-            lastLoginAt: now,
-            lastCloudSyncAt: now,
-          })
+
+        const nextOwnerId = resolveOwnerUserId({
+          authMode: "google",
+          email: cleanEmail,
+          googleSub: googleSub ?? base.googleSub ?? null,
+        });
+        setCurrentOwnerUserId(nextOwnerId);
+
+        const rawProfile = applyAuthoritativeEntitlements({
+          ...base,
+          authMode: "google",
+          email: cleanEmail,
+          displayName: displayName.trim() || cleanEmail.split("@")[0],
+          avatarUrl: avatarUrl ?? null,
+          googleSub: googleSub ?? base.googleSub ?? null,
+          googleDriveLinked: true,
+          googleDriveEmail: cleanEmail,
+          googleScopes: resolvedScopes,
+          googleTokenExpiresAt: expiresAt ?? null,
+          emailVerified: emailVerified ?? true,
+          sessionActive: true,
+          lastLoginAt: now,
+          lastCloudSyncAt: now,
+        });
+        const ownStorage = await calculateStorageUsage(
+          rawProfile.storage_limit_gb,
+          nextOwnerId
         );
+        const profile = await upsertActiveUserProfile({
+          ...rawProfile,
+          storage_used_bytes: ownStorage.usedBytes,
+        });
         void syncUserHeartbeat({
           email: cleanEmail,
           name: ownerLogin ? "المالك (Zorvia Owner)" : profile.displayName,
@@ -721,48 +852,78 @@ export const useAppStore = create<AppState>()(
           updatedAt: now,
         });
 
+        const scopedPrefs = loadAccountScopedPrefs(nextOwnerId);
         set({
+          ...scopedPrefs,
           userProfile: profile,
           hasCompletedOnboarding: true,
           isAuthenticated: true,
           appStage: "dashboard",
           activeSection: "home",
+          activeFolderId: null,
+          expandedFolderIds: scopedPrefs.expandedFolderIds ?? [],
+          searchQuery: "",
+          sidebarOpen: false,
         });
       },
 
       signInWithEmail: async (email, mode, displayName, emailVerified) => {
+        const prevState = get();
+        if (prevState.isAuthenticated && prevState.userProfile) {
+          saveAccountScopedPrefs(resolveOwnerUserId(prevState.userProfile), prevState);
+        }
         const now = Date.now();
         const cleanEmail = email.trim().toLowerCase();
         const existing = await getActiveUserProfile();
-        const base = existing ?? buildDefaultUserProfile();
+        const isSameUser = existing?.email?.trim().toLowerCase() === cleanEmail;
+        // Start from a completely clean profile when switching to a different account
+        const base = isSameUser && existing ? existing : buildDefaultUserProfile();
         const derivedName =
           displayName?.trim() ||
           cleanEmail.split("@")[0]?.replace(/[._-]/g, " ") ||
           "Zorvia Member";
 
-        const isSameUser = existing?.email?.toLowerCase() === cleanEmail;
         const ownerLogin = isOwnerEmail(cleanEmail);
         if (!ownerLogin) {
           clearLegacyOwnerSessionFlag();
         }
-        const profile = await upsertActiveUserProfile(
-          applyAuthoritativeEntitlements({
-            ...base,
-            authMode: "email",
-            email: cleanEmail,
-            displayName:
-              mode === "signup"
-                ? derivedName
-                : isSameUser
-                  ? existing.displayName || derivedName
-                  : derivedName,
-            avatarUrl: isSameUser ? existing.avatarUrl : null,
-            emailVerified:
-              emailVerified ?? (isSameUser ? existing.emailVerified : true),
-            sessionActive: true,
-            lastLoginAt: now,
-          })
+
+        const nextOwnerId = resolveOwnerUserId({
+          authMode: "email",
+          email: cleanEmail,
+          googleSub: isSameUser ? base.googleSub : null,
+        });
+        setCurrentOwnerUserId(nextOwnerId);
+
+        const rawProfile = applyAuthoritativeEntitlements({
+          ...base,
+          authMode: "email",
+          email: cleanEmail,
+          displayName:
+            mode === "signup"
+              ? derivedName
+              : isSameUser
+                ? base.displayName || derivedName
+                : derivedName,
+          avatarUrl: isSameUser ? base.avatarUrl : null,
+          googleSub: isSameUser ? base.googleSub ?? null : null,
+          googleDriveLinked: isSameUser ? Boolean(base.googleDriveLinked) : false,
+          googleDriveEmail: isSameUser ? base.googleDriveEmail : null,
+          googleScopes: isSameUser ? base.googleScopes : [],
+          googleTokenExpiresAt: isSameUser ? base.googleTokenExpiresAt ?? null : null,
+          emailVerified:
+            emailVerified ?? (isSameUser ? base.emailVerified : true),
+          sessionActive: true,
+          lastLoginAt: now,
+        });
+        const ownStorage = await calculateStorageUsage(
+          rawProfile.storage_limit_gb,
+          nextOwnerId
         );
+        const profile = await upsertActiveUserProfile({
+          ...rawProfile,
+          storage_used_bytes: ownStorage.usedBytes,
+        });
         void syncUserHeartbeat({
           email: cleanEmail,
           name: ownerLogin ? "المالك (Zorvia Owner)" : profile.displayName,
@@ -787,12 +948,18 @@ export const useAppStore = create<AppState>()(
           updatedAt: now,
         });
 
+        const scopedPrefs = loadAccountScopedPrefs(nextOwnerId);
         set({
+          ...scopedPrefs,
           userProfile: profile,
           hasCompletedOnboarding: true,
           isAuthenticated: true,
           appStage: "dashboard",
           activeSection: "home",
+          activeFolderId: null,
+          expandedFolderIds: scopedPrefs.expandedFolderIds ?? [],
+          searchQuery: "",
+          sidebarOpen: false,
         });
       },
 
@@ -827,6 +994,8 @@ export const useAppStore = create<AppState>()(
           lastCloudSyncAt: now,
           sessionActive: true,
         });
+
+        setCurrentOwnerUserId(resolveOwnerUserId(profile));
 
         await writePersistedAuthSession({
           sessionActive: true,
@@ -878,7 +1047,14 @@ export const useAppStore = create<AppState>()(
       },
 
       signOut: async () => {
+        const prevState = get();
+        if (prevState.userProfile) {
+          saveAccountScopedPrefs(resolveOwnerUserId(prevState.userProfile), prevState);
+        } else {
+          saveAccountScopedPrefs(getCurrentOwnerUserId(), prevState);
+        }
         clearLegacyOwnerSessionFlag();
+        setCurrentOwnerUserId(null);
         const existing = await getActiveUserProfile();
         if (existing) {
           await upsertActiveUserProfile({
@@ -889,10 +1065,15 @@ export const useAppStore = create<AppState>()(
         }
         await markExplicitSignOut();
         set({
+          userProfile: null,
           isAuthenticated: false,
           appStage: "auth",
           activeSection: "home",
+          activeFolderId: null,
+          expandedFolderIds: [],
+          searchQuery: "",
           sidebarOpen: false,
+          statusToast: null,
         });
       },
     }),

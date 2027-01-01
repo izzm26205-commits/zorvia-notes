@@ -45,3 +45,39 @@ export function planTypeToTelemetryTier(
   if (plan === "VIP") return "VIP";
   return "FREE";
 }
+
+export function formatPlanStorageLabel(params: {
+  planType?: PlanType | string | null;
+  storageLimitGb?: number | null;
+  isOwner?: boolean;
+  locale: "en" | "ar";
+}): string {
+  const { planType, storageLimitGb, isOwner, locale } = params;
+  const isAr = locale === "ar";
+  if (isOwner || planType === "VIP_UNLIMITED" || planType === "VIP UNLIMITED") {
+    return isAr ? "غير محدود" : "Unlimited";
+  }
+  if (planType === "VIP") {
+    const gb = typeof storageLimitGb === "number" && storageLimitGb > 0 ? storageLimitGb : 100;
+    return `${gb}GB`;
+  }
+  const gb = typeof storageLimitGb === "number" && storageLimitGb > 0 ? storageLimitGb : 10;
+  return `${gb}GB`;
+}
+
+export function formatPlanTierName(params: {
+  planType?: PlanType | string | null;
+  isOwner?: boolean;
+  locale: "en" | "ar";
+}): string {
+  const { planType, isOwner, locale } = params;
+  const isAr = locale === "ar";
+  if (isOwner) return isAr ? "حساب المالك · غير محدود" : "Owner · Unlimited";
+  if (planType === "VIP_UNLIMITED" || planType === "VIP UNLIMITED") {
+    return isAr ? "باقة VIP غير محدود" : "VIP Unlimited";
+  }
+  if (planType === "VIP") {
+    return isAr ? "عضوية VIP" : "VIP Member";
+  }
+  return isAr ? "العضوية المجانية" : "Free Member";
+}

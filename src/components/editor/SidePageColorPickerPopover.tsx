@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { Check, Palette, Plus, X } from "lucide-react";
+import { getScopedStorageKey } from "@/lib/db/zorviaDb";
 import { isDarkPaperColor } from "@/lib/templates/paperTemplates";
 
 export interface SidePageColorPreset {
@@ -35,8 +36,12 @@ export function readLastSidePagePrefs(): { color: string; templateId: string } {
     return { color: "#FDF6E3", templateId: "lined" };
   }
   try {
-    const savedColor = window.localStorage.getItem(LAST_SIDE_PAGE_COLOR_KEY);
-    const savedTpl = window.localStorage.getItem(LAST_SIDE_PAGE_TEMPLATE_KEY);
+    const savedColor = window.localStorage.getItem(
+      getScopedStorageKey(LAST_SIDE_PAGE_COLOR_KEY)
+    );
+    const savedTpl = window.localStorage.getItem(
+      getScopedStorageKey(LAST_SIDE_PAGE_TEMPLATE_KEY)
+    );
     return {
       color:
         savedColor && /^#[0-9a-fA-F]{6}$/.test(savedColor)
@@ -55,8 +60,14 @@ export function readLastSidePagePrefs(): { color: string; templateId: string } {
 export function saveLastSidePagePrefs(color: string, templateId: string): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(LAST_SIDE_PAGE_COLOR_KEY, color.toUpperCase());
-    window.localStorage.setItem(LAST_SIDE_PAGE_TEMPLATE_KEY, templateId);
+    window.localStorage.setItem(
+      getScopedStorageKey(LAST_SIDE_PAGE_COLOR_KEY),
+      color.toUpperCase()
+    );
+    window.localStorage.setItem(
+      getScopedStorageKey(LAST_SIDE_PAGE_TEMPLATE_KEY),
+      templateId
+    );
   } catch {
     // ignore storage errors
   }

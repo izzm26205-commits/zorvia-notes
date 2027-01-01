@@ -1,4 +1,5 @@
 import {
+  getCurrentOwnerUserId,
   getZorviaDb,
   type ColorPaletteRecord,
   type FavoriteColorRecord,
@@ -26,15 +27,21 @@ function scheduleStorageSync() {
 
 export async function getPageStrokes(pageId: string): Promise<StrokeRecord[]> {
   const db = getZorviaDb();
-  const strokes = await db.strokes.where("pageId").equals(pageId).toArray();
+  const ownerId = getCurrentOwnerUserId();
+  const strokes = await db.strokes
+    .where("pageId")
+    .equals(pageId)
+    .filter((s) => (s.ownerUserId ?? ownerId) === ownerId)
+    .toArray();
   return strokes.sort((a, b) => a.createdAt - b.createdAt);
 }
 
 export async function saveStroke(stroke: StrokeRecord): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const now = Date.now();
   await db.transaction("rw", db.strokes, db.pages, db.notebooks, async () => {
-    await db.strokes.put(stroke);
+    await db.strokes.put({ ...stroke, ownerUserId: stroke.ownerUserId || ownerId });
     await db.pages.update(stroke.pageId, { updatedAt: now });
     await db.notebooks.update(stroke.notebookId, { updatedAt: now });
   });
@@ -49,13 +56,16 @@ export async function applyStrokeDelta(
 ): Promise<void> {
   if (deletedIds.length === 0 && upsertedStrokes.length === 0) return;
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const now = Date.now();
   await db.transaction("rw", db.strokes, db.pages, db.notebooks, async () => {
     if (deletedIds.length > 0) {
       await db.strokes.bulkDelete(deletedIds);
     }
     if (upsertedStrokes.length > 0) {
-      await db.strokes.bulkPut(upsertedStrokes);
+      await db.strokes.bulkPut(
+        upsertedStrokes.map((s) => ({ ...s, ownerUserId: s.ownerUserId || ownerId }))
+      );
     }
     await db.pages.update(pageId, { updatedAt: now });
     await db.notebooks.update(notebookId, { updatedAt: now });
@@ -69,11 +79,14 @@ export async function replacePageStrokes(
   strokes: StrokeRecord[]
 ): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const now = Date.now();
   await db.transaction("rw", db.strokes, db.pages, db.notebooks, async () => {
     await db.strokes.where("pageId").equals(pageId).delete();
     if (strokes.length > 0) {
-      await db.strokes.bulkPut(strokes);
+      await db.strokes.bulkPut(
+        strokes.map((s) => ({ ...s, ownerUserId: s.ownerUserId || ownerId }))
+      );
     }
     await db.pages.update(pageId, { updatedAt: now });
     await db.notebooks.update(notebookId, { updatedAt: now });

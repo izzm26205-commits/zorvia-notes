@@ -1,4 +1,5 @@
 import {
+  getCurrentOwnerUserId,
   getZorviaDb,
   TRASH_RETENTION_DAYS,
   TRASH_RETENTION_MS,
@@ -76,12 +77,16 @@ export async function createFolder(input: {
   parentId?: string | null;
 }): Promise<FolderRecord> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const now = Date.now();
   const siblings = await db.folders
+    .where("ownerUserId")
+    .equals(ownerId)
     .filter((f) => f.parentId === (input.parentId ?? null))
     .toArray();
   const folder: FolderRecord = {
     id: genId("fld"),
+    ownerUserId: ownerId,
     name: input.name.trim(),
     color: input.color,
     icon: input.icon ?? "folder",
@@ -99,11 +104,12 @@ export async function updateFolder(
   patch: Partial<Pick<FolderRecord, "name" | "color" | "icon" | "parentId">>
 ): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const existing = await db.folders.get(id);
-  if (!existing) return;
+  if (!existing || (existing.ownerUserId && existing.ownerUserId !== ownerId)) return;
 
   if (patch.parentId !== undefined && patch.parentId !== existing.parentId) {
-    const allFolders = await db.folders.toArray();
+    const allFolders = await db.folders.where("ownerUserId").equals(ownerId).toArray();
     if (wouldCreateFolderCycle(id, patch.parentId, allFolders)) {
       throw new Error("Cannot move a folder inside itself or its subfolder.");
     }
@@ -121,16 +127,19 @@ export async function deleteFolder(
   mode: "trash-contents" | "move-to-parent" = "move-to-parent"
 ): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const now = Date.now();
   await db.transaction("rw", db.folders, db.notebooks, async () => {
     const folder = await db.folders.get(id);
-    if (!folder) return;
-    const allFolders = await db.folders.toArray();
+    if (!folder || (folder.ownerUserId && folder.ownerUserId !== ownerId)) return;
+    const allFolders = await db.folders.where("ownerUserId").equals(ownerId).toArray();
 
     if (mode === "trash-contents") {
       const descendants = getFolderDescendantIds(id, allFolders);
       descendants.add(id);
       const affectedNotebooks = await db.notebooks
+        .where("ownerUserId")
+        .equals(ownerId)
         .filter((nb) => nb.folderId !== null && descendants.has(nb.folderId))
         .toArray();
       await Promise.all(
@@ -149,6 +158,7 @@ export async function deleteFolder(
       const childNotebooks = await db.notebooks
         .where("folderId")
         .equals(id)
+        .filter((nb) => (nb.ownerUserId ?? ownerId) === ownerId)
         .toArray();
       await Promise.all([
         ...childFolders.map((cf) =>
@@ -183,6 +193,7 @@ export async function createNotebook(input: {
   initialTextContent?: string;
 }): Promise<{ notebook: NotebookRecord; firstPage: PageRecord }> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const now = Date.now();
   const cover = getCoverById(input.coverDesignId);
   const orientation = input.orientation ?? "landscape";
@@ -194,6 +205,7 @@ export async function createNotebook(input: {
 
   const notebook: NotebookRecord = {
     id: notebookId,
+    ownerUserId: ownerId,
     title: input.title.trim() || "Untitled Notebook",
     subjectTag: input.subjectTag?.trim() ?? "",
     folderId: input.folderId ?? null,
@@ -216,6 +228,7 @@ export async function createNotebook(input: {
 
   const firstPage: PageRecord = {
     id: pageId,
+    ownerUserId: ownerId,
     notebookId,
     pageNumber: 1,
     templateId: input.templateId,
@@ -303,8 +316,9 @@ export async function updateNotebook(
   >
 ): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const existing = await db.notebooks.get(id);
-  if (!existing) return;
+  if (!existing || (existing.ownerUserId && existing.ownerUserId !== ownerId)) return;
 
   const updates: Partial<NotebookRecord> = {
     ...patch,
@@ -322,8 +336,9 @@ export async function updateNotebook(
 
 export async function toggleNotebookFavorite(id: string): Promise<boolean> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const nb = await db.notebooks.get(id);
-  if (!nb) return false;
+  if (!nb || (nb.ownerUserId && nb.ownerUserId !== ownerId)) return false;
   const next = !nb.isFavorite;
   await db.notebooks.update(id, { isFavorite: next, updatedAt: Date.now() });
   return next;
@@ -331,8 +346,9 @@ export async function toggleNotebookFavorite(id: string): Promise<boolean> {
 
 export async function touchNotebookOpened(id: string): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const nb = await db.notebooks.get(id);
-  if (!nb) return;
+  if (!nb || (nb.ownerUserId && nb.ownerUserId !== ownerId)) return;
   await db.notebooks.update(id, { lastOpenedAt: Date.now() });
 }
 
@@ -352,8 +368,9 @@ export async function saveNotebookViewState(
   }
 ): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const nb = await db.notebooks.get(id);
-  if (!nb) return;
+  if (!nb || (nb.ownerUserId && nb.ownerUserId !== ownerId)) return;
   await db.notebooks.update(id, state);
 }
 
@@ -362,6 +379,9 @@ export async function moveNotebookToFolder(
   folderId: string | null
 ): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
+  const nb = await db.notebooks.get(id);
+  if (!nb || (nb.ownerUserId && nb.ownerUserId !== ownerId)) return;
   await db.notebooks.update(id, {
     folderId,
     isTrashed: false,
@@ -375,8 +395,9 @@ export async function duplicateNotebook(
   copySuffix = "(Copy)"
 ): Promise<NotebookRecord | null> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const source = await db.notebooks.get(id);
-  if (!source) return null;
+  if (!source || (source.ownerUserId && source.ownerUserId !== ownerId)) return null;
 
   const now = Date.now();
   const newNotebookId = genId("nb");
@@ -394,6 +415,7 @@ export async function duplicateNotebook(
     return {
       ...doc,
       id: newPdfId,
+      ownerUserId: ownerId,
       notebookId: newNotebookId,
       createdAt: now,
       updatedAt: now,
@@ -407,6 +429,7 @@ export async function duplicateNotebook(
     return {
       ...pg,
       id: newPgId,
+      ownerUserId: ownerId,
       notebookId: newNotebookId,
       pdfDocId: pg.pdfDocId ? (pdfIdMap.get(pg.pdfDocId) ?? pg.pdfDocId) : undefined,
       pageNumber: idx + 1,
@@ -420,6 +443,7 @@ export async function duplicateNotebook(
     .map((s) => ({
       ...s,
       id: genId("str"),
+      ownerUserId: ownerId,
       pageId: pageIdMap.get(s.pageId)!,
       notebookId: newNotebookId,
       createdAt: now,
@@ -428,6 +452,7 @@ export async function duplicateNotebook(
   const clonedNotebook: NotebookRecord = {
     ...source,
     id: newNotebookId,
+    ownerUserId: ownerId,
     title: `${source.title} ${copySuffix}`,
     sourcePdfDocId: source.sourcePdfDocId
       ? (pdfIdMap.get(source.sourcePdfDocId) ?? undefined)
@@ -463,6 +488,7 @@ export async function duplicateNotebook(
         );
         await db.pages.put({
           id: genId("pg"),
+          ownerUserId: ownerId,
           notebookId: newNotebookId,
           pageNumber: 1,
           pageType: "blank",
@@ -492,6 +518,9 @@ export async function duplicateNotebook(
 
 export async function trashNotebook(id: string): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
+  const nb = await db.notebooks.get(id);
+  if (!nb || (nb.ownerUserId && nb.ownerUserId !== ownerId)) return;
   const now = Date.now();
   await db.notebooks.update(id, {
     isTrashed: true,
@@ -502,12 +531,13 @@ export async function trashNotebook(id: string): Promise<void> {
 
 export async function restoreNotebook(id: string): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const nb = await db.notebooks.get(id);
-  if (!nb) return;
+  if (!nb || (nb.ownerUserId && nb.ownerUserId !== ownerId)) return;
   let targetFolderId = nb.folderId;
   if (targetFolderId) {
     const folder = await db.folders.get(targetFolderId);
-    if (!folder) targetFolderId = null;
+    if (!folder || (folder.ownerUserId && folder.ownerUserId !== ownerId)) targetFolderId = null;
   }
   await db.notebooks.update(id, {
     isTrashed: false,
@@ -519,6 +549,9 @@ export async function restoreNotebook(id: string): Promise<void> {
 
 export async function deleteNotebookPermanently(id: string): Promise<void> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
+  const nb = await db.notebooks.get(id);
+  if (!nb || (nb.ownerUserId && nb.ownerUserId !== ownerId)) return;
   await db.transaction(
     "rw",
     [db.notebooks, db.pages, db.strokes, db.pdfDocuments, db.audioRecordings],
@@ -535,7 +568,12 @@ export async function deleteNotebookPermanently(id: string): Promise<void> {
 
 export async function emptyTrash(): Promise<number> {
   const db = getZorviaDb();
-  const trashed = await db.notebooks.filter((nb) => nb.isTrashed).toArray();
+  const ownerId = getCurrentOwnerUserId();
+  const trashed = await db.notebooks
+    .where("ownerUserId")
+    .equals(ownerId)
+    .filter((nb) => nb.isTrashed)
+    .toArray();
   for (const nb of trashed) {
     await deleteNotebookPermanently(nb.id);
   }
@@ -544,8 +582,11 @@ export async function emptyTrash(): Promise<number> {
 
 export async function purgeExpiredTrash(): Promise<number> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const cutoff = Date.now() - TRASH_RETENTION_MS;
   const expired = await db.notebooks
+    .where("ownerUserId")
+    .equals(ownerId)
     .filter(
       (nb) =>
         nb.isTrashed &&
@@ -577,6 +618,9 @@ export async function getNotebookPages(
   notebookId: string
 ): Promise<PageRecord[]> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
+  const nb = await db.notebooks.get(notebookId);
+  if (!nb || (nb.ownerUserId && nb.ownerUserId !== ownerId)) return [];
   const pages = await db.pages
     .where("notebookId")
     .equals(notebookId)
@@ -601,13 +645,16 @@ export async function createPage(input: {
   insertAfterPageNumber?: number;
 }): Promise<PageRecord> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const now = Date.now();
 
   let createdPage!: PageRecord;
 
   await db.transaction("rw", db.notebooks, db.pages, async () => {
     const nb = await db.notebooks.get(input.notebookId);
-    if (!nb) throw new Error("Notebook not found");
+    if (!nb || (nb.ownerUserId && nb.ownerUserId !== ownerId)) {
+      throw new Error("Notebook not found");
+    }
 
     const existingPages = await db.pages
       .where("notebookId")
@@ -631,6 +678,7 @@ export async function createPage(input: {
 
     createdPage = {
       id: genId("pg"),
+      ownerUserId: ownerId,
       notebookId: input.notebookId,
       pageNumber: insertIndex + 1,
       pageType: resolvedType,
@@ -830,8 +878,9 @@ export async function togglePageBookmark(
 
 export async function duplicatePage(pageId: string): Promise<PageRecord | null> {
   const db = getZorviaDb();
+  const ownerId = getCurrentOwnerUserId();
   const source = await db.pages.get(pageId);
-  if (!source) return null;
+  if (!source || (source.ownerUserId && source.ownerUserId !== ownerId)) return null;
   const now = Date.now();
 
   let clone!: PageRecord;
@@ -846,6 +895,7 @@ export async function duplicatePage(pageId: string): Promise<PageRecord | null> 
     clone = {
       ...source,
       id: newPageId,
+      ownerUserId: ownerId,
       pageNumber: sourceIdx + 2,
       createdAt: now,
       updatedAt: now,
@@ -869,6 +919,7 @@ export async function duplicatePage(pageId: string): Promise<PageRecord | null> 
         strokes.map((s) => ({
           ...s,
           id: genId("str"),
+          ownerUserId: ownerId,
           pageId: newPageId,
           createdAt: now,
         }))
@@ -1108,7 +1159,8 @@ function estimateJsonBytes(data: unknown): number {
 }
 
 export async function calculateStorageUsage(
-  limitGb = 10
+  limitGb = 10,
+  ownerUserId?: string
 ): Promise<StorageBreakdown> {
   const limitBytes = limitGb * 1024 * 1024 * 1024;
   if (typeof window === "undefined") {
@@ -1125,13 +1177,14 @@ export async function calculateStorageUsage(
     };
   }
   const db = getZorviaDb();
+  const ownerId = ownerUserId?.trim().toLowerCase() || getCurrentOwnerUserId();
   const [folders, notebooks, pages, strokes, pdfDocs, audio] = await Promise.all([
-    db.folders.toArray(),
-    db.notebooks.toArray(),
-    db.pages.toArray(),
-    db.strokes.toArray(),
-    db.pdfDocuments.toArray(),
-    db.audioRecordings.toArray(),
+    db.folders.where("ownerUserId").equals(ownerId).toArray(),
+    db.notebooks.where("ownerUserId").equals(ownerId).toArray(),
+    db.pages.where("ownerUserId").equals(ownerId).toArray(),
+    db.strokes.where("ownerUserId").equals(ownerId).toArray(),
+    db.pdfDocuments.where("ownerUserId").equals(ownerId).toArray(),
+    db.audioRecordings.where("ownerUserId").equals(ownerId).toArray(),
   ]);
 
   const foldersBytes = folders.length > 0 ? estimateJsonBytes(folders) : 0;
@@ -1170,9 +1223,10 @@ export async function calculateStorageUsage(
 export async function syncStorageUsedBytes(): Promise<number> {
   try {
     const db = getZorviaDb();
+    const ownerId = getCurrentOwnerUserId();
     const profile = await db.userProfile.get("active_user");
     const limitGb = profile?.storage_limit_gb ?? 10;
-    const stats = await calculateStorageUsage(limitGb);
+    const stats = await calculateStorageUsage(limitGb, ownerId);
     if (profile) {
       await db.userProfile.update("active_user", {
         storage_used_bytes: stats.usedBytes,
