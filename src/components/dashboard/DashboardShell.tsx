@@ -14,6 +14,7 @@ import { ZorviaAiSuiteModal } from "@/components/editor/ZorviaAiSuiteModal";
 import { AiInteractiveWhiteboardModal } from "@/components/editor/AiInteractiveWhiteboardModal";
 import { BarcodeQrScannerModal } from "@/components/editor/BarcodeQrScannerModal";
 import { PdfStudioModal } from "@/components/editor/PdfStudioModal";
+import { PdfGeneratorModal } from "@/components/editor/PdfGeneratorModal";
 import { OwnerControlPanelModal } from "@/components/dashboard/OwnerControlPanelModal";
 import { SubscriptionPlansModal } from "@/components/dashboard/SubscriptionPlansModal";
 
@@ -135,6 +136,7 @@ export function DashboardShell() {
   const [dashWbOpen, setDashWbOpen] = useState(false);
   const [dashQrOpen, setDashQrOpen] = useState(false);
   const [dashPdfOpen, setDashPdfOpen] = useState(false);
+  const [dashPdfGenOpen, setDashPdfGenOpen] = useState(false);
   const [cloudTick, setCloudTick] = useState(0);
   const [dismissedBroadcastId, setDismissedBroadcastId] = useState<string | null>(null);
 
@@ -1151,10 +1153,11 @@ export function DashboardShell() {
                         label: locale === "ar" ? "إنشاء PDF ذكي" : "Create PDF",
                         sub: locale === "ar" ? "يدوياً أو بالذكاء" : "Manual or AI",
                         icon: Wand2,
+                        testId: "dashboard-open-pdf-generator-button",
                         cardTint:
                           "from-fuchsia-500/18 via-pink-500/6 to-transparent border-fuchsia-500/35 hover:border-fuchsia-400/70",
                         iconTint: "bg-fuchsia-500/18 text-fuchsia-600 dark:text-fuchsia-300",
-                        onClick: () => setDashPdfOpen(true),
+                        onClick: () => setDashPdfGenOpen(true),
                       },
                       {
                         key: "academic-ai",
@@ -1665,6 +1668,14 @@ export function DashboardShell() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setDashPdfGenOpen(true)}
+                  className="h-8 px-3 rounded-full bg-fuchsia-500/12 border border-fuchsia-500/30 text-fuchsia-700 dark:text-fuchsia-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-fuchsia-500/20 cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>{locale === "ar" ? "إنشاء PDF ذكي" : "Create PDF"}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setDashWbOpen(true)}
                   className="h-8 px-3 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-emerald-500/20 cursor-pointer"
                 >
@@ -2097,6 +2108,10 @@ export function DashboardShell() {
       />
       <BarcodeQrScannerModal open={dashQrOpen} onClose={() => setDashQrOpen(false)} />
       <PdfStudioModal open={dashPdfOpen} onClose={() => setDashPdfOpen(false)} />
+      <PdfGeneratorModal
+        open={dashPdfGenOpen}
+        onClose={() => setDashPdfGenOpen(false)}
+      />
       <UserFeedbackModal open={fbOpen} onClose={() => setFbOpen(false)} userEmail={(userProfile?.email ?? "")} />
       {isOwner && (
         <OwnerControlPanelModal
