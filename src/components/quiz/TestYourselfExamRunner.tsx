@@ -703,8 +703,16 @@ export function TestYourselfExamRunner({
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>
                   {isUiAr
-                    ? `لديك ${unansweredCount} أسئلة لم تُجب عنها بعد — يمكنك العودة لتعديلها قبل التسليم.`
-                    : `You still have ${unansweredCount} unanswered questions.`}
+                    ? unansweredCount === 1
+                      ? "لديك سؤال واحد لم تُجب عنه بعد — يمكنك العودة لتعديله قبل التسليم."
+                      : unansweredCount === 2
+                        ? "لديك سؤالان لم تُجب عنهما بعد — يمكنك العودة لتعديلهما قبل التسليم."
+                        : unansweredCount <= 10
+                          ? `لديك ${unansweredCount} أسئلة لم تُجب عنها بعد — يمكنك العودة لتعديلها قبل التسليم.`
+                          : `لديك ${unansweredCount} سؤالاً لم تُجب عنها بعد — يمكنك العودة لتعديلها قبل التسليم.`
+                    : unansweredCount === 1
+                      ? "You still have 1 unanswered question."
+                      : `You still have ${unansweredCount} unanswered questions.`}
                 </span>
               </div>
             )}
