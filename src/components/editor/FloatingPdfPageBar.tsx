@@ -9,6 +9,8 @@ import {
   EyeOff,
   FileText,
   GripVertical,
+  Minus,
+  Plus,
 } from "lucide-react";
 
 const STORAGE_POS_KEY = "zorvia_floating_pdf_bar_pos_v1";
@@ -21,6 +23,10 @@ export interface FloatingPdfPageBarProps {
   currentPage: number;
   totalPages: number;
   isRTL?: boolean;
+  zoom?: number;
+  onZoomOut?: () => void;
+  onZoomIn?: () => void;
+  onFitWidth?: () => void;
   onPrev: () => void;
   onNext: () => void;
   onJumpToPage: (pageNumber: number) => void;
@@ -101,12 +107,17 @@ export function FloatingPdfPageBar({
   currentPage,
   totalPages,
   isRTL = true,
+  zoom,
+  onZoomOut,
+  onZoomIn,
+  onFitWidth,
   onPrev,
   onNext,
   onJumpToPage,
 }: FloatingPdfPageBarProps) {
   const [mounted, setMounted] = useState(false);
   const [expanded, setExpanded] = useState(true);
+  const [isDragging, setIsDragging] = useState(false);
   const [pageDraft, setPageDraft] = useState(String(currentPage));
   const [pos, setPos] = useState<{ x: number; y: number }>({ x: 24, y: 112 });
 
@@ -128,8 +139,8 @@ export function FloatingPdfPageBar({
     const vw = window.visualViewport?.width || window.innerWidth;
     const vh = window.visualViewport?.height || window.innerHeight;
     const rect = barRef.current?.getBoundingClientRect();
-    const w = rect?.width && rect.width > 20 ? rect.width : expanded ? 360 : 120;
-    const h = rect?.height && rect.height > 20 ? rect.height : 44;
+    const w = rect?.width && rect.width > 20 ? rect.width : expanded ? 430 : 120;
+    const h = rect?.height && rect.height > 20 ? rect.height : 46;
     return {
       x: clamp(candidate.x, EDGE_MARGIN, vw - w - EDGE_MARGIN),
       y: clamp(candidate.y, TOP_SAFE_OFFSET, vh - h - EDGE_MARGIN),
@@ -154,7 +165,7 @@ export function FloatingPdfPageBar({
     });
   }, [currentPage]);
 
-  // Keep bar inside bounds when toggling expanded/collapsed or rotating tablet
+  // Keep bar inside bounds when toggling expanded/collapsed, rotating tablet, or resizing WebView
   useEffect(() => {
     if (!mounted) return;
     const reclamp = () => {
@@ -168,10 +179,12 @@ export function FloatingPdfPageBar({
     const raf = requestAnimationFrame(reclamp);
     window.addEventListener("resize", reclamp);
     window.addEventListener("orientationchange", reclamp);
+    window.visualViewport?.addEventListener("resize", reclamp);
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", reclamp);
       window.removeEventListener("orientationchange", reclamp);
+      window.visualViewport?.removeEventListener("resize", reclamp);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mounted, expanded, visible]);
@@ -181,6 +194,16 @@ export function FloatingPdfPageBar({
   const setBarExpanded = (next: boolean) => {
     setExpanded(next);
     saveStoredExpanded(next);
+  };
+
+  const resetBarPosition = () => {
+    const rect = barRef.current?.getBoundingClientRect();
+    const w = rect?.width && rect.width > 20 ? rect.width : expanded ? 430 : 120;
+    const h = rect?.height && rect.height > 20 ? rect.height : 46;
+    const next = getDefaultBarPos(w, h);
+    posRef.current = next;
+    setPos(next);
+    saveStoredBarPos(next);
   };
 
   const handleDragPointerDown = (
@@ -205,6 +228,15 @@ export function FloatingPdfPageBar({
       moved: false,
       toggleOnTap,
     };
+    setIsDragging(true);
+  };
+
+  const handleSurfacePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const target = e.target as HTMLElement | null;
+    // Allow dragging from empty bar padding or counter pill without interfering with buttons/inputs
+    if (target?.closest("button, input, form, a")) return;
+    handleDragPointerDown(e, false);
   };
 
   const handleDragPointerMove = (e: React.PointerEvent<HTMLElement>) => {
@@ -213,7 +245,7 @@ export function FloatingPdfPageBar({
     e.stopPropagation();
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
-    if (!drag.moved && Math.hypot(dx, dy) > 5) {
+    if (!drag.moved && Math.hypot(dx, dy) > 4) {
       drag.moved = true;
     }
     if (drag.moved) {
@@ -228,11 +260,12 @@ export function FloatingPdfPageBar({
     }
   };
 
-  const handleDragPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+  const finishDrag = (e: React.PointerEvent<HTMLElement>, allowTapToggle: boolean) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     e.stopPropagation();
     dragRef.current = null;
+    setIsDragging(false);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
@@ -243,7 +276,7 @@ export function FloatingPdfPageBar({
       posRef.current = finalPos;
       setPos(finalPos);
       saveStoredBarPos(finalPos);
-    } else if (drag.toggleOnTap && e.type === "pointerup") {
+    } else if (allowTapToggle && drag.toggleOnTap) {
       setBarExpanded(true);
     }
   };
@@ -267,6 +300,8 @@ export function FloatingPdfPageBar({
   const PrevIcon = isRTL ? ChevronRight : ChevronLeft;
   const NextIcon = isRTL ? ChevronLeft : ChevronRight;
   const inputWidthRem = Math.max(2.6, String(totalPages).length * 0.6 + 1.2);
+  const showZoomControls =
+    typeof zoom === "number" && Boolean(onZoomOut) && Boolean(onZoomIn);
 
   return createPortal(
     <div
@@ -274,36 +309,58 @@ export function FloatingPdfPageBar({
       data-testid="floating-pdf-page-bar"
       role="region"
       aria-label="شريط التنقل بين صفحات PDF"
-      onPointerDown={stopBubble}
-      onPointerMove={stopBubble}
-      onPointerUp={stopBubble}
-      onPointerCancel={stopBubble}
+      onPointerDown={handleSurfacePointerDown}
+      onPointerMove={(e) => {
+        if (dragRef.current) handleDragPointerMove(e);
+        else stopBubble(e);
+      }}
+      onPointerUp={(e) => {
+        if (dragRef.current) finishDrag(e, false);
+        else stopBubble(e);
+      }}
+      onPointerCancel={(e) => {
+        if (dragRef.current) finishDrag(e, false);
+        else stopBubble(e);
+      }}
+      onLostPointerCapture={(e) => {
+        if (dragRef.current) finishDrag(e, false);
+      }}
       onMouseDown={stopBubble}
       onTouchStart={stopBubble}
       onTouchMove={stopBubble}
       onTouchEnd={stopBubble}
       onWheel={stopBubble}
-      className="fixed z-[48] pointer-events-auto select-none max-w-[calc(100vw-20px)]"
+      className="fixed left-0 top-0 z-[48] pointer-events-auto select-none max-w-[calc(100vw-20px)] will-change-transform"
       style={{
-        left: `${pos.x}px`,
-        top: `${pos.y}px`,
+        transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
         touchAction: "none",
       }}
     >
       {expanded ? (
-        <div className="zorvia-glass rounded-full px-1.5 py-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.45)] border border-amber-400/35 flex items-center gap-1 sm:gap-1.5 backdrop-blur-xl">
-          {/* Drag Handle */}
+        <div
+          className={`zorvia-glass rounded-full px-1.5 py-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.45)] border flex items-center gap-1 sm:gap-1.5 backdrop-blur-xl transition-shadow ${
+            isDragging
+              ? "border-amber-400 ring-2 ring-amber-400/50 cursor-grabbing shadow-[0_20px_50px_rgba(0,0,0,0.58)]"
+              : "border-amber-400/35"
+          }`}
+        >
+          {/* Dedicated Drag Handle (double-click to re-center) */}
           <button
             type="button"
             data-testid="floating-pdf-bar-drag-handle"
             aria-label="اسحب لتحريك شريط صفحات PDF"
-            title="اسحب لتحريك الشريط في أي مكان"
+            title="اسحب لتحريك الشريط في أي مكان (نقر مزدوج لإعادة التمركز)"
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              resetBarPosition();
+            }}
             onPointerDown={(e) => handleDragPointerDown(e, false)}
             onPointerMove={handleDragPointerMove}
-            onPointerUp={handleDragPointerUp}
-            onPointerCancel={handleDragPointerUp}
+            onPointerUp={(e) => finishDrag(e, false)}
+            onPointerCancel={(e) => finishDrag(e, false)}
+            onLostPointerCapture={(e) => finishDrag(e, false)}
             style={{ touchAction: "none" }}
-            className="w-7 h-8 rounded-full flex items-center justify-center text-amber-400/85 hover:text-amber-300 hover:bg-amber-500/15 cursor-grab active:cursor-grabbing shrink-0"
+            className="w-7 h-8 rounded-full flex items-center justify-center text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 cursor-grab active:cursor-grabbing shrink-0"
           >
             <GripVertical className="w-4 h-4" />
           </button>
@@ -321,11 +378,12 @@ export function FloatingPdfPageBar({
             <span className="hidden sm:inline">السابق</span>
           </button>
 
-          {/* Current / Total Readout */}
+          {/* Current / Total Readout (also draggable!) */}
           <div
             dir="ltr"
             data-testid="floating-pdf-bar-counter"
-            className="px-2 h-8 rounded-full bg-amber-500/15 border border-amber-400/30 flex items-center gap-1 text-[11px] font-mono font-black tabular-nums text-amber-600 dark:text-amber-200 shrink-0"
+            title="اسحب لتحريك الشريط"
+            className="px-2 h-8 rounded-full bg-amber-500/15 border border-amber-400/30 flex items-center gap-1 text-[11px] font-mono font-black tabular-nums text-amber-600 dark:text-amber-200 shrink-0 cursor-grab active:cursor-grabbing"
           >
             <FileText className="w-3 h-3 shrink-0 opacity-85" />
             <span>{currentPage}</span>
@@ -369,6 +427,42 @@ export function FloatingPdfPageBar({
             <NextIcon className="w-3.5 h-3.5 shrink-0" />
           </button>
 
+          {/* Quick Zoom Controls (visible on tablets & wide screens) */}
+          {showZoomControls && (
+            <div className="hidden sm:flex items-center gap-0.5 ps-1 ms-0.5 border-s border-[var(--border-subtle)] shrink-0">
+              <button
+                type="button"
+                data-testid="floating-pdf-bar-zoom-out"
+                onClick={onZoomOut}
+                aria-label="تصغير صفحة PDF"
+                title="تصغير"
+                className="w-7 h-7 rounded-full flex items-center justify-center bg-white/8 hover:bg-amber-500/20 text-[var(--text-primary)] cursor-pointer transition-colors"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="floating-pdf-bar-zoom-reset"
+                onClick={onFitWidth}
+                dir="ltr"
+                title="ملاءمة عرض الصفحة"
+                className="h-7 px-1.5 rounded-full text-[10px] font-mono font-black tabular-nums text-amber-600 dark:text-amber-200 hover:bg-amber-500/18 cursor-pointer transition-colors"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                data-testid="floating-pdf-bar-zoom-in"
+                onClick={onZoomIn}
+                aria-label="تكبير صفحة PDF"
+                title="تكبير"
+                className="w-7 h-7 rounded-full flex items-center justify-center bg-white/8 hover:bg-amber-500/20 text-[var(--text-primary)] cursor-pointer transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Hide / Collapse Toggle */}
           <button
             type="button"
@@ -389,10 +483,13 @@ export function FloatingPdfPageBar({
           title="اضغط لإظهار شريط الصفحات أو اسحب لتحريكه"
           onPointerDown={(e) => handleDragPointerDown(e, true)}
           onPointerMove={handleDragPointerMove}
-          onPointerUp={handleDragPointerUp}
-          onPointerCancel={handleDragPointerUp}
+          onPointerUp={(e) => finishDrag(e, true)}
+          onPointerCancel={(e) => finishDrag(e, false)}
+          onLostPointerCapture={(e) => finishDrag(e, false)}
           style={{ touchAction: "none" }}
-          className="zorvia-glass h-9 px-3 rounded-full shadow-[0_10px_30px_rgba(0,0,0,0.42)] border border-amber-400/45 flex items-center gap-1.5 text-[11px] font-extrabold text-amber-600 dark:text-amber-200 cursor-grab active:cursor-grabbing hover:bg-amber-500/15 transition-colors"
+          className={`zorvia-glass h-9 px-3 rounded-full shadow-[0_10px_30px_rgba(0,0,0,0.42)] border flex items-center gap-1.5 text-[11px] font-extrabold text-amber-600 dark:text-amber-200 cursor-grab active:cursor-grabbing hover:bg-amber-500/15 transition-colors ${
+            isDragging ? "border-amber-400 ring-2 ring-amber-400/50" : "border-amber-400/45"
+          }`}
         >
           <FileText className="w-3.5 h-3.5 shrink-0" />
           <span dir="ltr" className="font-mono tabular-nums">

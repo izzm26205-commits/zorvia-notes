@@ -11,6 +11,8 @@ import {
   getPdfDocumentById,
   PdfEngineError,
   prerenderAdjacentPdfPages,
+  prunePdfPageBitmapCache,
+  prunePdfPageProxies,
   renderPdfPageToCanvas,
   storePdfPageBitmap,
 } from "@/lib/pdf/pdfEngine";
@@ -81,12 +83,13 @@ export function PdfPageRenderLayer({
     onPageDimsRef.current = onPageDimensionsDetected;
   }, [onPageDimensionsDetected]);
 
-  // Debounce zoom re-rasterization so active pinch/wheel runs at 60fps via GPU CSS transform
+  // Debounce zoom re-rasterization so active pinch/wheel runs at 60fps via GPU CSS transform,
+  // then re-renders at razor-sharp resolution matching the new zoom level (up to 4.5x)
   useEffect(() => {
-    const quantized = Math.max(0.75, Math.min(3, Math.round(zoom * 4) / 4));
+    const quantized = Math.max(0.75, Math.min(4.5, Math.round(zoom * 4) / 4));
     const timer = setTimeout(() => {
-      setSettledZoom((prev) => (Math.abs(prev - quantized) >= 0.2 ? quantized : prev));
-    }, 180);
+      setSettledZoom((prev) => (Math.abs(prev - quantized) >= 0.1 ? quantized : prev));
+    }, 140);
     return () => clearTimeout(timer);
   }, [zoom]);
 
@@ -169,7 +172,7 @@ export function PdfPageRenderLayer({
       typeof window !== "undefined"
         ? Math.min(2.5, Math.max(1, window.devicePixelRatio || 1))
         : 1;
-    const scaleMultiplier = Math.max(1.25, Math.min(3, dpr * settledZoom));
+    const scaleMultiplier = Math.max(1.25, Math.min(4.5, dpr * settledZoom));
 
     const neighbors = adjacentKey
       ? adjacentKey
@@ -179,6 +182,10 @@ export function PdfPageRenderLayer({
           .slice(0, 2)
       : [];
     const allowedSet = new Set<number>([sourcePageNum, ...neighbors]);
+
+    // Immediately evict distant pages & PDF.js internal decoded page buffers
+    prunePdfPageBitmapCache(pdfDocId, allowedSet);
+    prunePdfPageProxies(pdfDocId, allowedSet);
 
     const scheduleAdjacentPrefetch = () => {
       if (cancelled || neighbors.length === 0) return;
@@ -199,9 +206,9 @@ export function PdfPageRenderLayer({
       if (typeof window !== "undefined" && "requestIdleCallback" in window) {
         idleHandle = (window as Window & {
           requestIdleCallback: (cb: () => void, opts?: { timeout?: number }) => number;
-        }).requestIdleCallback(run, { timeout: 320 });
+        }).requestIdleCallback(run, { timeout: 260 });
       } else {
-        timeoutHandle = setTimeout(run, 80);
+        timeoutHandle = setTimeout(run, 60);
       }
     };
 
@@ -247,6 +254,7 @@ export function PdfPageRenderLayer({
 
     renderPdfPageToCanvas({
       pdfDoc,
+      pdfDocId,
       sourcePageNumber: sourcePageNum,
       canvas: scratchCanvas,
       logicalWidth: page.width,
@@ -576,6 +584,7 @@ export function PdfPageThumbnailBg({ page }: { page: PageRecord }) {
         if (!cancelled) setFailed(true);
       });
 
+    const canvas = canvasRef.current;
     return () => {
       cancelled = true;
       if (activeTask) {
@@ -584,6 +593,10 @@ export function PdfPageThumbnailBg({ page }: { page: PageRecord }) {
         } catch {
           // ignore
         }
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
       }
     };
   }, [visible, page.pdfDocId, page.pdfSourcePageNumber, page.pdfRotation, page.width, page.height]);

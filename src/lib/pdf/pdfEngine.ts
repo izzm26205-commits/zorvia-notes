@@ -14,8 +14,8 @@ import {
 } from "@/lib/db/zorviaDb";
 
 export const PDF_WORKER_SRC = "/pdf.worker.min.mjs";
-const MAX_CANVAS_DIM = 3200;
-const MAX_CANVAS_PIXELS = 8_000_000;
+const MAX_CANVAS_DIM = 4096;
+const MAX_CANVAS_PIXELS = 12_000_000;
 const LOGICAL_LONG_SIDE = 1123;
 
 export type PdfErrorKind =
@@ -169,8 +169,46 @@ export function getCachedPdfDoc(pdfDocId: string): PDFDocumentProxy | null {
   return pdfDocCache.get(pdfDocId) ?? null;
 }
 
+// Track live PDFPageProxy handles per docId so distant pages get .cleanup() immediately
+const activePageProxyMap = new Map<string, Map<number, PDFPageProxy>>();
+
+function registerPdfPageProxy(
+  pdfDocId: string,
+  pageNumber: number,
+  page: PDFPageProxy
+): void {
+  let docMap = activePageProxyMap.get(pdfDocId);
+  if (!docMap) {
+    docMap = new Map<number, PDFPageProxy>();
+    activePageProxyMap.set(pdfDocId, docMap);
+  }
+  docMap.set(pageNumber, page);
+}
+
+export function prunePdfPageProxies(
+  pdfDocId: string,
+  allowedPageNumbers?: Set<number>
+): void {
+  const docMap = activePageProxyMap.get(pdfDocId);
+  if (!docMap) return;
+  for (const [pageNum, proxy] of Array.from(docMap.entries())) {
+    if (!allowedPageNumbers || !allowedPageNumbers.has(pageNum)) {
+      docMap.delete(pageNum);
+      try {
+        proxy.cleanup();
+      } catch {
+        // ignore cleanup errors on already-destroyed proxies
+      }
+    }
+  }
+  if (docMap.size === 0) {
+    activePageProxyMap.delete(pdfDocId);
+  }
+}
+
 export function evictCachedPdfDoc(pdfDocId: string): void {
   pdfDocLoadPromises.delete(pdfDocId);
+  prunePdfPageProxies(pdfDocId);
   clearPdfPageBitmapCache(pdfDocId);
   const existing = pdfDocCache.get(pdfDocId);
   if (existing) {
@@ -246,6 +284,19 @@ export function storePdfPageBitmap(
   }
   const scaleBucket = Math.round(scaleMultiplier * 4) / 4;
   const key = buildPdfPageCacheKey(pdfDocId, sourcePageNumber, rotation, scaleMultiplier);
+
+  // Keep at most 1 sharp bitmap per (pdfDocId, page, rotation) so zooming never evicts adjacent pages
+  for (const [oldKey, oldEntry] of Array.from(renderedPageBitmapCache.entries())) {
+    if (
+      oldKey !== key &&
+      oldEntry.pdfDocId === pdfDocId &&
+      oldEntry.sourcePageNumber === sourcePageNumber &&
+      oldEntry.rotation === rotation
+    ) {
+      disposeCachedCanvas(oldEntry);
+      renderedPageBitmapCache.delete(oldKey);
+    }
+  }
 
   // Clone into dedicated cached offscreen canvas so target canvas stays isolated
   const existing = renderedPageBitmapCache.get(key);
@@ -348,6 +399,7 @@ export async function prerenderAdjacentPdfPages(options: {
 
   const allowedSet = new Set<number>([currentSourcePage, ...uniqueNeighbors]);
   prunePdfPageBitmapCache(pdfDocId, allowedSet);
+  prunePdfPageProxies(pdfDocId, allowedSet);
 
   const scratch = document.createElement("canvas");
   try {
@@ -358,6 +410,7 @@ export async function prerenderAdjacentPdfPages(options: {
       }
       const res = await renderPdfPageToCanvas({
         pdfDoc,
+        pdfDocId,
         sourcePageNumber: neighborNum,
         canvas: scratch,
         logicalWidth,
@@ -393,8 +446,9 @@ export async function openPdfDocumentFromBuffer(
   if (!rawBuffer || rawBuffer.byteLength === 0) {
     throw new PdfEngineError("empty", "ملف PDF فارغ (0 بايت).");
   }
-  // Always clone before handing to PDF.js worker because workers transfer/detach buffers!
-  const headerBytes = new Uint8Array(rawBuffer.slice(0));
+  // Zero-copy %PDF- header inspection (avoids duplicating huge 100MB+ PDF buffers!)
+  const headerLen = Math.min(rawBuffer.byteLength, 1024);
+  const headerBytes = new Uint8Array(rawBuffer, 0, headerLen);
   if (!isLikelyValidPdfBytes(headerBytes)) {
     throw new PdfEngineError(
       "corrupted",
@@ -410,12 +464,15 @@ export async function openPdfDocumentFromBuffer(
   }
 
   const attemptOpen = async (): Promise<PDFDocumentProxy> => {
+    // Clone once before handing to PDF.js worker because workers transfer/detach buffers!
     const copy = new Uint8Array(rawBuffer.slice(0));
     const loadingTask = pdfjs.getDocument({
       data: copy,
       password: password || undefined,
       useSystemFonts: true,
       stopAtErrors: false,
+      enableXfa: false,
+      disableAutoFetch: true,
     });
     try {
       const doc = await loadingTask.promise;
@@ -527,6 +584,7 @@ export function clampRenderDimensions(
 
 export interface RenderPdfPageOptions {
   pdfDoc: PDFDocumentProxy;
+  pdfDocId?: string;
   sourcePageNumber: number;
   canvas: HTMLCanvasElement;
   logicalWidth: number;
@@ -545,6 +603,7 @@ export async function renderPdfPageToCanvas(
 ): Promise<{ status: "rendered" | "cancelled"; width: number; height: number }> {
   const {
     pdfDoc,
+    pdfDocId,
     sourcePageNumber,
     canvas,
     logicalWidth,
@@ -562,6 +621,9 @@ export async function renderPdfPageToCanvas(
   let page: PDFPageProxy;
   try {
     page = await pdfDoc.getPage(safePageNum);
+    if (pdfDocId) {
+      registerPdfPageProxy(pdfDocId, safePageNum, page);
+    }
   } catch (err) {
     throw classifyPdfError(err);
   }
@@ -662,8 +724,8 @@ export async function createNotebookFromPdf(
   const cleanTitle =
     (title ?? fileName.replace(/\.pdf$/i, "")).trim() || "مستند PDF";
 
-  // Copy raw bytes into Blob cleanly without touching original buffer
-  const pdfBlob = new Blob([rawBuffer.slice(0)], { type: "application/pdf" });
+  // Blob constructor copies/captures bytes into an immutable store without extra slice allocation
+  const pdfBlob = new Blob([rawBuffer], { type: "application/pdf" });
 
   const pdfRecord: PdfDocumentRecord = {
     id: pdfDocId,

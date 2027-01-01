@@ -244,9 +244,8 @@ export function PdfStudioModal({
       const doc = await openPdfDocumentFromBuffer(buf, pwd);
       if (cancelOpRef.current) return;
 
-      const safeCopy = buf.slice(0);
       setPdfDoc(doc);
-      setRawBuffer(safeCopy);
+      setRawBuffer(buf);
       setNumPages(doc.numPages);
       setCurPage(1);
       setPageJumpDraft("1");
@@ -256,7 +255,7 @@ export function PdfStudioModal({
       setNeedPassword(false);
 
       if (shouldOpenNow) {
-        await createAndOpenNotebook(doc, safeCopy, cleanName, Boolean(pwd));
+        await createAndOpenNotebook(doc, buf, cleanName, Boolean(pwd));
       } else {
         setProgressPct(100);
         setSuccessMsg(`تم تجهيز "${cleanName}" (${doc.numPages} صفحة) للمعاينة أو الفتح المباشر.`);
@@ -273,7 +272,7 @@ export function PdfStudioModal({
         setPdfDoc(null);
         setRawBuffer(null);
         setNeedPassword(true);
-        setPendingBuffer(buf.slice(0));
+        setPendingBuffer(buf);
         setPendingAutoOpen(shouldOpenNow);
         setErrMsg(classified.message);
       } else {

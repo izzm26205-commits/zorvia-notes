@@ -54,6 +54,8 @@ import {
   Wand2,
   X,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type { LessonPlan } from "@/lib/ai/zorviaMultiAiEngine";
 import { BackOfHandEraseIcon } from "@/components/editor/BackOfHandEraseIcon";
@@ -156,9 +158,58 @@ interface NotebookEditorShellProps {
 const MAX_UNDO_STEPS = 50;
 const AUTO_APPEND_COOLDOWN_MS = 1800;
 const IDB_DEBOUNCE_MS = 800;
-const ZOOM_PRESETS = [0.1, 0.5, 1, 1.5, 2] as const;
+const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 6;
+
+function computePdfFitWidthView(
+  pageWidth: number,
+  pageHeight: number,
+  containerWidth: number,
+  containerHeight: number,
+  isLeftDock: boolean
+): { zoom: number; panX: number; panY: number } {
+  const safeW = Math.max(1, pageWidth);
+  const safeH = Math.max(1, pageHeight);
+  const sideMargin = containerWidth < 640 ? 16 : 32;
+  const topSafeY = isLeftDock ? 56 : 104;
+  const bottomSafeMargin = 62;
+  const availW = Math.max(200, containerWidth - sideMargin * 2);
+  const availH = Math.max(180, containerHeight - topSafeY - bottomSafeMargin);
+  const fitZoom = Math.max(MIN_ZOOM, Math.min(2.2, availW / safeW));
+  const scaledW = safeW * fitZoom;
+  const scaledH = safeH * fitZoom;
+  const panX = Math.round((containerWidth - scaledW) * 0.5);
+  // If page is shorter than viewport (e.g. landscape slide), vertically center;
+  // otherwise start cleanly right below the top floating toolbar so line 1 is readable immediately.
+  const panY =
+    scaledH <= availH
+      ? Math.round(topSafeY + (availH - scaledH) * 0.5)
+      : topSafeY;
+  return { zoom: fitZoom, panX, panY };
+}
+
+function computePdfFitPageView(
+  pageWidth: number,
+  pageHeight: number,
+  containerWidth: number,
+  containerHeight: number,
+  isLeftDock: boolean
+): { zoom: number; panX: number; panY: number } {
+  const safeW = Math.max(1, pageWidth);
+  const safeH = Math.max(1, pageHeight);
+  const topSafeY = isLeftDock ? 56 : 104;
+  const bottomSafeMargin = 62;
+  const availW = Math.max(200, containerWidth - 32);
+  const availH = Math.max(180, containerHeight - topSafeY - bottomSafeMargin);
+  const fitZoom = Math.max(
+    MIN_ZOOM,
+    Math.min(2.0, Math.min(availW / safeW, availH / safeH))
+  );
+  const panX = Math.round((containerWidth - safeW * fitZoom) * 0.5);
+  const panY = Math.round(topSafeY + (availH - safeH * fitZoom) * 0.5);
+  return { zoom: fitZoom, panX, panY };
+}
 
 export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const { t, locale, isRTL } = useTranslation();
@@ -414,23 +465,6 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     return () => clearTimeout(timer);
   }, [statusToast, showToast]);
 
-  // Dynamic ResizeObserver for Infinite Canvas Viewport
-  useEffect(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const updateSize = () => {
-      setViewportSize({
-        width: el.clientWidth,
-        height: el.clientHeight,
-      });
-    };
-    updateSize();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(updateSize);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [sidebarOpen, toolbarDockPosition]);
-
   // Instant write-through auto-dismiss for ALL popovers & dropdowns on outside pointerdown
   // Capture + passive: NEVER blocks the first pen touch from reaching the canvas!
   useEffect(() => {
@@ -521,6 +555,24 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
   const notebook = data?.notebook ?? null;
   const pages = useMemo(() => data?.pages ?? [], [data?.pages]);
+
+  // Dynamic ResizeObserver for Infinite Canvas Viewport (attaches reliably once notebook loads)
+  const hasNotebook = Boolean(notebook);
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      setViewportSize({
+        width: el.clientWidth,
+        height: el.clientHeight,
+      });
+    };
+    updateSize();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasNotebook, sidebarOpen, toolbarDockPosition]);
 
   // Group strokes by pageId
   const strokesByPage = useMemo(() => {
@@ -625,7 +677,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
   useEffect(() => {
     if (didRestoreViewRef.current || !notebook || pages.length === 0) return;
-    if (viewportSize.width < 100 || viewportSize.height < 100) return;
+    const realEl = viewportRef.current;
+    const realW = realEl?.clientWidth || viewportSize.width;
+    const realH = realEl?.clientHeight || viewportSize.height;
+    if (!realEl || realW < 100 || realH < 100) return;
     didRestoreViewRef.current = true;
 
     const targetPage =
@@ -704,28 +759,43 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       }
 
       if (hasSavedZoom && typeof notebook.lastZoom === "number") {
+        const savedPanX =
+          typeof notebook.lastPanX === "number" && Number.isFinite(notebook.lastPanX)
+            ? notebook.lastPanX
+            : 0;
+        const savedPanY =
+          typeof notebook.lastPanY === "number" && Number.isFinite(notebook.lastPanY)
+            ? notebook.lastPanY
+            : 0;
+        cameraRef.current = {
+          zoom: notebook.lastZoom,
+          panX: savedPanX,
+          panY: savedPanY,
+        };
         setZoom(notebook.lastZoom);
-        setPan({
-          x: typeof notebook.lastPanX === "number" && Number.isFinite(notebook.lastPanX) ? notebook.lastPanX : 0,
-          y: typeof notebook.lastPanY === "number" && Number.isFinite(notebook.lastPanY) ? notebook.lastPanY : 0,
-        });
+        setPan({ x: savedPanX, y: savedPanY });
       } else if (targetPage && isTargetPdf) {
-        const availW = Math.max(220, viewportSize.width - 32);
-        const availH = Math.max(220, viewportSize.height - 150);
-        const fitZoom = Math.max(
-          MIN_ZOOM,
-          Math.min(1.6, Math.min(availW / targetPage.width, availH / targetPage.height))
+        const paneW =
+          restoredMode === "split" && realW >= 768
+            ? Math.max(220, realW * restoredSplitRatio)
+            : realW;
+        const paneH =
+          restoredMode === "split" && realW < 768
+            ? Math.max(220, realH * restoredSplitRatio)
+            : realH;
+        const fit = computePdfFitWidthView(
+          targetPage.width,
+          targetPage.height,
+          paneW,
+          paneH,
+          toolbarDockPosition === "left"
         );
-        const centeredX = Math.round((viewportSize.width - targetPage.width * fitZoom) * 0.5);
-        const centeredY = Math.max(
-          56,
-          Math.round((viewportSize.height - targetPage.height * fitZoom) * 0.5)
-        );
-        setZoom(fitZoom);
-        setPan({ x: centeredX, y: centeredY });
+        cameraRef.current = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY };
+        setZoom(fit.zoom);
+        setPan({ x: fit.panX, y: fit.panY });
       }
     });
-  }, [notebook, pages, requestedPageId, viewportSize.width, viewportSize.height]);
+  }, [notebook, pages, requestedPageId, toolbarDockPosition, viewportSize.width, viewportSize.height]);
 
   // Keep split camera ref synchronized
   useEffect(() => {
@@ -1364,20 +1434,34 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     [cancelZoomAnimation]
   );
 
-  // Smoothly animate zoom to a preset percentage centered on the viewport
+  // Smoothly animate zoom to a preset percentage centered on the viewport (or PDF pane in split mode)
   const animateZoomToPreset = useCallback(
     (targetZoomRaw: number) => {
       cancelZoomAnimation();
       const targetZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoomRaw));
       const start = { ...cameraRef.current };
-      const anchorX = viewportSize.width * 0.5;
-      const anchorY = viewportSize.height * 0.5;
+      const inSplitWide =
+        activePageIsPdf &&
+        activePdfWorkspaceMode === "split" &&
+        viewportSize.width >= 768;
+      const inSplitStacked =
+        activePageIsPdf &&
+        activePdfWorkspaceMode === "split" &&
+        viewportSize.width < 768;
+      const anchorX = inSplitWide
+        ? viewportSize.width * splitRatio * 0.5
+        : viewportSize.width * 0.5;
+      const anchorY = inSplitStacked
+        ? viewportSize.height * splitRatio * 0.5
+        : viewportSize.height * 0.5;
       const worldX = (anchorX - start.panX) / start.zoom;
       const worldY = (anchorY - start.panY) / start.zoom;
-      const targetPanX = targetZoom === 1 ? 0 : anchorX - worldX * targetZoom;
-      const targetPanY = targetZoom === 1 ? 0 : anchorY - worldY * targetZoom;
+      const targetPanX =
+        targetZoom === 1 && !activePageIsPdf ? 0 : anchorX - worldX * targetZoom;
+      const targetPanY =
+        targetZoom === 1 && !activePageIsPdf ? 0 : anchorY - worldY * targetZoom;
 
-      const durationMs = 190;
+      const durationMs = 170;
       const t0 = performance.now();
 
       const step = (now: number) => {
@@ -1397,7 +1481,30 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       };
       zoomAnimRafRef.current = requestAnimationFrame(step);
     },
-    [cancelZoomAnimation, viewportSize.height, viewportSize.width]
+    [
+      activePageIsPdf,
+      activePdfWorkspaceMode,
+      cancelZoomAnimation,
+      splitRatio,
+      viewportSize.height,
+      viewportSize.width,
+    ]
+  );
+
+  // Direct anchored Zoom In / Zoom Out button step handler (respects Zoom Lock)
+  const handleZoomStep = useCallback(
+    (factor: number) => {
+      if (canvasLocked) {
+        showToast(t.editor.canvas.canvasLockedToast);
+        return;
+      }
+      const nextTarget = Math.max(
+        MIN_ZOOM,
+        Math.min(MAX_ZOOM, cameraRef.current.zoom * factor)
+      );
+      animateZoomToPreset(nextTarget);
+    },
+    [animateZoomToPreset, canvasLocked, showToast, t.editor.canvas.canvasLockedToast]
   );
 
   // Wheel: Ctrl/Cmd+Wheel = anchored vector zoom (Zoom Lock respected); plain Wheel = unbounded 360° pan!
@@ -2111,7 +2218,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const handleSwitchPdfWorkspaceMode = useCallback(
     (nextMode: PdfWorkspaceMode) => {
       if (!activePage || !activePageIsPdf) return;
-      // 0ms instant switch: NEVER closes the document, resets PDF zoom, or loses ink!
+      const prevMode = activePdfWorkspaceMode;
+      // 0ms instant switch: NEVER closes the document or loses ink!
       setPdfWorkspaceModeOverride(nextMode);
       const defaults = readDefaultPdfMarginPrefs();
       const resolvedColor = activePage.pdfMarginColor ?? defaults.color;
@@ -2119,6 +2227,32 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       const resolvedSide = activePage.pdfMarginSideWidth ?? defaults.sideWidth;
       const resolvedBottom =
         activePage.pdfMarginBottomHeight ?? defaults.bottomHeight;
+
+      // Re-fit PDF smoothly to pane width only when entering/exiting split mode
+      // so the PDF never gets clipped by the narrower half-screen pane
+      if (prevMode !== nextMode && (prevMode === "split" || nextMode === "split")) {
+        const realEl = viewportRef.current;
+        const realW = realEl?.clientWidth || viewportSize.width;
+        const realH = realEl?.clientHeight || viewportSize.height;
+        const paneW =
+          nextMode === "split" && realW >= 768
+            ? Math.max(220, realW * splitRatio)
+            : realW;
+        const paneH =
+          nextMode === "split" && realW < 768
+            ? Math.max(220, realH * splitRatio)
+            : realH;
+        const fit = computePdfFitWidthView(
+          activePage.width,
+          activePage.height,
+          paneW,
+          paneH,
+          toolbarDockPosition === "left"
+        );
+        cameraRef.current = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY };
+        setZoom(fit.zoom);
+        setPan({ x: fit.panX, y: fit.panY });
+      }
 
       if (nextMode === "split" && didInitSplitCamRef.current !== activePage.id) {
         const origin = computeWorkspaceSplitOrigin(activePage.width);
@@ -2159,7 +2293,17 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         showToast("وضع PDF جانبي + السبورة الحرة");
       }
     },
-    [activePage, activePageIsPdf, notebook, showToast]
+    [
+      activePage,
+      activePageIsPdf,
+      activePdfWorkspaceMode,
+      notebook,
+      showToast,
+      splitRatio,
+      toolbarDockPosition,
+      viewportSize.height,
+      viewportSize.width,
+    ]
   );
 
   const handleResetSplitWhiteboardView = useCallback(() => {
@@ -2300,24 +2444,79 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     viewportSize.width,
   ]);
 
-  const handleFitScreen = () => {
+  const handleFitScreen = useCallback(() => {
     if (activePage && activePageIsPdf) {
       cancelZoomAnimation();
-      const availW = Math.max(220, viewportSize.width - 32);
-      const availH = Math.max(220, viewportSize.height - 150);
-      const fitZoom = Math.max(
-        MIN_ZOOM,
-        Math.min(1.6, Math.min(availW / activePage.width, availH / activePage.height))
+      const realEl = viewportRef.current;
+      const realW = realEl?.clientWidth || viewportSize.width;
+      const realH = realEl?.clientHeight || viewportSize.height;
+      const paneW =
+        activePdfWorkspaceMode === "split" && realW >= 768
+          ? Math.max(220, realW * splitRatio)
+          : realW;
+      const paneH =
+        activePdfWorkspaceMode === "split" && realW < 768
+          ? Math.max(220, realH * splitRatio)
+          : realH;
+      const fit = computePdfFitWidthView(
+        activePage.width,
+        activePage.height,
+        paneW,
+        paneH,
+        toolbarDockPosition === "left"
       );
-      const cx = Math.round((viewportSize.width - activePage.width * fitZoom) * 0.5);
-      const cy = Math.max(56, Math.round((viewportSize.height - activePage.height * fitZoom) * 0.5));
-      cameraRef.current = { zoom: fitZoom, panX: cx, panY: cy };
-      setZoom(fitZoom);
-      setPan({ x: cx, y: cy });
+      cameraRef.current = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY };
+      setZoom(fit.zoom);
+      setPan({ x: fit.panX, y: fit.panY });
       return;
     }
     animateZoomToPreset(1);
-  };
+  }, [
+    activePage,
+    activePageIsPdf,
+    activePdfWorkspaceMode,
+    animateZoomToPreset,
+    cancelZoomAnimation,
+    splitRatio,
+    toolbarDockPosition,
+    viewportSize.height,
+    viewportSize.width,
+  ]);
+
+  const handleFitPdfFullPage = useCallback(() => {
+    if (!activePage || !activePageIsPdf) return;
+    cancelZoomAnimation();
+    const realEl = viewportRef.current;
+    const realW = realEl?.clientWidth || viewportSize.width;
+    const realH = realEl?.clientHeight || viewportSize.height;
+    const paneW =
+      activePdfWorkspaceMode === "split" && realW >= 768
+        ? Math.max(220, realW * splitRatio)
+        : realW;
+    const paneH =
+      activePdfWorkspaceMode === "split" && realW < 768
+        ? Math.max(220, realH * splitRatio)
+        : realH;
+    const fit = computePdfFitPageView(
+      activePage.width,
+      activePage.height,
+      paneW,
+      paneH,
+      toolbarDockPosition === "left"
+    );
+    cameraRef.current = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY };
+    setZoom(fit.zoom);
+    setPan({ x: fit.panX, y: fit.panY });
+  }, [
+    activePage,
+    activePageIsPdf,
+    activePdfWorkspaceMode,
+    cancelZoomAnimation,
+    splitRatio,
+    toolbarDockPosition,
+    viewportSize.height,
+    viewportSize.width,
+  ]);
 
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
   const PrevIcon = isRTL ? ChevronRight : ChevronLeft;
@@ -2918,37 +3117,69 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         }
       />
 
-      {/* Clickable Vector Zoom Readout -> Quick Zoom Presets Menu (10%..200%) */}
-      <button
-        type="button"
-        data-testid="fit-screen-button"
-        aria-expanded={openPopover === "zoom"}
-        aria-haspopup="menu"
-        onClick={() =>
-          setOpenPopover((p) => (p === "zoom" ? "none" : "zoom"))
-        }
-        title={t.editor.canvas.zoomPresetsTitle}
-        className={`inline-flex items-center justify-center gap-1 rounded-full border cursor-pointer shrink-0 font-mono font-extrabold tabular-nums transition-colors ${
-          vertical
-            ? "w-9 h-7 text-[9px] flex-col gap-0"
-            : "h-7 px-2 text-[10px]"
-        } ${
-          openPopover === "zoom"
-            ? "bg-violet-500/20 border-violet-400 text-violet-600 dark:text-violet-200 ring-1 ring-violet-400/40"
-            : canvasLocked
-              ? "bg-rose-500/15 border-rose-400/50 text-rose-500 hover:border-rose-400"
-              : "bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-violet-400/60"
+      {/* Vector Zoom Controls: Direct Zoom Out / Readout Presets / Zoom In */}
+      <div
+        className={`flex items-center gap-0.5 shrink-0 ${
+          vertical ? "flex-col" : "flex-row"
         }`}
       >
-        {!vertical &&
-          (canvasLocked ? (
-            <Lock className="w-2.5 h-2.5 shrink-0" />
-          ) : (
-            <Maximize2 className="w-2.5 h-2.5 shrink-0 opacity-70" />
-          ))}
-        <span>{Math.round(zoom * 100)}%</span>
-        {!vertical && <ChevronDown className="w-2.5 h-2.5 opacity-70 shrink-0" />}
-      </button>
+        <button
+          type="button"
+          data-testid="zoom-out-button"
+          title={locale === "ar" ? "تصغير" : "Zoom Out"}
+          aria-label={locale === "ar" ? "تصغير" : "Zoom Out"}
+          onClick={() => handleZoomStep(1 / 1.25)}
+          className={`rounded-full flex items-center justify-center border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-primary)] hover:border-violet-400/60 hover:bg-violet-500/12 cursor-pointer shrink-0 transition-colors ${
+            vertical ? "w-8 h-6" : "w-7 h-7"
+          }`}
+        >
+          <ZoomOut className="w-3.5 h-3.5 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          data-testid="fit-screen-button"
+          aria-expanded={openPopover === "zoom"}
+          aria-haspopup="menu"
+          onClick={() =>
+            setOpenPopover((p) => (p === "zoom" ? "none" : "zoom"))
+          }
+          title={t.editor.canvas.zoomPresetsTitle}
+          className={`inline-flex items-center justify-center gap-1 rounded-full border cursor-pointer shrink-0 font-mono font-extrabold tabular-nums transition-colors ${
+            vertical
+              ? "w-9 h-7 text-[9px] flex-col gap-0"
+              : "h-7 px-2 text-[10px]"
+          } ${
+            openPopover === "zoom"
+              ? "bg-violet-500/20 border-violet-400 text-violet-600 dark:text-violet-200 ring-1 ring-violet-400/40"
+              : canvasLocked
+                ? "bg-rose-500/15 border-rose-400/50 text-rose-500 hover:border-rose-400"
+                : "bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-violet-400/60"
+          }`}
+        >
+          {!vertical &&
+            (canvasLocked ? (
+              <Lock className="w-2.5 h-2.5 shrink-0" />
+            ) : (
+              <Maximize2 className="w-2.5 h-2.5 shrink-0 opacity-70" />
+            ))}
+          <span>{Math.round(zoom * 100)}%</span>
+          {!vertical && <ChevronDown className="w-2.5 h-2.5 opacity-70 shrink-0" />}
+        </button>
+
+        <button
+          type="button"
+          data-testid="zoom-in-button"
+          title={locale === "ar" ? "تكبير" : "Zoom In"}
+          aria-label={locale === "ar" ? "تكبير" : "Zoom In"}
+          onClick={() => handleZoomStep(1.25)}
+          className={`rounded-full flex items-center justify-center border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-primary)] hover:border-violet-400/60 hover:bg-violet-500/12 cursor-pointer shrink-0 transition-colors ${
+            vertical ? "w-8 h-6" : "w-7 h-7"
+          }`}
+        >
+          <ZoomIn className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      </div>
 
       <div
         className={
@@ -3129,18 +3360,41 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
               );
             })}
           </div>
-          <div className="mt-1 pt-1 border-t border-[var(--border-subtle)]">
+          <div className="mt-1 pt-1 border-t border-[var(--border-subtle)] space-y-0.5">
             <button
               type="button"
+              data-testid="zoom-fit-width"
               onClick={() => {
                 handleFitScreen();
                 setOpenPopover("none");
               }}
               className="w-full h-7 px-2.5 rounded-xl flex items-center justify-between gap-2 text-[10.5px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 cursor-pointer"
             >
-              <span>{t.editor.canvas.fitScreen}</span>
+              <span>
+                {activePageIsPdf
+                  ? locale === "ar"
+                    ? "ملاءمة العرض"
+                    : "Fit Width"
+                  : t.editor.canvas.fitScreen}
+              </span>
               <Maximize2 className="w-3 h-3 shrink-0 opacity-75" />
             </button>
+            {activePageIsPdf && (
+              <button
+                type="button"
+                data-testid="zoom-fit-page"
+                onClick={() => {
+                  handleFitPdfFullPage();
+                  setOpenPopover("none");
+                }}
+                className="w-full h-7 px-2.5 rounded-xl flex items-center justify-between gap-2 text-[10.5px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12 cursor-pointer"
+              >
+                <span>
+                  {locale === "ar" ? "ملاءمة الصفحة كاملة" : "Fit Page"}
+                </span>
+                <Expand className="w-3 h-3 shrink-0 opacity-75" />
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -4200,6 +4454,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         currentPage={activePage?.pageNumber ?? 1}
         totalPages={pages.length}
         isRTL={isRTL}
+        zoom={zoom}
+        onZoomOut={() => handleZoomStep(1 / 1.25)}
+        onZoomIn={() => handleZoomStep(1.25)}
+        onFitWidth={handleFitScreen}
         onPrev={() => {
           const prev = pages[activeIdx - 1];
           if (prev) {
