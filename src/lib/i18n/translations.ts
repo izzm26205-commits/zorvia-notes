@@ -613,12 +613,12 @@ export const translations = {
       passwordPlaceholder: "كلمة المرور",
       forgotPassword: "نسيت كلمة المرور؟",
       forgotPasswordMessage:
-        "الحسابات المحلية تحفظ بياناتك بأمان على جهازك. يمكنك أيضاً المتابعة عبر Google أو البدء السريع.",
+        "تبقى جلستك مسجّلة بشكل دائم على جهازك حتى تسجّل الخروج يدوياً من الإعدادات. يمكنك أيضاً الدخول بحساب Google في أي وقت.",
       signInBtn: "تسجيل الدخول",
       createAccountBtn: "إنشاء حساب",
       orDivider: "أو",
       continueWithGoogle: "المتابعة باستخدام Google",
-      googleScopeHint: "يشمل ١٠ جيجابايت نسخ احتياطي عبر Google Drive (drive.file)",
+      googleScopeHint: "تسجيل دخول Google حقيقي + نسخ احتياطي (drive.file)",
       quickStartBtn: "بدء سريع (وضع الضيف / المحلي)",
       quickStartHint:
         "ادخل فوراً دون تسجيل — ويمكنك ربط حساب Google لاحقاً من الإعدادات.",
@@ -630,11 +630,11 @@ export const translations = {
       validationPassword: "يجب أن تكون كلمة المرور ٦ أحرف على الأقل.",
       googleModalTitle: "مصادقة Google · نطاق drive.file",
       googleModalSubtitle:
-        "امنح Zorvia Notes صلاحية إنشاء وإدارة مجلد النسخ الاحتياطي الخاص به فقط في حسابك على Google Drive.",
+        "سجّل الدخول بحسابك الحقيقي على Google وامنح Zorvia Notes صلاحية مجلد النسخ الاحتياطي الخاص به فقط.",
       googleAccountName: "الاسم في Google",
       googleAccountEmail: "بريد Google الإلكتروني",
       googleScopeChip: "https://www.googleapis.com/auth/drive.file",
-      googleAuthorizeBtn: "منح الصلاحية والمتابعة",
+      googleAuthorizeBtn: "المتابعة بحساب Google",
       entitlementPreview: "يبدأ بالخطة المجانية · ١٠ جيجابايت Drive · رصيدان ذكاء يومياً",
     },
     dashboard: {

@@ -10,6 +10,12 @@ import {
   type PlanType,
   type UserProfileRecord,
 } from "@/lib/db/zorviaDb";
+import {
+  markExplicitSignOut,
+  readPersistedAuthSession,
+  writePersistedAuthSession,
+  type GoogleAuthAccount,
+} from "@/lib/auth/authService";
 import type { BrushPressureCurve } from "@/lib/brushes/penCatalog";
 
 export type AppTheme = "dark" | "light";
@@ -147,23 +153,25 @@ interface AppState {
   completeOnboarding: () => void;
   replayOnboarding: () => void;
   continueAsGuest: (displayName?: string) => Promise<void>;
-  signInWithGoogle: (googleAccount: {
-    email: string;
-    displayName: string;
-    avatarUrl?: string | null;
-  }) => Promise<void>;
+  signInWithGoogle: (
+    googleAccount: Partial<GoogleAuthAccount> & {
+      email: string;
+      displayName: string;
+    }
+  ) => Promise<void>;
   signInWithEmail: (
     email: string,
     mode: "signin" | "signup",
-    displayName?: string
+    displayName?: string,
+    emailVerified?: boolean
   ) => Promise<void>;
-  linkGoogleDrive: (googleAccount: {
-    email: string;
-    displayName?: string;
-    avatarUrl?: string | null;
-  }) => Promise<void>;
+  linkGoogleDrive: (
+    googleAccount: Partial<GoogleAuthAccount> & {
+      email: string;
+    }
+  ) => Promise<void>;
   unlinkGoogleDrive: () => Promise<void>;
-  signOut: () => void;
+  signOut: () => Promise<void>;
 }
 
 function syncDomTheme(theme: AppTheme) {
@@ -411,12 +419,82 @@ export const useAppStore = create<AppState>()(
         })),
 
       initializeSession: async () => {
-        const profile = await getActiveUserProfile();
+        const [profile, vaultSession] = await Promise.all([
+          getActiveUserProfile(),
+          readPersistedAuthSession(),
+        ]);
         const { hasCompletedOnboarding, isAuthenticated } = get();
 
-        if (profile && isAuthenticated) {
+        // Respect explicit manual sign-out above everything else
+        if (vaultSession?.explicitSignOut === true) {
+          if (isAuthenticated) {
+            set({ isAuthenticated: false });
+          }
           set({
             userProfile: profile,
+            appStage: hasCompletedOnboarding ? "auth" : "onboarding",
+          });
+          return;
+        }
+
+        // Permanent session restoration: stay logged in if ANY durable store says active
+        const restoredActive = Boolean(
+          vaultSession?.sessionActive ||
+            profile?.sessionActive ||
+            (profile && isAuthenticated)
+        );
+
+        if (restoredActive && (profile || vaultSession)) {
+          const base = profile ?? buildDefaultUserProfile();
+          const mergedProfile: UserProfileRecord = {
+            ...base,
+            authMode: vaultSession?.authMode ?? base.authMode,
+            email: vaultSession?.email ?? base.email,
+            displayName: vaultSession?.displayName || base.displayName,
+            avatarUrl: vaultSession?.avatarUrl ?? base.avatarUrl ?? null,
+            googleSub: vaultSession?.googleSub ?? base.googleSub ?? null,
+            googleDriveLinked:
+              vaultSession?.googleDriveLinked ?? base.googleDriveLinked,
+            googleDriveEmail:
+              vaultSession?.googleDriveEmail ?? base.googleDriveEmail,
+            googleScopes:
+              vaultSession?.googleScopes?.length
+                ? vaultSession.googleScopes
+                : base.googleScopes,
+            googleTokenExpiresAt:
+              vaultSession?.googleTokenExpiresAt ??
+              base.googleTokenExpiresAt ??
+              null,
+            emailVerified:
+              vaultSession?.emailVerified ?? base.emailVerified ?? false,
+            lastLoginAt: vaultSession?.lastLoginAt ?? base.lastLoginAt ?? Date.now(),
+            sessionActive: true,
+          };
+
+          const saved = await upsertActiveUserProfile(mergedProfile);
+          if (!vaultSession || !vaultSession.sessionActive) {
+            await writePersistedAuthSession({
+              sessionActive: true,
+              explicitSignOut: false,
+              authMode: saved.authMode,
+              email: saved.email,
+              displayName: saved.displayName,
+              avatarUrl: saved.avatarUrl,
+              googleSub: saved.googleSub ?? null,
+              googleDriveLinked: saved.googleDriveLinked,
+              googleDriveEmail: saved.googleDriveEmail,
+              googleScopes: saved.googleScopes,
+              googleTokenExpiresAt: saved.googleTokenExpiresAt ?? null,
+              emailVerified: Boolean(saved.emailVerified),
+              lastLoginAt: saved.lastLoginAt ?? Date.now(),
+              updatedAt: Date.now(),
+            });
+          }
+
+          set({
+            userProfile: saved,
+            hasCompletedOnboarding: true,
+            isAuthenticated: true,
             appStage: "dashboard",
           });
           return;
@@ -438,6 +516,7 @@ export const useAppStore = create<AppState>()(
       },
 
       continueAsGuest: async (displayName) => {
+        const now = Date.now();
         const existing = await getActiveUserProfile();
         const profile = existing
           ? await upsertActiveUserProfile({
@@ -447,6 +526,8 @@ export const useAppStore = create<AppState>()(
                 displayName?.trim() ||
                 existing.displayName ||
                 (get().locale === "ar" ? "مستكشف محلي" : "Guest Explorer"),
+              sessionActive: true,
+              lastLoginAt: now,
             })
           : await upsertActiveUserProfile(
               buildDefaultUserProfile({
@@ -454,9 +535,28 @@ export const useAppStore = create<AppState>()(
                 displayName:
                   displayName?.trim() ||
                   (get().locale === "ar" ? "مستكشف محلي" : "Guest Explorer"),
+                sessionActive: true,
+                lastLoginAt: now,
               })
             );
 
+        await writePersistedAuthSession({
+          sessionActive: true,
+          explicitSignOut: false,
+          authMode: profile.authMode,
+          email: profile.email,
+          displayName: profile.displayName,
+          avatarUrl: profile.avatarUrl,
+          googleSub: profile.googleSub ?? null,
+          googleDriveLinked: profile.googleDriveLinked,
+          googleDriveEmail: profile.googleDriveEmail,
+          googleScopes: profile.googleScopes,
+          googleTokenExpiresAt: profile.googleTokenExpiresAt ?? null,
+          emailVerified: Boolean(profile.emailVerified),
+          lastLoginAt: now,
+          updatedAt: now,
+        });
+
         set({
           userProfile: profile,
           hasCompletedOnboarding: true,
@@ -466,24 +566,56 @@ export const useAppStore = create<AppState>()(
         });
       },
 
-      signInWithGoogle: async ({ email, displayName, avatarUrl }) => {
+      signInWithGoogle: async ({
+        email,
+        displayName,
+        avatarUrl,
+        googleSub,
+        expiresAt,
+        scopes,
+        emailVerified,
+      }) => {
+        const now = Date.now();
+        const cleanEmail = email.trim().toLowerCase();
         const existing = await getActiveUserProfile();
         const base = existing ?? buildDefaultUserProfile();
+        const resolvedScopes =
+          scopes && scopes.length > 0
+            ? scopes
+            : ["openid", "email", "profile", GOOGLE_DRIVE_FILE_SCOPE];
+
         const profile = await upsertActiveUserProfile({
           ...base,
           authMode: "google",
-          email,
-          displayName,
+          email: cleanEmail,
+          displayName: displayName.trim() || cleanEmail.split("@")[0],
           avatarUrl: avatarUrl ?? null,
+          googleSub: googleSub ?? base.googleSub ?? null,
           googleDriveLinked: true,
-          googleDriveEmail: email,
-          googleScopes: [
-            "openid",
-            "email",
-            "profile",
-            GOOGLE_DRIVE_FILE_SCOPE,
-          ],
-          lastCloudSyncAt: Date.now(),
+          googleDriveEmail: cleanEmail,
+          googleScopes: resolvedScopes,
+          googleTokenExpiresAt: expiresAt ?? null,
+          emailVerified: emailVerified ?? true,
+          sessionActive: true,
+          lastLoginAt: now,
+          lastCloudSyncAt: now,
+        });
+
+        await writePersistedAuthSession({
+          sessionActive: true,
+          explicitSignOut: false,
+          authMode: "google",
+          email: profile.email,
+          displayName: profile.displayName,
+          avatarUrl: profile.avatarUrl,
+          googleSub: profile.googleSub ?? null,
+          googleDriveLinked: true,
+          googleDriveEmail: profile.googleDriveEmail,
+          googleScopes: profile.googleScopes,
+          googleTokenExpiresAt: profile.googleTokenExpiresAt ?? null,
+          emailVerified: true,
+          lastLoginAt: now,
+          updatedAt: now,
         });
 
         set({
@@ -495,24 +627,49 @@ export const useAppStore = create<AppState>()(
         });
       },
 
-      signInWithEmail: async (email, mode, displayName) => {
+      signInWithEmail: async (email, mode, displayName, emailVerified) => {
+        const now = Date.now();
+        const cleanEmail = email.trim().toLowerCase();
         const existing = await getActiveUserProfile();
         const base = existing ?? buildDefaultUserProfile();
         const derivedName =
           displayName?.trim() ||
-          email.split("@")[0]?.replace(/[._-]/g, " ") ||
+          cleanEmail.split("@")[0]?.replace(/[._-]/g, " ") ||
           "Zorvia Member";
 
+        const isSameUser = existing?.email?.toLowerCase() === cleanEmail;
         const profile = await upsertActiveUserProfile({
           ...base,
           authMode: "email",
-          email,
+          email: cleanEmail,
           displayName:
             mode === "signup"
               ? derivedName
-              : existing?.email === email
-                ? existing.displayName
+              : isSameUser
+                ? existing.displayName || derivedName
                 : derivedName,
+          avatarUrl: isSameUser ? existing.avatarUrl : null,
+          emailVerified:
+            emailVerified ?? (isSameUser ? existing.emailVerified : true),
+          sessionActive: true,
+          lastLoginAt: now,
+        });
+
+        await writePersistedAuthSession({
+          sessionActive: true,
+          explicitSignOut: false,
+          authMode: "email",
+          email: profile.email,
+          displayName: profile.displayName,
+          avatarUrl: profile.avatarUrl,
+          googleSub: profile.googleSub ?? null,
+          googleDriveLinked: profile.googleDriveLinked,
+          googleDriveEmail: profile.googleDriveEmail,
+          googleScopes: profile.googleScopes,
+          googleTokenExpiresAt: profile.googleTokenExpiresAt ?? null,
+          emailVerified: Boolean(profile.emailVerified),
+          lastLoginAt: now,
+          updatedAt: now,
         });
 
         set({
@@ -524,22 +681,55 @@ export const useAppStore = create<AppState>()(
         });
       },
 
-      linkGoogleDrive: async ({ email, displayName, avatarUrl }) => {
+      linkGoogleDrive: async ({
+        email,
+        displayName,
+        avatarUrl,
+        googleSub,
+        expiresAt,
+        scopes,
+      }) => {
+        const now = Date.now();
+        const cleanEmail = email.trim().toLowerCase();
         const existing =
           (await getActiveUserProfile()) ?? buildDefaultUserProfile();
+        const resolvedScopes =
+          scopes && scopes.length > 0 ? scopes : [GOOGLE_DRIVE_FILE_SCOPE];
+
         const profile = await upsertActiveUserProfile({
           ...existing,
           displayName:
             existing.authMode === "guest" && displayName
               ? displayName
               : existing.displayName,
-          email: existing.email ?? email,
-          avatarUrl: existing.avatarUrl ?? avatarUrl ?? null,
+          email: existing.email ?? cleanEmail,
+          avatarUrl: avatarUrl ?? existing.avatarUrl ?? null,
+          googleSub: googleSub ?? existing.googleSub ?? null,
           googleDriveLinked: true,
-          googleDriveEmail: email,
-          googleScopes: [GOOGLE_DRIVE_FILE_SCOPE],
-          lastCloudSyncAt: Date.now(),
+          googleDriveEmail: cleanEmail,
+          googleScopes: resolvedScopes,
+          googleTokenExpiresAt: expiresAt ?? null,
+          lastCloudSyncAt: now,
+          sessionActive: true,
         });
+
+        await writePersistedAuthSession({
+          sessionActive: true,
+          explicitSignOut: false,
+          authMode: profile.authMode,
+          email: profile.email,
+          displayName: profile.displayName,
+          avatarUrl: profile.avatarUrl,
+          googleSub: profile.googleSub ?? null,
+          googleDriveLinked: true,
+          googleDriveEmail: profile.googleDriveEmail,
+          googleScopes: profile.googleScopes,
+          googleTokenExpiresAt: profile.googleTokenExpiresAt ?? null,
+          emailVerified: Boolean(profile.emailVerified),
+          lastLoginAt: profile.lastLoginAt ?? now,
+          updatedAt: now,
+        });
+
         set({ userProfile: profile });
       },
 
@@ -551,11 +741,37 @@ export const useAppStore = create<AppState>()(
           googleDriveLinked: false,
           googleDriveEmail: null,
           googleScopes: [],
+          googleTokenExpiresAt: null,
+        });
+        await writePersistedAuthSession({
+          sessionActive: true,
+          explicitSignOut: false,
+          authMode: profile.authMode,
+          email: profile.email,
+          displayName: profile.displayName,
+          avatarUrl: profile.avatarUrl,
+          googleSub: profile.googleSub ?? null,
+          googleDriveLinked: false,
+          googleDriveEmail: null,
+          googleScopes: [],
+          googleTokenExpiresAt: null,
+          emailVerified: Boolean(profile.emailVerified),
+          lastLoginAt: profile.lastLoginAt ?? Date.now(),
+          updatedAt: Date.now(),
         });
         set({ userProfile: profile });
       },
 
-      signOut: () => {
+      signOut: async () => {
+        const existing = await getActiveUserProfile();
+        if (existing) {
+          await upsertActiveUserProfile({
+            ...existing,
+            sessionActive: false,
+            googleTokenExpiresAt: null,
+          });
+        }
+        await markExplicitSignOut();
         set({
           isAuthenticated: false,
           appStage: "auth",

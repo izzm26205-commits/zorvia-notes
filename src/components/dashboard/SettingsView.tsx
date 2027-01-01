@@ -33,6 +33,11 @@ export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
   const signOut = useAppStore((s) => s.signOut);
   const deferredInstallPrompt = useAppStore((s) => s.deferredInstallPrompt);
   const isPwaInstalled = useAppStore((s) => s.isPwaInstalled);
+  const [avatarBroken, setAvatarBroken] = React.useState(false);
+
+  React.useEffect(() => {
+    setAvatarBroken(false);
+  }, [userProfile?.avatarUrl]);
 
   const handleInstallPwa = async () => {
     if (!deferredInstallPrompt) return;
@@ -54,8 +59,18 @@ export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
       <section className="zorvia-glass rounded-3xl p-5 sm:p-6 space-y-4">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-700 flex items-center justify-center text-white shadow-lg">
-              <Cloud className="w-5 h-5" />
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-700 flex items-center justify-center text-white shadow-lg overflow-hidden shrink-0">
+              {userProfile?.avatarUrl && !avatarBroken ? (
+                <img
+                  src={userProfile.avatarUrl}
+                  alt={userProfile.displayName}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarBroken(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Cloud className="w-5 h-5" />
+              )}
             </div>
             <div>
               <h2 className="text-base font-bold text-[var(--text-primary)]">
@@ -64,6 +79,11 @@ export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
               <p className="text-xs text-[var(--text-secondary)]">
                 {userProfile?.displayName ?? "Guest Explorer"} ·{" "}
                 {userProfile?.email ?? t.common.guestBadge}
+                {userProfile?.emailVerified ? (
+                  <span className="ms-1.5 inline-flex items-center gap-0.5 text-emerald-500 font-semibold">
+                    ✓ {locale === "ar" ? "موثّق" : "Verified"}
+                  </span>
+                ) : null}
               </p>
             </div>
           </div>

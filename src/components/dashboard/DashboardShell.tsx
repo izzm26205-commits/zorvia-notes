@@ -53,6 +53,7 @@ import { SettingsView } from "@/components/dashboard/SettingsView";
 import { SmartSearchBar } from "@/components/dashboard/SmartSearchBar";
 import { AppBrandLogo } from "@/components/shared/AppBrandLogo";
 import { GoogleOAuthModal } from "@/components/shared/GoogleOAuthModal";
+import { startGoogleOAuth } from "@/lib/auth/authService";
 import { ThemeAndLangControls } from "@/components/shared/ThemeAndLangControls";
 import { useTranslation } from "@/hooks/useTranslation";
 import {
@@ -144,7 +145,42 @@ export function DashboardShell() {
   };
 
   const [googleModalOpen, setGoogleModalOpen] = useState(false);
+  const [googleModalError, setGoogleModalError] = useState<string | null>(null);
+  const [avatarBroken, setAvatarBroken] = useState(false);
   const [aiInput, setAiInput] = useState("");
+
+  useEffect(() => {
+    setAvatarBroken(false);
+  }, [userProfile?.avatarUrl]);
+
+  const handleStartGoogleLink = async () => {
+    setGoogleModalError(null);
+    const res = await startGoogleOAuth("link");
+    if (res.ok) {
+      await linkGoogleDrive(res.account);
+      showToast(t.dashboard.myNotes.emptyCtaLinked);
+      return;
+    }
+    if (res.reason === "NOT_CONFIGURED") {
+      setGoogleModalOpen(true);
+      return;
+    }
+    if (res.reason === "REDIRECT_STARTED") {
+      showToast(
+        locale === "ar"
+          ? "جارٍ فتح المتصفح لاختيار حساب Google..."
+          : "Opening browser to select your Google account..."
+      );
+      return;
+    }
+    if (res.reason === "CANCELLED") return;
+    showToast(
+      res.message ||
+        (locale === "ar"
+          ? "تعذر ربط حساب Google."
+          : "Failed to link Google account.")
+    );
+  };
 
   // Modals state
   const [notebookModal, setNotebookModal] = useState<{
@@ -475,8 +511,18 @@ export function DashboardShell() {
           onClick={() => setActiveSection("settings")}
           className="w-full flex items-center gap-2.5 p-2 rounded-2xl hover:bg-violet-500/10 transition-colors text-start cursor-pointer"
         >
-          <div className="w-9 h-9 rounded-full bg-gradient-to-br from-violet-500/35 to-indigo-600/35 border border-violet-400/40 flex items-center justify-center text-[var(--text-primary)] shrink-0">
-            <User className="w-4 h-4" />
+          <div className="w-9 h-9 rounded-full bg-gradient-to-br from-violet-500/35 to-indigo-600/35 border border-violet-400/40 flex items-center justify-center text-[var(--text-primary)] shrink-0 overflow-hidden">
+            {userProfile?.avatarUrl && !avatarBroken ? (
+              <img
+                src={userProfile.avatarUrl}
+                alt={userProfile.displayName}
+                referrerPolicy="no-referrer"
+                onError={() => setAvatarBroken(true)}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <User className="w-4 h-4" />
+            )}
           </div>
           <div className="min-w-0 flex-1">
             <div className="text-xs font-bold text-[var(--text-primary)] truncate">
@@ -513,7 +559,7 @@ export function DashboardShell() {
               onClick={() =>
                 userProfile?.googleDriveLinked
                   ? setActiveSection("settings")
-                  : setGoogleModalOpen(true)
+                  : handleStartGoogleLink()
               }
               title={t.dashboard.driveBanner.linkNow}
               aria-label="Link Google Drive"
@@ -618,7 +664,7 @@ export function DashboardShell() {
             {!userProfile?.googleDriveLinked && (
               <button
                 type="button"
-                onClick={() => setGoogleModalOpen(true)}
+                onClick={() => handleStartGoogleLink()}
                 className="hidden xl:inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-violet-500/12 dark:bg-violet-500/15 border border-violet-500/35 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/25 cursor-pointer"
               >
                 <Cloud className="w-3.5 h-3.5" />
@@ -679,7 +725,7 @@ export function DashboardShell() {
         {/* Scrollable Workspace Content */}
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-4 sm:py-5 space-y-5 max-w-6xl w-full mx-auto">
           {activeSection === "settings" ? (
-            <SettingsView onOpenGoogleLink={() => setGoogleModalOpen(true)} />
+            <SettingsView onOpenGoogleLink={() => handleStartGoogleLink()} />
           ) : (
             <>
               {/* Hero Welcome Banner on Home */}
@@ -1573,6 +1619,8 @@ export function DashboardShell() {
 
       <GoogleOAuthModal
         open={googleModalOpen}
+        mode="link"
+        initialError={googleModalError}
         onClose={() => setGoogleModalOpen(false)}
         onSuccess={async (account) => {
           setGoogleModalOpen(false);

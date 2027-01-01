@@ -211,6 +211,11 @@ export interface UserProfileRecord {
   googleDriveEmail: string | null;
   googleScopes: string[];
   lastCloudSyncAt: number | null;
+  sessionActive?: boolean;
+  emailVerified?: boolean;
+  googleSub?: string | null;
+  googleTokenExpiresAt?: number | null;
+  lastLoginAt?: number | null;
   plan_type: PlanType;
   storage_limit_gb: number;
   storage_used_bytes: number;
