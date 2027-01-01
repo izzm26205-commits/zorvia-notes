@@ -1,13 +1,17 @@
-const CACHE_NAME = "zorvia-notes-v4-network-first";
+const CACHE_NAME = "zorvia-notes-v5-brand-refresh";
 const APP_SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/favicon.ico",
   "/pdf.worker.min.mjs",
+  "/icons/zorvia-icon.svg",
   "/icons/zorvia-icon.png",
   "/icons/zorvia-icon.jpeg",
+  "/icons/favicon-16x16.png",
+  "/icons/favicon-32x32.png",
   "/icons/icon-192x192.png",
   "/icons/icon-512x512.png",
+  "/icons/icon-maskable-512x512.png",
   "/icons/apple-touch-icon.png"
 ];
 

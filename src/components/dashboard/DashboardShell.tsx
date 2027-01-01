@@ -24,6 +24,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Bell,
+  Bot,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -32,6 +34,7 @@ import {
   Crown,
   FilePlus2,
   FileText,
+  FileUp,
   Folder,
   FolderPlus,
   HardDrive,
@@ -40,15 +43,19 @@ import {
   LayoutGrid,
   List,
   Menu,
+  MessageSquare,
   Mic,
   Paperclip,
   Pencil,
   Plus,
+  Presentation,
+  QrCode,
   Settings,
   Sparkles,
   Star,
   Trash2,
   User,
+  Wand2,
   X,
   Zap,
 } from "lucide-react";
@@ -413,14 +420,37 @@ export function DashboardShell() {
     router.prefetch(`/notebook/${nb.id}`); router.push(`/notebook/${nb.id}`);
   };
 
+  const handleShareNotebook = async (nb: NotebookRecord) => {
+    const shareUrl = `${window.location.origin}/notebook/${nb.id}`;
+    const shareTitle = nb.title || "Zorvia Notes";
+    const shareText =
+      locale === "ar"
+        ? `دفتر ملاحظات: ${shareTitle}${nb.subjectTag ? ` (${nb.subjectTag})` : ""}`
+        : `Notebook: ${shareTitle}${nb.subjectTag ? ` (${nb.subjectTag})` : ""}`;
+    try {
+      if (typeof navigator !== "undefined" && navigator.share) {
+        await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
+        return;
+      }
+      if (typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast(
+          locale === "ar"
+            ? "تم نسخ رابط الدفتر للمشاركة"
+            : "Notebook link copied to clipboard"
+        );
+        return;
+      }
+    } catch {
+      // User cancelled share dialog
+      return;
+    }
+    showToast(shareUrl);
+  };
+
   const handleAiBarSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!aiInput.trim()) return;
-    showToast(
-      `"${aiInput.trim()}" — ${t.common.comingSoonModule} (${
-        userProfile?.ai_daily_credits ?? 2
-      } AI credits)`
-    );
+    setDashAiOpen(true);
     setAiInput("");
   };
 
@@ -744,56 +774,107 @@ export function DashboardShell() {
 
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
-        {/* Top Bar with Instant Smart Search & One-Tap Quick Note */}
-        <header className="sticky top-0 z-30 px-4 sm:px-6 lg:px-8 py-3 backdrop-blur-xl bg-[var(--bg-canvas)]/75 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 flex-1 min-w-0">
+        {/* Top Bar with Brand Logo, Instant Smart Search, Cloud Sync, Notifications, Owner Panel & Profile */}
+        <header className="sticky top-0 z-30 px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3 backdrop-blur-xl bg-[var(--bg-canvas)]/82 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Open menu"
-              className="lg:hidden zorvia-glass w-10 h-10 rounded-full flex items-center justify-center text-[var(--text-primary)] shrink-0 cursor-pointer"
+              className="lg:hidden zorvia-glass w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[var(--text-primary)] shrink-0 cursor-pointer hover:border-violet-400/50"
             >
               <Menu className="w-5 h-5" />
+            </button>
+
+            {/* Compact Brand Logo on mobile & tablet */}
+            <button
+              type="button"
+              onClick={() => setActiveSection("home")}
+              aria-label="Zorvia Notes Home"
+              className="lg:hidden flex items-center gap-2 shrink-0 cursor-pointer"
+            >
+              <AppBrandLogo size="sm" />
             </button>
 
             <SmartSearchBar />
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {/* One-Tap Quick Note Button */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Google Drive Cloud Sync Button */}
             <button
               type="button"
-              onClick={handleQuickNote}
-              title={t.workspace.quickNote}
-              className="zorvia-btn-primary h-9 px-3 rounded-full text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              onClick={() =>
+                userProfile?.googleDriveLinked
+                  ? setActiveSection("settings")
+                  : handleStartGoogleLink()
+              }
+              title={
+                userProfile?.googleDriveLinked
+                  ? locale === "ar"
+                    ? "متزامن مع Google Drive — اضغط للإدارة"
+                    : "Synced with Google Drive — Manage"
+                  : t.dashboard.driveBanner.linkNow
+              }
+              aria-label={
+                userProfile?.googleDriveLinked
+                  ? locale === "ar"
+                    ? "متزامن مع Google Drive"
+                    : "Google Drive synced"
+                  : t.dashboard.driveBanner.linkNow
+              }
+              className={`h-9 rounded-full border flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer shrink-0 ${
+                userProfile?.googleDriveLinked
+                  ? "w-9 sm:w-auto sm:px-3 bg-emerald-500/12 border-emerald-500/35 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20"
+                  : "w-9 sm:w-auto sm:px-3 bg-violet-500/12 border-violet-500/35 text-violet-700 dark:text-violet-300 hover:bg-violet-500/22"
+              }`}
             >
-              <Zap className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{t.workspace.quickNote}</span>
+              {userProfile?.googleDriveLinked ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <Cloud className="w-4 h-4 shrink-0" />
+              )}
+              <span className="hidden xl:inline">
+                {userProfile?.googleDriveLinked
+                  ? locale === "ar"
+                    ? "Drive متزامن"
+                    : "Drive Synced"
+                  : locale === "ar"
+                    ? "مزامنة Drive"
+                    : "Sync Drive"}
+              </span>
             </button>
 
-            {!userProfile?.googleDriveLinked && (
+            {/* Exclusive Owner Control Panel Button (verified owner only) */}
+            {isOwner && (
               <button
                 type="button"
-                onClick={() => handleStartGoogleLink()}
-                className="hidden xl:inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-violet-500/12 dark:bg-violet-500/15 border border-violet-500/35 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/25 cursor-pointer"
+                onClick={() => setOwnerOpen(true)}
+                title={locale === "ar" ? "لوحة تحكم المالك" : "Owner Control Panel"}
+                aria-label={locale === "ar" ? "لوحة تحكم المالك" : "Owner Control Panel"}
+                className="h-9 w-9 sm:w-auto sm:px-3 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 text-black text-xs font-black flex items-center justify-center gap-1.5 shadow-md hover:brightness-110 cursor-pointer shrink-0"
               >
-                <Cloud className="w-3.5 h-3.5" />
-                <span>{t.dashboard.driveBanner.linkNow}</span>
+                <Crown className="w-4 h-4 shrink-0" />
+                <span className="hidden xl:inline">
+                  {locale === "ar" ? "لوحة المالك" : "Owner"}
+                </span>
               </button>
             )}
 
             {/* Notification Bell */}
             <div className="relative">
-              <button type="button" onClick={() => setNotifOpen((v) => !v)}
+              <button
+                type="button"
+                onClick={() => setNotifOpen((v) => !v)}
                 aria-label="Notifications"
-                className="zorvia-glass w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-primary)] relative cursor-pointer"
+                title={t.dashboard.notifications.title}
+                className="zorvia-glass w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-primary)] relative cursor-pointer hover:border-violet-400/50"
               >
                 <Bell className="w-4 h-4" />
                 <span className="w-2 h-2 rounded-full bg-rose-500 absolute top-1.5 end-2" />
               </button>
 
               {notifOpen && (
-                <div className="zorvia-glass absolute end-0 mt-2 w-72 rounded-2xl p-4 z-40 space-y-3">
+                <div className="zorvia-dropdown absolute end-0 mt-2 w-72 sm:w-80 rounded-2xl p-4 z-40 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-[var(--text-primary)]">
                       {t.dashboard.notifications.title}
@@ -801,6 +882,7 @@ export function DashboardShell() {
                     <button
                       type="button"
                       onClick={() => setNotifOpen(false)}
+                      aria-label={t.common.close}
                       className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -849,7 +931,34 @@ export function DashboardShell() {
               )}
             </div>
 
-            <ThemeAndLangControls compact />
+            <div className="hidden sm:flex">
+              <ThemeAndLangControls compact />
+            </div>
+
+            {/* Profile / Settings Button */}
+            <button
+              type="button"
+              onClick={() => setActiveSection("settings")}
+              title={t.dashboard.nav.settings}
+              aria-label={t.dashboard.nav.settings}
+              className={`w-9 h-9 rounded-full border flex items-center justify-center overflow-hidden shrink-0 cursor-pointer transition-all ${
+                activeSection === "settings"
+                  ? "border-violet-400 ring-2 ring-violet-500/40"
+                  : "border-[var(--border-glass)] bg-gradient-to-br from-violet-500/25 to-indigo-600/25 hover:border-violet-400/60"
+              }`}
+            >
+              {userProfile?.avatarUrl && !avatarBroken ? (
+                <img
+                  src={userProfile.avatarUrl}
+                  alt={userProfile.displayName}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarBroken(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <User className="w-4 h-4 text-[var(--text-primary)]" />
+              )}
+            </button>
           </div>
         </header>
 
@@ -908,20 +1017,28 @@ export function DashboardShell() {
               {/* Hero Welcome Banner on Home */}
               {activeSection === "home" && (
                 <section
-                  className="zorvia-glass rounded-[28px] p-5 sm:p-6 relative overflow-hidden flex flex-col sm:flex-row sm:items-center justify-between gap-5"
+                  className="zorvia-glass rounded-[28px] p-5 sm:p-6 relative overflow-hidden flex flex-col sm:flex-row sm:items-center justify-between gap-5 border border-violet-500/25"
                   style={{ background: "var(--hero-gradient)" }}
                 >
-                  <div className="space-y-2.5 max-w-lg relative z-10">
-                    <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--text-primary)] tracking-tight">
+                  <div className="space-y-2.5 max-w-xl relative z-10">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-violet-500/15 border border-violet-400/30 text-[11px] font-bold text-violet-700 dark:text-violet-300">
+                      <Sparkles className="w-3 h-3" />
+                      <span>
+                        {locale === "ar"
+                          ? "مساحة العمل الذكية — جاهزة للدراسة والإبداع"
+                          : "Smart Workspace — Ready for Study & Creation"}
+                      </span>
+                    </div>
+                    <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--text-primary)] tracking-tight leading-tight">
                       {userProfile?.authMode === "guest"
                         ? t.dashboard.hero.guestGreeting
                         : t.dashboard.hero.greeting}{" "}
                       <span aria-hidden="true">👋</span>
                     </h1>
-                    <p className="text-sm text-[var(--text-secondary)]">
+                    <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
                       {t.dashboard.hero.subtitle}
                     </p>
-                    <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                    <div className="pt-1 flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() =>
@@ -939,6 +1056,15 @@ export function DashboardShell() {
 
                       <button
                         type="button"
+                        onClick={handleQuickNote}
+                        className="h-10 px-4 rounded-full zorvia-glass text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5 hover:border-emerald-400/60 cursor-pointer"
+                      >
+                        <Zap className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>{t.workspace.quickNote}</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() =>
                           setFolderModal({
                             open: true,
@@ -946,7 +1072,7 @@ export function DashboardShell() {
                             defaultParentId: null,
                           })
                         }
-                        className="h-10 px-4 rounded-full zorvia-glass text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5 hover:border-violet-400/60 cursor-pointer"
+                        className="h-10 px-4 rounded-full zorvia-glass text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5 hover:border-sky-400/60 cursor-pointer"
                       >
                         <FolderPlus className="w-3.5 h-3.5 text-sky-500" />
                         <span>{t.workspace.newFolder}</span>
@@ -954,24 +1080,31 @@ export function DashboardShell() {
                     </div>
                   </div>
 
-                  {/* Stylized 3D Floating Note Illustration */}
+                  {/* New Official 3D Zorvia Icon Showcase */}
                   <div className="hidden sm:flex items-center justify-center relative shrink-0 pe-2">
-                    <div className="w-32 h-24 rounded-2xl bg-gradient-to-br from-violet-500/30 to-indigo-600/30 border border-violet-300/35 shadow-[0_0_36px_rgba(139,92,246,0.45)] flex items-center justify-center rotate-[-6deg] animate-float-slow">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src="/icons/zorvia-icon.png"
-                        alt=""
-                        className="w-16 h-16 rounded-2xl object-cover shadow-xl"
+                    <div className="relative flex items-center justify-center">
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-full bg-violet-600/35 blur-2xl scale-125 pointer-events-none"
                       />
+                      <div className="relative w-24 h-24 md:w-28 md:h-28 rounded-[26px] border border-violet-300/35 shadow-[0_14px_40px_rgba(124,58,237,0.45)] overflow-hidden bg-[#090414] animate-float-slow">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src="/icons/zorvia-icon.png"
+                          alt="Zorvia Notes"
+                          className="w-full h-full object-cover select-none"
+                          draggable={false}
+                        />
+                      </div>
                     </div>
                   </div>
                 </section>
               )}
 
-              {/* Quick Actions on Home */}
+              {/* Quick Actions on Home — 6 Real Action Cards */}
               {activeSection === "home" && (
-                <section className="space-y-2.5">
-                  <div className="flex items-center justify-between">
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
                     <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
                       <Zap className="w-4 h-4 text-amber-500 dark:text-amber-400" />
                       <span>{t.dashboard.quickActions.title}</span>
@@ -986,13 +1119,16 @@ export function DashboardShell() {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                     {[
                       {
                         key: "new-notebook",
-                        label: t.workspace.newNotebook,
+                        label: locale === "ar" ? "إنشاء دفتر جديد" : "New Notebook",
+                        sub: locale === "ar" ? "قوالب وأوراق ذكية" : "Smart templates",
                         icon: FilePlus2,
-                        tint: "from-violet-500/20 dark:from-violet-600/35 via-purple-500/5 dark:via-purple-900/20 to-transparent border-violet-500/35 dark:border-violet-400/45 text-violet-700 dark:text-violet-300",
+                        cardTint:
+                          "from-violet-500/18 via-purple-500/6 to-transparent border-violet-500/35 hover:border-violet-400/70",
+                        iconTint: "bg-violet-500/18 text-violet-600 dark:text-violet-300",
                         onClick: () =>
                           setNotebookModal({
                             open: true,
@@ -1001,33 +1137,62 @@ export function DashboardShell() {
                           }),
                       },
                       {
-                        key: "quick-note",
-                        label: t.workspace.quickNote,
-                        icon: Zap,
-                        tint: "from-emerald-500/20 dark:from-emerald-600/30 via-teal-500/5 dark:via-teal-950/20 to-transparent border-emerald-500/35 dark:border-emerald-400/40 text-emerald-700 dark:text-emerald-300",
-                        onClick: handleQuickNote,
+                        key: "import-pdf",
+                        label: locale === "ar" ? "استيراد وفتح PDF" : "Import PDF",
+                        sub: locale === "ar" ? "الجهاز أو Drive" : "Device or Drive",
+                        icon: FileUp,
+                        cardTint:
+                          "from-amber-500/18 via-orange-500/6 to-transparent border-amber-500/35 hover:border-amber-400/70",
+                        iconTint: "bg-amber-500/18 text-amber-600 dark:text-amber-300",
+                        onClick: () => setDashPdfOpen(true),
                       },
                       {
-                        key: "new-folder",
-                        label: t.workspace.newFolder,
-                        icon: FolderPlus,
-                        tint: "from-sky-500/20 dark:from-sky-600/30 via-blue-500/5 dark:via-blue-950/20 to-transparent border-sky-500/35 dark:border-sky-400/40 text-sky-700 dark:text-sky-300",
-                        onClick: () =>
-                          setFolderModal({
-                            open: true,
-                            editing: null,
-                            defaultParentId: null,
-                          }),
+                        key: "create-pdf-ai",
+                        label: locale === "ar" ? "إنشاء PDF ذكي" : "Create PDF",
+                        sub: locale === "ar" ? "يدوياً أو بالذكاء" : "Manual or AI",
+                        icon: Wand2,
+                        cardTint:
+                          "from-fuchsia-500/18 via-pink-500/6 to-transparent border-fuchsia-500/35 hover:border-fuchsia-400/70",
+                        iconTint: "bg-fuchsia-500/18 text-fuchsia-600 dark:text-fuchsia-300",
+                        onClick: () => setDashPdfOpen(true),
                       },
                       {
-                        key: "ai",
-                        label: t.dashboard.quickActions.aiAssistant,
-                        icon: Sparkles,
-                        tint: "from-amber-500/20 dark:from-amber-600/30 via-orange-500/5 dark:via-orange-950/20 to-transparent border-amber-500/35 dark:border-amber-400/40 text-amber-700 dark:text-amber-300",
-                        onClick: () =>
-                          handleModulePreview(
-                            t.dashboard.quickActions.aiAssistant
-                          ),
+                        key: "academic-ai",
+                        label:
+                          locale === "ar"
+                            ? "المساعد الأكاديمي"
+                            : "Academic AI",
+                        sub: locale === "ar" ? "حل وشرح وتلخيص" : "Solve & explain",
+                        icon: Bot,
+                        cardTint:
+                          "from-indigo-500/18 via-blue-500/6 to-transparent border-indigo-500/35 hover:border-indigo-400/70",
+                        iconTint: "bg-indigo-500/18 text-indigo-600 dark:text-indigo-300",
+                        onClick: () => setDashAiOpen(true),
+                      },
+                      {
+                        key: "smart-whiteboard",
+                        label:
+                          locale === "ar"
+                            ? "السبورة التفاعلية"
+                            : "Smart Board",
+                        sub: locale === "ar" ? "شرح ورسم AI" : "AI interactive",
+                        icon: Presentation,
+                        testId: "dashboard-open-ai-whiteboard-button",
+                        cardTint:
+                          "from-emerald-500/18 via-teal-500/6 to-transparent border-emerald-500/35 hover:border-emerald-400/70",
+                        iconTint: "bg-emerald-500/18 text-emerald-600 dark:text-emerald-300",
+                        onClick: () => setDashWbOpen(true),
+                      },
+                      {
+                        key: "qr-scanner",
+                        label:
+                          locale === "ar" ? "مسح وتوليد QR" : "QR & Barcode",
+                        sub: locale === "ar" ? "كاميرا وتوليد" : "Scan & generate",
+                        icon: QrCode,
+                        cardTint:
+                          "from-sky-500/18 via-cyan-500/6 to-transparent border-sky-500/35 hover:border-sky-400/70",
+                        iconTint: "bg-sky-500/18 text-sky-600 dark:text-sky-300",
+                        onClick: () => setDashQrOpen(true),
                       },
                     ].map((action) => {
                       const Icon = action.icon;
@@ -1035,18 +1200,72 @@ export function DashboardShell() {
                         <button
                           key={action.key}
                           type="button"
+                          data-testid={action.testId}
+                          title={action.label}
+                          aria-label={action.label}
                           onClick={action.onClick}
-                          className={`zorvia-glass rounded-2xl p-3.5 sm:p-4 bg-gradient-to-b ${action.tint} hover:-translate-y-0.5 transition-all flex flex-col items-center justify-center gap-2 text-center cursor-pointer`}
+                          className={`group zorvia-glass rounded-2xl p-3.5 sm:p-4 bg-gradient-to-b ${action.cardTint} hover:-translate-y-0.5 transition-all flex flex-col items-center justify-center gap-2 text-center cursor-pointer min-h-[112px]`}
                         >
-                          <div className="w-9 h-9 rounded-xl bg-violet-500/10 dark:bg-white/10 flex items-center justify-center">
+                          <div
+                            className={`w-10 h-10 rounded-xl ${action.iconTint} flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform`}
+                          >
                             <Icon className="w-5 h-5" />
                           </div>
-                          <span className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
-                            {action.label}
-                          </span>
+                          <div className="space-y-0.5">
+                            <div className="text-xs font-extrabold text-[var(--text-primary)] leading-tight">
+                              {action.label}
+                            </div>
+                            <div className="text-[10px] text-[var(--text-muted)] leading-tight">
+                              {action.sub}
+                            </div>
+                          </div>
                         </button>
                       );
                     })}
+                  </div>
+
+                  {/* Secondary Real Utility Bar */}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setPlansOpen(true)}
+                      className="h-8 px-3 rounded-full bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-amber-500/20 cursor-pointer"
+                    >
+                      <Crown className="w-3.5 h-3.5" />
+                      <span>
+                        {locale === "ar"
+                          ? `الباقات (${cloudSnapshot.config.freeStorageGb}GB)`
+                          : `Plans (${cloudSnapshot.config.freeStorageGb}GB)`}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setFbOpen(true)}
+                      className="h-8 px-3 rounded-full bg-violet-500/12 border border-violet-500/30 text-violet-700 dark:text-violet-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-violet-500/20 cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>
+                        {locale === "ar" ? "رأيك أو شكوى" : "Feedback"}
+                      </span>
+                    </button>
+
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => setOwnerOpen(true)}
+                        className="h-8 px-3 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 text-black text-[11px] font-black flex items-center gap-1.5 shadow-sm hover:brightness-110 cursor-pointer"
+                      >
+                        <Crown className="w-3.5 h-3.5" />
+                        <span>
+                          {locale === "ar" ? "لوحة المالك" : "Owner Panel"}
+                        </span>
+                      </button>
+                    )}
+
+                    <div className="sm:hidden ms-auto">
+                      <ThemeAndLangControls compact />
+                    </div>
                   </div>
                 </section>
               )}
@@ -1433,29 +1652,51 @@ export function DashboardShell() {
                 )}
               </div>
             )}
-            {/* ZORVIA_MAIN_QUICK_TOOLS */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-3">
-              <button type="button" data-testid="dashboard-open-ai-whiteboard-button" title="السبورة التفاعلية بالذكاء الاصطناعي" aria-label="السبورة التفاعلية بالذكاء الاصطناعي" onClick={() => setDashWbOpen(true)} className="p-3 rounded-2xl bg-emerald-600/15 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-emerald-600/25 cursor-pointer">🧑‍🏫 السبورة التفاعلية AI</button>
-              <button type="button" onClick={() => setDashPdfOpen(true)} className="p-3 rounded-2xl bg-amber-600/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-amber-600/25">📄 استوديو PDF</button>
-              <button type="button" onClick={() => setDashQrOpen(true)} className="p-3 rounded-2xl bg-sky-600/15 border border-sky-500/35 text-sky-700 dark:text-sky-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-sky-600/25">📷 قارئ QR وباركود</button>
-              <button type="button" onClick={() => setFbOpen(true)} className="p-3 rounded-2xl bg-violet-600/15 border border-violet-500/35 text-violet-700 dark:text-violet-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-violet-600/25">💬 رأيك أو شكوى</button>
-              {isOwner && (
+            {/* Quick tools access on non-Home sections so every tool stays reachable */}
+            {activeSection !== "home" && activeSection !== "trash" && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setOwnerOpen(true)}
-                  className="p-3 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 text-black text-xs font-black flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+                  onClick={() => setDashPdfOpen(true)}
+                  className="h-8 px-3 rounded-full bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-amber-500/20 cursor-pointer"
                 >
-                  👑 لوحة المالك
+                  <FileUp className="w-3.5 h-3.5" />
+                  <span>{locale === "ar" ? "استوديو PDF" : "PDF Studio"}</span>
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setPlansOpen(true)}
-                className="p-3 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-amber-500/25 cursor-pointer"
-              >
-                ☁️ الباقات ({cloudSnapshot.config.freeStorageGb}GB)
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => setDashWbOpen(true)}
+                  className="h-8 px-3 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-emerald-500/20 cursor-pointer"
+                >
+                  <Presentation className="w-3.5 h-3.5" />
+                  <span>{locale === "ar" ? "السبورة التفاعلية" : "Smart Board"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDashQrOpen(true)}
+                  className="h-8 px-3 rounded-full bg-sky-500/12 border border-sky-500/30 text-sky-700 dark:text-sky-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-sky-500/20 cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>{locale === "ar" ? "QR وباركود" : "QR Code"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFbOpen(true)}
+                  className="h-8 px-3 rounded-full bg-violet-500/12 border border-violet-500/30 text-violet-700 dark:text-violet-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-violet-500/20 cursor-pointer"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>{locale === "ar" ? "رأيك أو شكوى" : "Feedback"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlansOpen(true)}
+                  className="h-8 px-3 rounded-full bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1.5 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  <span>{locale === "ar" ? `الباقات (${cloudSnapshot.config.freeStorageGb}GB)` : `Plans (${cloudSnapshot.config.freeStorageGb}GB)`}</span>
+                </button>
+              </div>
+            )}
             {/* Notebooks Grid / List or Empty State */}
                 {visibleNotebooks.length === 0 ? (
                   <div className="zorvia-glass rounded-[28px] p-7 sm:p-10 text-center flex flex-col items-center justify-center space-y-3">
@@ -1571,6 +1812,7 @@ export function DashboardShell() {
                             : null
                         }
                         viewMode={viewMode}
+                        onShare={handleShareNotebook}
                         onToggleFavorite={async (item) => {
                           const nowFav = await toggleNotebookFavorite(item.id);
                           showToast(
