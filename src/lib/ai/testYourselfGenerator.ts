@@ -26,6 +26,12 @@ export interface GeneratedQuizQuestion {
   options: [string, string, string, string];
   correctIndex: 0 | 1 | 2 | 3;
   explanation: string;
+  /** Optional structured scientific rule, formula, or step-by-step derivation */
+  scientificRule?: string;
+  /** Optional per-option note explaining why each distractor is wrong (aligned with options after shuffle) */
+  wrongOptionNotes?: string[];
+  /** Optional brief confirmation line shown when student answers correctly */
+  briefConfirmation?: string;
   conceptTag: string;
   fingerprint: string;
   difficulty: QuizDifficultyId;
@@ -79,6 +85,9 @@ interface RawAiQuestion {
   options?: unknown;
   correctIndex?: unknown;
   explanation?: unknown;
+  scientificRule?: unknown;
+  wrongOptionNotes?: unknown;
+  briefConfirmation?: unknown;
   conceptTag?: unknown;
   needsVisual?: unknown;
   visualKind?: unknown;
@@ -127,11 +136,21 @@ export function normalizeTextForFingerprint(raw: string): string {
     .trim();
 }
 
+function stripArabicCommonPrefix(token: string): string {
+  if (token.length > 5 && /^(?:لل|وال|بال|كال|فال)/.test(token)) {
+    return token.slice(token.startsWith("لل") ? 2 : 3);
+  }
+  if (token.length > 4 && token.startsWith("ال")) {
+    return token.slice(2);
+  }
+  return token;
+}
+
 function extractTokenSet(raw: string): Set<string> {
   const norm = normalizeTextForFingerprint(raw);
   const tokens = norm
     .split(" ")
-    .map((t) => (t.length > 4 && t.startsWith("ال") ? t.slice(2) : t))
+    .map((t) => stripArabicCommonPrefix(t))
     .filter((t) => t.length >= 2 && !AR_STOPWORDS.has(t) && !EN_STOPWORDS.has(t));
   return new Set(tokens);
 }
@@ -206,6 +225,18 @@ function cleanQuizText(raw: unknown): string {
     .trim();
 }
 
+function cleanMultilineQuizText(raw: unknown): string {
+  const str = String(raw ?? "").trim();
+  if (!str) return "";
+  return sanitizeBoardText(cleanLatexToReadableMath(str))
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+}
+
 function stripOptionPrefix(raw: string): string {
   return raw
     .replace(/^\s*(?:[أبجدهـABCD]|[1-4])\s*[.)\-–—:]\s*/i, "")
@@ -234,11 +265,17 @@ function normalizeVisualKind(raw: unknown): QuestionVisualKind {
 function seededShuffleOptions(
   options: [string, string, string, string],
   correctIndex: number,
-  seed: number
-): { options: [string, string, string, string]; correctIndex: 0 | 1 | 2 | 3 } {
+  seed: number,
+  wrongNotes?: string[]
+): {
+  options: [string, string, string, string];
+  correctIndex: 0 | 1 | 2 | 3;
+  wrongOptionNotes?: string[];
+} {
   const tagged = options.map((text, idx) => ({
     text,
     isCorrect: idx === correctIndex,
+    wrongNote: wrongNotes?.[idx] ?? "",
   }));
   // Deterministic pseudo-random Fisher-Yates shuffle based on question index & seed
   let s = (seed * 1664525 + 1013904223) >>> 0;
@@ -250,6 +287,7 @@ function seededShuffleOptions(
     tagged[j] = tmp;
   }
   const newCorrect = tagged.findIndex((t) => t.isCorrect);
+  const alignedNotes = tagged.map((t) => t.wrongNote);
   return {
     options: [
       tagged[0].text,
@@ -258,6 +296,7 @@ function seededShuffleOptions(
       tagged[3].text,
     ],
     correctIndex: (newCorrect >= 0 && newCorrect <= 3 ? newCorrect : 0) as 0 | 1 | 2 | 3,
+    wrongOptionNotes: alignedNotes.some((n) => n.length > 0) ? alignedNotes : undefined,
   };
 }
 
@@ -364,7 +403,10 @@ function buildBatchSystemPrompt(blueprint: QuizSetupBlueprint): string {
       "question": "نص السؤال واضح ودقيق بدون ترقيم",
       "options": ["الخيار الأول", "الخيار الثاني", "الخيار الثالث", "الخيار الرابع"],
       "correctIndex": 0,
-      "explanation": "شرح دقيق وموجز للسبب العلمي للإجابة الصحيحة",
+      "explanation": "شرح واضح ومفصل يبين سبب صحة الإجابة الصحيحة",
+      "briefConfirmation": "توضيح موجز (جملة واحدة) لتأكيد المعلومة عند الحل الصحيح",
+      "scientificRule": "القاعدة العلمية أو القانون أو الخطوات الرياضية/الكيميائية الكاملة للحل بصيغة Unicode نظيفة (كل خطوة في سطر)",
+      "wrongOptionNotes": ["", "سبب خطأ الخيار الثاني بإيجاز ودقة", "سبب خطأ الخيار الثالث بإيجاز ودقة", "سبب خطأ الخيار الرابع بإيجاز ودقة"],
       "conceptTag": "عنوان الفكرة الفرعية المختبرة (2-4 كلمات)",
       "needsVisual": false,
       "visualKind": "none",
@@ -388,7 +430,7 @@ Non-negotiable rules:
 3. Curriculum language: International / English terminology matching ${blueprint.curriculumLanguage === "foreign" ? "foreign/languages schools & universities" : "academic standards"}.
 4. Difficulty (${diffMeta.labelEn}): ${diffDirective}
 5. ZERO DUPLICATION: Never repeat any question stem, numeric setup, or core concept listed in the previously generated summary. Every item must test a genuinely distinct angle.
-6. Exactly 4 distinct non-empty options per question, exactly 1 correctIndex (0..3), and a concise accurate explanation.
+6. Exactly 4 distinct non-empty options per question, exactly 1 correctIndex (0..3), a clear explanation, briefConfirmation, scientificRule (with clean step-by-step law/derivation), and wrongOptionNotes (empty string for correctIndex, short reason why each wrong option fails).
 7. Clean textbook Unicode notation for formulas (e.g., H₂O, E = mc², Fe²⁺, Ω, →). NEVER output raw LaTeX like \\text, \\frac, curly braces { }, or ^.
 8. Smart visual questions: if the question genuinely benefits from a figure (circuit, geometry triangle/circle, wave, atom, anatomy, map, cycle, chart, or flow diagram), set needsVisual=true, accurate visualKind, concise visualQuery (2-4 concrete English nouns for image search), visualCaption, and up to 4 short diagramLabels. Otherwise set visualKind="none".
 
@@ -399,7 +441,10 @@ Exact JSON schema:
       "question": "Clear question text without numbering",
       "options": ["Option 1", "Option 2", "Option 3", "Option 4"],
       "correctIndex": 0,
-      "explanation": "Concise explanation of why the correct option is right",
+      "explanation": "Clear explanation of why the correct option is right",
+      "briefConfirmation": "One-line confirmation shown when student answers correctly",
+      "scientificRule": "Core scientific rule, law, or full math/chemistry step-by-step solution in clean Unicode",
+      "wrongOptionNotes": ["", "Why option 2 is incorrect", "Why option 3 is incorrect", "Why option 4 is incorrect"],
       "conceptTag": "Short tested sub-concept (2-4 words)",
       "needsVisual": false,
       "visualKind": "none",
@@ -596,6 +641,15 @@ function scoreWikiHit(topic: string, hitTitle: string, hitSnippet: string): numb
   const topicTokens = Array.from(extractTokenSet(topic));
   if (topicTokens.length === 0) return -1;
 
+  const titleTokenStr = normTitle
+    .split(" ")
+    .map((t) => stripArabicCommonPrefix(t))
+    .join(" ");
+  const snippetTokenStr = normSnippet
+    .split(" ")
+    .map((t) => stripArabicCommonPrefix(t))
+    .join(" ");
+
   let score = 0;
   // Strong bonus when the article title contains the exact normalized topic or core 2-word phrase
   if (normTitle === normTopic) score += 120;
@@ -603,14 +657,14 @@ function scoreWikiHit(topic: string, hitTitle: string, hitSnippet: string): numb
   else if (normTitle.includes(normTopic) && normTopic.length >= 5) score += 65;
 
   const corePair = topicTokens.slice(0, 2).join(" ");
-  if (topicTokens.length >= 2 && normTitle.includes(corePair)) {
+  if (topicTokens.length >= 2 && (normTitle.includes(corePair) || titleTokenStr.includes(corePair))) {
     score += 75;
   }
 
   let matchedCount = 0;
   topicTokens.forEach((tk, idx) => {
-    const inTitle = normTitle.includes(tk);
-    const inSnippet = normSnippet.includes(tk);
+    const inTitle = normTitle.includes(tk) || titleTokenStr.includes(tk);
+    const inSnippet = normSnippet.includes(tk) || snippetTokenStr.includes(tk);
     if (inTitle || inSnippet) matchedCount += 1;
     // Leading topic words (e.g. "قانون أوم" in "قانون أوم للدوائر المغلقة") carry far higher weight
     const leadWeight = idx < 2 ? 2.2 : 1;
@@ -639,10 +693,13 @@ async function fetchStrictWikiResearch(
 
   const primaryHost = isAr ? "ar.wikipedia.org" : "en.wikipedia.org";
   const coreTokens = Array.from(extractTokenSet(cleanTopic));
-  const coreQuery = coreTokens.slice(0, 2).join(" ");
+  const rawMeaningfulWords = cleanTopic
+    .split(" ")
+    .filter((w) => w.length >= 2 && !AR_STOPWORDS.has(w.toLowerCase()) && !EN_STOPWORDS.has(w.toLowerCase()));
+  const coreQuery = (rawMeaningfulWords.slice(0, 2).join(" ") || coreTokens.slice(0, 2).join(" ")).trim();
   const queries = Array.from(
     new Set(
-      [cleanTopic, coreTokens.length >= 3 && coreQuery.length >= 4 ? coreQuery : ""].filter(
+      [cleanTopic, (rawMeaningfulWords.length >= 3 || coreTokens.length >= 3) && coreQuery.length >= 4 ? coreQuery : ""].filter(
         Boolean
       )
     )
@@ -682,7 +739,10 @@ async function fetchStrictWikiResearch(
     return { title: topic, englishTitle: "", sentences: [], rawSummary: "" };
   }
 
-  const topTitles = rankedHits.slice(0, 2).map((h) => h.title);
+  const topTitles =
+    rankedHits[0].score >= 100
+      ? [rankedHits[0].title]
+      : rankedHits.slice(0, 2).map((h) => h.title);
   const bestTitle = topTitles[0];
 
   const [extractData, langData] = await Promise.all([
@@ -776,10 +836,13 @@ function buildWikiGroundedBackupBatch(params: {
   if (params.wiki.sentences.length < 3) return out;
 
   const isGoodTerm = (w: string): boolean => {
-    if (w.length < 4) return false;
-    const k = normalizeTextForFingerprint(w);
+    const cleaned = cleanQuizText(w);
+    if (cleaned.length < 3) return false;
+    if (/[\\{}^_[\]=+<>/*|~`#$@%&]/.test(cleaned)) return false;
+    if (!/\p{L}{3,}/u.test(cleaned)) return false;
+    const k = normalizeTextForFingerprint(cleaned);
     if (k.length < 4) return false;
-    const stripped = k.startsWith("ال") && k.length > 5 ? k.slice(2) : k;
+    const stripped = stripArabicCommonPrefix(k);
     return (
       !AR_STOPWORDS.has(k) &&
       !AR_STOPWORDS.has(stripped) &&
@@ -854,7 +917,10 @@ function buildWikiGroundedBackupBatch(params: {
     // Choose an informative term (avoiding leading boilerplate words)
     const targetWord = words[(i * 3 + Math.floor(words.length / 2)) % words.length];
     const escapedTarget = targetWord.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const maskedSentence = sentence.replace(new RegExp(escapedTarget), "________");
+    const boundaryRe = new RegExp(`(^|[\\s«»"'().,;:!؟?])(${escapedTarget})(?=[\\s«»"'().,;:!؟?]|$)`);
+    const maskedSentence = boundaryRe.test(sentence)
+      ? sentence.replace(boundaryRe, "$1________")
+      : sentence.replace(new RegExp(escapedTarget), "________");
     if (maskedSentence === sentence) continue;
 
     const stem = isAr
@@ -873,11 +939,35 @@ function buildWikiGroundedBackupBatch(params: {
       normalizeTextForFingerprint(maskedSentence),
       params.startIdx + i * 11
     );
+    const wrongNotes = [
+      "",
+      isAr
+        ? `المصطلح «${distractors[0]}» يعبّر عن مفهوم مختلف داخل موضوع «${params.wiki.title}» ولا يحقق معنى العبارة المرجعية.`
+        : `"${distractors[0]}" refers to a different concept and does not complete the verified statement accurately.`,
+      isAr
+        ? `المصطلح «${distractors[1]}» غير مطابق للسياق العلمي المذكور في العبارة؛ لذا يؤدي لاختلال التعريف الدقيق.`
+        : `"${distractors[1]}" does not match the scientific context of the statement.`,
+      isAr
+        ? `المصطلح «${distractors[2]}» لا يصف الفكرة المقصودة هنا وفق المرجع العلمي للموضوع.`
+        : `"${distractors[2]}" does not represent the intended term in the reference statement.`,
+    ];
     const shuffled = seededShuffleOptions(
-      [targetWord, distractors[0], distractors[1], distractors[2]],
+      [
+        cleanQuizText(targetWord),
+        cleanQuizText(distractors[0]),
+        cleanQuizText(distractors[1]),
+        cleanQuizText(distractors[2]),
+      ],
       0,
-      params.startIdx + i + 17
+      params.startIdx + i + 17,
+      wrongNotes
     );
+
+    if (shuffled.options.some((o) => !o || o.trim().length < 2)) continue;
+    const uniqueCleanOpts = new Set(shuffled.options.map((o) => normalizeTextForFingerprint(o)));
+    if (uniqueCleanOpts.size < 4) continue;
+
+    const cleanedSentence = cleanQuizText(sentence);
 
     params.existingEntries.push(check.entry);
     out.push({
@@ -887,8 +977,15 @@ function buildWikiGroundedBackupBatch(params: {
       options: shuffled.options,
       correctIndex: shuffled.correctIndex,
       explanation: isAr
-        ? `المصطلح الدقيق وفق المرجع العلمي للموضوع هو «${targetWord}»: ${sentence}`
-        : `The exact term from the verified topic reference is "${targetWord}": ${sentence}`,
+        ? `المصطلح الدقيق وفق المرجع العلمي للموضوع هو «${targetWord}» لأن العبارة الصحيحة تنص على: ${cleanedSentence}`
+        : `The exact term from the verified topic reference is "${targetWord}" because the reference states: ${cleanedSentence}`,
+      briefConfirmation: isAr
+        ? `أحسنت! «${targetWord}» هو المصطلح الصحيح الذي يكمل الحقيقة العلمية داخل «${params.wiki.title}».`
+        : `Correct! "${targetWord}" accurately completes the verified fact in "${params.wiki.title}".`,
+      scientificRule: isAr
+        ? `القاعدة / النص المرجعي الكامل (${params.wiki.title}):\n${cleanedSentence}`
+        : `Verified Reference Rule (${params.wiki.title}):\n${cleanedSentence}`,
+      wrongOptionNotes: shuffled.wrongOptionNotes,
       conceptTag,
       fingerprint: check.fingerprint,
       difficulty: params.blueprint.difficulty,
@@ -1036,19 +1133,32 @@ export async function generateTestYourselfQuiz(params: {
               continue;
             }
 
-            const rawIdx = Number(raw.correctIndex);
+            const rawIdxRaw = raw.correctIndex;
+            const rawIdx =
+              rawIdxRaw === null || rawIdxRaw === undefined || rawIdxRaw === ""
+                ? 0
+                : Number(rawIdxRaw);
             const safeIdx = Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx <= 3 ? rawIdx : 0;
+            const rawWrongNotes = Array.isArray(raw.wrongOptionNotes)
+              ? raw.wrongOptionNotes.slice(0, 4).map((n) => cleanQuizText(n))
+              : undefined;
             const shuffled = seededShuffleOptions(
               [cleanedOpts[0], cleanedOpts[1], cleanedOpts[2], cleanedOpts[3]],
               safeIdx,
-              questions.length + 1 + batchAttemptCount * 7
+              questions.length + 1 + batchAttemptCount * 7,
+              rawWrongNotes
             );
 
             const explanation =
-              cleanQuizText(raw.explanation) ||
+              cleanMultilineQuizText(raw.explanation) ||
               (isAr
                 ? `الإجابة الصحيحة هي «${shuffled.options[shuffled.correctIndex]}» وفق نطاق الموضوع المحدد.`
                 : `The correct answer is "${shuffled.options[shuffled.correctIndex]}" strictly within the selected topic.`);
+            const scientificRule =
+              cleanMultilineQuizText(raw.scientificRule) ||
+              cleanMultilineQuizText(raw.equation) ||
+              undefined;
+            const briefConfirmation = cleanQuizText(raw.briefConfirmation) || undefined;
 
             const qObj: GeneratedQuizQuestion = {
               id: `q_${questions.length + 1}_${dupCheck.fingerprint.slice(3, 9)}`,
@@ -1057,6 +1167,9 @@ export async function generateTestYourselfQuiz(params: {
               options: shuffled.options,
               correctIndex: shuffled.correctIndex,
               explanation,
+              scientificRule,
+              wrongOptionNotes: shuffled.wrongOptionNotes,
+              briefConfirmation,
               conceptTag,
               fingerprint: dupCheck.fingerprint,
               difficulty: blueprint.difficulty,

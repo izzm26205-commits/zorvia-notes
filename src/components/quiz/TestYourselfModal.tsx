@@ -421,6 +421,7 @@ export function TestYourselfModal({
   if (activeQuizSession) {
     return (
       <TestYourselfExamRunner
+        key={activeQuizSession.generatedAt}
         session={activeQuizSession}
         locale={locale}
         onExit={() => {
@@ -487,7 +488,7 @@ export function TestYourselfModal({
                 {isAr ? "اختبر نفسك" : "Test Yourself"}
               </h1>
               <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/15 border border-violet-500/30 text-violet-600 dark:text-violet-300">
-                {isAr ? "المرحلة 2 من 3 · توليد ذكي وامتحان حي" : "Phase 2 of 3 · Live Exam"}
+                {isAr ? "المرحلة 3 من 3 · تصحيح وشرح تفصيلي" : "Phase 3 of 3 · Full Review"}
               </span>
             </div>
             <p className="text-[11px] sm:text-xs text-[var(--text-secondary)] truncate">
@@ -1490,8 +1491,8 @@ export function TestYourselfModal({
 
                 <div className="rounded-xl bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-secondary)] text-center font-medium">
                   {isAr
-                    ? `${safeQuestionCount} سؤال × ${difficultyMeta.secondsPerQuestion} ثانية (${difficultyMeta.labelAr}) = ${Math.round(duration.totalMinutes)} دقيقة`
-                    : `${safeQuestionCount} Qs × ${difficultyMeta.secondsPerQuestion}s (${difficultyMeta.labelEn}) = ${Math.round(duration.totalMinutes)} min`}
+                    ? `${safeQuestionCount} سؤال × ${difficultyMeta.secondsPerQuestion} ثانية (${difficultyMeta.labelAr}) = ${duration.humanTextAr}`
+                    : `${safeQuestionCount} Qs × ${difficultyMeta.secondsPerQuestion}s (${difficultyMeta.labelEn}) = ${duration.humanTextEn}`}
                 </div>
               </div>
             </div>

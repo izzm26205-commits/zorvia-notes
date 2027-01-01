@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Award,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -13,24 +12,24 @@ import {
   Grid3X3,
   Image as ImageIcon,
   Lock,
-  Maximize2,
-  RotateCcw,
   Send,
   ShieldCheck,
   Timer,
   X,
-  XCircle,
 } from "lucide-react";
 import type {
-  GeneratedQuizQuestion,
   PracticalAdviceSessionData,
   QuizSessionData,
 } from "@/lib/ai/testYourselfGenerator";
-import {
-  generateSmartSvgDiagram,
-  type QuestionVisualAsset,
-} from "@/lib/ai/testYourselfVisuals";
 import { getDifficultyById } from "@/lib/quiz/testYourselfConfig";
+import {
+  QuestionVisualCard,
+  formatCountdownClock,
+} from "@/components/quiz/TestYourselfShared";
+import {
+  TestYourselfResultsScreen,
+  type ExamSubmissionReason,
+} from "@/components/quiz/TestYourselfResultsScreen";
 
 export interface TestYourselfExamRunnerProps {
   session: QuizSessionData;
@@ -42,103 +41,10 @@ export interface TestYourselfExamRunnerProps {
   onNewExam: () => void;
 }
 
-type SubmissionReason = "manual" | "timeout";
 type PaletteFilter = "all" | "answered" | "unanswered" | "flagged";
-type ReviewFilter = "all" | "wrong" | "unanswered" | "correct";
 
 const OPTION_LETTERS_AR = ["أ", "ب", "ج", "د"] as const;
 const OPTION_LETTERS_EN = ["A", "B", "C", "D"] as const;
-
-export function formatCountdownClock(totalSeconds: number): string {
-  const safe = Math.max(0, Math.floor(totalSeconds));
-  const hours = Math.floor(safe / 3600);
-  const minutes = Math.floor((safe % 3600) / 60);
-  const seconds = safe % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  if (hours > 0) {
-    return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
-  }
-  return `${pad(minutes)}:${pad(seconds)}`;
-}
-
-function svgToDataUri(svgMarkup: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
-}
-
-function QuestionVisualCard({
-  visual,
-  question,
-  isAr,
-  onZoom,
-}: {
-  visual: QuestionVisualAsset;
-  question: GeneratedQuizQuestion;
-  isAr: boolean;
-  onZoom: (src: string, caption: string, credit: string) => void;
-}) {
-  const [imgFailed, setImgFailed] = useState(false);
-
-  const fallbackSvgUri = useMemo(() => {
-    const svg =
-      visual.svgMarkup ??
-      generateSmartSvgDiagram(
-        {
-          kind:
-            visual.kind === "photo" || visual.kind === "map"
-              ? "diagram"
-              : visual.kind,
-          title: visual.caption || question.conceptTag,
-          labels: [question.conceptTag],
-        },
-        isAr
-      );
-    return svgToDataUri(svg);
-  }, [visual.svgMarkup, visual.kind, visual.caption, question.conceptTag, isAr]);
-
-  const activeSrc =
-    visual.imageUrl && !imgFailed ? visual.imageUrl : fallbackSvgUri;
-
-  return (
-    <figure
-      data-testid="exam-question-visual"
-      className="rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)]/80 overflow-hidden flex flex-col"
-    >
-      <div className="relative bg-slate-950/90 aspect-[16/10] flex items-center justify-center overflow-hidden group">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={activeSrc}
-          alt={visual.alt || visual.caption}
-          onError={() => setImgFailed(true)}
-          className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-[1.02]"
-        />
-        <button
-          type="button"
-          onClick={() => onZoom(activeSrc, visual.caption, visual.credit)}
-          aria-label={isAr ? "تكبير الشكل التوضيحي" : "Zoom figure"}
-          className="absolute bottom-2.5 end-2.5 h-8 px-2.5 rounded-xl bg-slate-950/80 border border-white/15 text-white text-[11px] font-bold flex items-center gap-1.5 hover:bg-violet-600/90 transition cursor-pointer"
-        >
-          <Maximize2 className="w-3.5 h-3.5" />
-          <span>{isAr ? "تكبير" : "Zoom"}</span>
-        </button>
-      </div>
-      <figcaption className="px-3.5 py-2.5 border-t border-[var(--border-subtle)] flex items-start justify-between gap-2 text-[11px]">
-        <div className="min-w-0">
-          <div className="font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-            <ImageIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            <span className="truncate">{visual.caption}</span>
-          </div>
-          <div className="text-[10px] text-[var(--text-muted)] mt-0.5 truncate">
-            {imgFailed
-              ? isAr
-                ? "مخطط علمي مولّد ذكياً · Zorvia"
-                : "Smart Educational Diagram · Zorvia"
-              : visual.credit}
-          </div>
-        </div>
-      </figcaption>
-    </figure>
-  );
-}
 
 export function TestYourselfExamRunner({
   session,
@@ -167,13 +73,12 @@ export function TestYourselfExamRunner({
   const [flaggedIds, setFlaggedIds] = useState<Set<string>>(() => new Set());
   const [remainingSeconds, setRemainingSeconds] = useState(initialDurationSeconds);
   const [isLocked, setIsLocked] = useState(false);
-  const [submissionReason, setSubmissionReason] = useState<SubmissionReason | null>(null);
+  const [submissionReason, setSubmissionReason] = useState<ExamSubmissionReason | null>(null);
   const [submittedAtMs, setSubmittedAtMs] = useState<number | null>(null);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
   const [paletteExpanded, setPaletteExpanded] = useState(false);
   const [paletteFilter, setPaletteFilter] = useState<PaletteFilter>("all");
-  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
   const [zoomedVisual, setZoomedVisual] = useState<{
     src: string;
     caption: string;
@@ -182,7 +87,7 @@ export function TestYourselfExamRunner({
 
   const questionAreaRef = useRef<HTMLDivElement | null>(null);
 
-  const finalizeExam = useCallback((reason: SubmissionReason) => {
+  const finalizeExam = useCallback((reason: ExamSubmissionReason) => {
     if (autoSubmittedRef.current) return;
     autoSubmittedRef.current = true;
     setIsLocked(true);
@@ -301,35 +206,34 @@ export function TestYourselfExamRunner({
       });
   }, [session.questions, answers, flaggedIds, paletteFilter]);
 
-  const grading = useMemo(() => {
-    let correct = 0;
-    let wrong = 0;
-    let blank = 0;
-    const rows = session.questions.map((q) => {
-      const chosen = answers[q.id];
-      const hasAnswer = typeof chosen === "number";
-      const isCorrect = hasAnswer && chosen === q.correctIndex;
-      if (!hasAnswer) blank += 1;
-      else if (isCorrect) correct += 1;
-      else wrong += 1;
-      return { question: q, chosen: hasAnswer ? chosen : null, isCorrect };
-    });
-    const pct = totalQuestions > 0 ? Math.round((correct / totalQuestions) * 100) : 0;
-    const elapsedSeconds = submittedAtMs
-      ? Math.min(
-          initialDurationSeconds,
-          Math.max(1, Math.round((submittedAtMs - startedAtRef.current) / 1000))
-        )
-      : initialDurationSeconds - remainingSeconds;
-    return { correct, wrong, blank, pct, rows, elapsedSeconds };
-  }, [session.questions, answers, totalQuestions, submittedAtMs, initialDurationSeconds, remainingSeconds]);
+  const elapsedSeconds = useMemo(() => {
+    if (submissionReason === "timeout") {
+      return initialDurationSeconds;
+    }
+    if (submittedAtMs) {
+      return Math.min(
+        initialDurationSeconds,
+        Math.max(1, Math.round((submittedAtMs - startedAtRef.current) / 1000))
+      );
+    }
+    return Math.max(0, initialDurationSeconds - remainingSeconds);
+  }, [submissionReason, submittedAtMs, initialDurationSeconds, remainingSeconds]);
 
-  const filteredReviewRows = useMemo(() => {
-    if (reviewFilter === "correct") return grading.rows.filter((r) => r.isCorrect);
-    if (reviewFilter === "wrong") return grading.rows.filter((r) => r.chosen !== null && !r.isCorrect);
-    if (reviewFilter === "unanswered") return grading.rows.filter((r) => r.chosen === null);
-    return grading.rows;
-  }, [grading.rows, reviewFilter]);
+  // Immediately render the full-screen Results & Detailed Review Screen once locked
+  if (isLocked) {
+    return (
+      <TestYourselfResultsScreen
+        session={session}
+        answers={answers}
+        locale={locale}
+        submissionReason={submissionReason ?? "manual"}
+        elapsedSeconds={elapsedSeconds}
+        totalDurationSeconds={initialDurationSeconds}
+        onNewExam={onNewExam}
+        onExit={onExit}
+      />
+    );
+  }
 
   return (
     <div
@@ -436,13 +340,12 @@ export function TestYourselfExamRunner({
         </div>
       </header>
 
-      {/* Main Content Area: Live Exam OR Locked Auto-Graded Result View */}
+      {/* Main Content Area: Live Exam */}
       <div
         ref={questionAreaRef}
         className="relative z-10 flex-1 overflow-y-auto overscroll-contain"
       >
-        {!isLocked ? (
-          <div className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 space-y-4 pb-10">
+        <div className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 space-y-4 pb-10">
             {/* Grounding info note when verified topic reference was used */}
             {session.groundingNoteAr && (
               <div className="rounded-2xl border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs font-semibold text-sky-700 dark:text-sky-200 flex items-center gap-2">
@@ -646,17 +549,19 @@ export function TestYourselfExamRunner({
                             : "border-[var(--border-subtle)] bg-[var(--bg-input)]/75 hover:border-violet-400/65 hover:bg-[var(--bg-surface-hover)]"
                         }`}
                       >
-                        {/* Explicit Checkbox beside every option displaying ✅ when selected */}
+                        {/* Explicit Checkbox beside every option displaying crisp check when selected */}
                         <span
                           aria-hidden="true"
                           data-testid={`exam-option-checkbox-${optIdx}`}
                           className={`w-8 h-8 rounded-xl border-2 flex items-center justify-center shrink-0 transition-all text-base font-black ${
                             selected
-                              ? "bg-emerald-500 border-emerald-300 text-white shadow-sm"
+                              ? "bg-emerald-500 border-emerald-200 text-white shadow-sm"
                               : "bg-[var(--bg-surface)] border-[var(--border-glass)] text-transparent"
                           }`}
                         >
-                          {selected ? "✅" : ""}
+                          {selected ? (
+                            <Check className="w-5 h-5 stroke-[3.5] text-white" />
+                          ) : null}
                         </span>
 
                         {/* Letter Pill (أ، ب، ج، د / A, B, C, D) */}
@@ -681,241 +586,6 @@ export function TestYourselfExamRunner({
               </section>
             )}
           </div>
-        ) : (
-          /* LOCKED AUTO-GRADED RESULT & READ-ONLY REVIEW SCREEN */
-          <div
-            data-testid="exam-result-view"
-            className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-5 sm:py-7 space-y-5 pb-12"
-          >
-            {/* Lock / Timeout Banner */}
-            <div
-              data-testid="exam-lock-banner"
-              className={`rounded-3xl p-5 sm:p-6 border flex flex-wrap items-center justify-between gap-4 ${
-                submissionReason === "timeout"
-                  ? "border-rose-500/60 bg-rose-500/12"
-                  : "border-emerald-500/50 bg-emerald-500/10"
-              }`}
-            >
-              <div className="flex items-start gap-3.5">
-                <div
-                  className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
-                    submissionReason === "timeout"
-                      ? "bg-rose-500/20 text-rose-500"
-                      : "bg-emerald-500/20 text-emerald-500"
-                  }`}
-                >
-                  {submissionReason === "timeout" ? (
-                    <Lock className="w-6 h-6" />
-                  ) : (
-                    <Award className="w-6 h-6" />
-                  )}
-                </div>
-                <div className="space-y-1">
-                  <h2 className="text-lg sm:text-xl font-black text-[var(--text-primary)]">
-                    {submissionReason === "timeout"
-                      ? isUiAr
-                        ? "انتهى الوقت (00:00) — تم إغلاق الامتحان وتجميد الإجابات تلقائياً"
-                        : "Time is up (00:00) — Exam auto-locked and answers frozen"
-                      : isUiAr
-                        ? "تم تسليم الامتحان وتجميد الإجابات بنجاح"
-                        : "Exam submitted & answers locked"}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-                    {isUiAr
-                      ? "تم تصحيح إجاباتك تلقائياً بناءً على نموذج الإجابة الرسمي. لا يُسمح بأي تعديل إضافي بعد الإغلاق."
-                      : "Your answers have been automatically graded and locked in read-only mode."}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  data-testid="exam-new-quiz-btn"
-                  onClick={onNewExam}
-                  className="h-10 px-4 rounded-2xl zorvia-btn-primary text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  {isUiAr ? "امتحان جديد" : "New Exam"}
-                </button>
-                <button
-                  type="button"
-                  onClick={onExit}
-                  className="h-10 px-4 rounded-2xl zorvia-glass text-xs font-bold cursor-pointer"
-                >
-                  {isUiAr ? "إغلاق" : "Close"}
-                </button>
-              </div>
-            </div>
-
-            {/* Score Summary KPI Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-              <div className="zorvia-glass rounded-2xl p-4 text-center col-span-2 sm:col-span-1 border-violet-500/45">
-                <div className="text-[11px] font-bold text-[var(--text-muted)]">
-                  {isUiAr ? "النسبة النهائية" : "Final Score"}
-                </div>
-                <div
-                  data-testid="exam-score-percent"
-                  className="text-3xl font-black font-mono text-violet-600 dark:text-violet-300 mt-1"
-                >
-                  {grading.pct}%
-                </div>
-                <div className="text-xs font-bold text-[var(--text-secondary)] mt-0.5 font-mono">
-                  {grading.correct} / {totalQuestions}
-                </div>
-              </div>
-              <div className="zorvia-glass rounded-2xl p-4 text-center">
-                <div className="text-[11px] font-bold text-[var(--text-muted)]">
-                  {isUiAr ? "إجابات صحيحة" : "Correct"}
-                </div>
-                <div className="text-2xl font-black font-mono text-emerald-500 mt-1">
-                  {grading.correct}
-                </div>
-              </div>
-              <div className="zorvia-glass rounded-2xl p-4 text-center">
-                <div className="text-[11px] font-bold text-[var(--text-muted)]">
-                  {isUiAr ? "إجابات خاطئة" : "Wrong"}
-                </div>
-                <div className="text-2xl font-black font-mono text-rose-500 mt-1">
-                  {grading.wrong}
-                </div>
-              </div>
-              <div className="zorvia-glass rounded-2xl p-4 text-center">
-                <div className="text-[11px] font-bold text-[var(--text-muted)]">
-                  {isUiAr ? "بدون إجابة" : "Unanswered"}
-                </div>
-                <div className="text-2xl font-black font-mono text-amber-500 mt-1">
-                  {grading.blank}
-                </div>
-              </div>
-              <div className="zorvia-glass rounded-2xl p-4 text-center">
-                <div className="text-[11px] font-bold text-[var(--text-muted)]">
-                  {isUiAr ? "الزمن المستغرق" : "Time Used"}
-                </div>
-                <div
-                  dir="ltr"
-                  className="text-xl font-black font-mono text-sky-400 mt-1.5"
-                >
-                  {formatCountdownClock(grading.elapsedSeconds)}
-                </div>
-              </div>
-            </div>
-
-            {/* Review Filter Pills */}
-            <div className="flex flex-wrap items-center gap-2">
-              {(
-                [
-                  { id: "all", labelAr: `مراجعة الكل (${totalQuestions})`, labelEn: `All (${totalQuestions})` },
-                  { id: "wrong", labelAr: `الأخطاء فقط (${grading.wrong})`, labelEn: `Wrong (${grading.wrong})` },
-                  { id: "unanswered", labelAr: `المتروكة (${grading.blank})`, labelEn: `Blank (${grading.blank})` },
-                  { id: "correct", labelAr: `الصحيحة (${grading.correct})`, labelEn: `Correct (${grading.correct})` },
-                ] as Array<{ id: ReviewFilter; labelAr: string; labelEn: string }>
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setReviewFilter(f.id)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold border cursor-pointer transition ${
-                    reviewFilter === f.id
-                      ? "bg-violet-600 text-white border-violet-400"
-                      : "zorvia-glass text-[var(--text-secondary)]"
-                  }`}
-                >
-                  {isUiAr ? f.labelAr : f.labelEn}
-                </button>
-              ))}
-            </div>
-
-            {/* Locked Read-Only Review List */}
-            <div className="space-y-3.5">
-              {filteredReviewRows.map(({ question: q, chosen, isCorrect }) => (
-                <article
-                  key={q.id}
-                  dir={isCurriculumAr ? "rtl" : "ltr"}
-                  className={`zorvia-glass rounded-3xl p-4 sm:p-5 space-y-3 border ${
-                    chosen === null
-                      ? "border-amber-500/35"
-                      : isCorrect
-                        ? "border-emerald-500/40"
-                        : "border-rose-500/40"
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-input)] text-xs font-mono font-extrabold">
-                        #{q.index}
-                      </span>
-                      <span className="text-[11px] font-bold text-[var(--text-muted)]">
-                        {q.conceptTag}
-                      </span>
-                    </div>
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${
-                        chosen === null
-                          ? "bg-amber-500/18 text-amber-600 dark:text-amber-300"
-                          : isCorrect
-                            ? "bg-emerald-500/18 text-emerald-600 dark:text-emerald-300"
-                            : "bg-rose-500/18 text-rose-600 dark:text-rose-300"
-                      }`}
-                    >
-                      {chosen === null ? (
-                        <>
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          {isUiAr ? "بدون إجابة" : "Unanswered"}
-                        </>
-                      ) : isCorrect ? (
-                        <>
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          {isUiAr ? "إجابة صحيحة" : "Correct"}
-                        </>
-                      ) : (
-                        <>
-                          <XCircle className="w-3.5 h-3.5" />
-                          {isUiAr ? "إجابة خاطئة" : "Incorrect"}
-                        </>
-                      )}
-                    </span>
-                  </div>
-
-                  <h3 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
-                    {q.question}
-                  </h3>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {q.options.map((opt, idx) => {
-                      const isUserPick = chosen === idx;
-                      const isRightOpt = q.correctIndex === idx;
-                      return (
-                        <div
-                          key={idx}
-                          className={`p-2.5 rounded-xl border text-xs sm:text-sm font-semibold flex items-center gap-2 ${
-                            isRightOpt
-                              ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-700 dark:text-emerald-200"
-                              : isUserPick && !isRightOpt
-                                ? "border-rose-500/70 bg-rose-500/15 text-rose-700 dark:text-rose-200"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-input)]/60 text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          <span className="font-black shrink-0">{optionLetters[idx]}.</span>
-                          <span className="flex-1">{opt}</span>
-                          {isRightOpt && <Check className="w-4 h-4 shrink-0 text-emerald-400" />}
-                          {isUserPick && !isRightOpt && <X className="w-4 h-4 shrink-0 text-rose-400" />}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="rounded-xl bg-[var(--bg-input)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)] leading-relaxed">
-                    <strong className="text-[var(--text-primary)]">
-                      {isUiAr ? "الشرح: " : "Explanation: "}
-                    </strong>
-                    {q.explanation}
-                  </div>
-                </article>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Sticky Bottom Navigation Bar (only while exam is live) */}
