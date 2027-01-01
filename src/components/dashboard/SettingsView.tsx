@@ -19,20 +19,45 @@ import { useTranslation } from "@/hooks/useTranslation";
 import { formatStorageBytes } from "@/lib/db/workspaceService";
 import { useAppStore } from "@/store/useAppStore";
 
+import {
+  OWNER_STATE_EVENT,
+  readLocalCloudState,
+} from "@/lib/analytics/ownerTelemetry";
+import { isVerifiedOwnerProfile } from "@/lib/subscriptions/ownerAccess";
+
 interface SettingsViewProps {
   onOpenGoogleLink: () => void;
+  onOpenPlans?: () => void;
+  onOpenOwnerPanel?: () => void;
 }
 
-export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
+export function SettingsView({
+  onOpenGoogleLink,
+  onOpenPlans,
+  onOpenOwnerPanel,
+}: SettingsViewProps) {
   const { t, locale } = useTranslation();
   const userProfile = useAppStore((s) => s.userProfile);
-  const simulatePlan = useAppStore((s) => s.simulatePlan);
-  const showToast = useAppStore((s) => s.showToast);
   const unlinkGoogleDrive = useAppStore((s) => s.unlinkGoogleDrive);
   const replayOnboarding = useAppStore((s) => s.replayOnboarding);
   const signOut = useAppStore((s) => s.signOut);
   const deferredInstallPrompt = useAppStore((s) => s.deferredInstallPrompt);
   const isPwaInstalled = useAppStore((s) => s.isPwaInstalled);
+  const isOwner = isVerifiedOwnerProfile(userProfile);
+  const [cloudTick, setCloudTick] = React.useState(0);
+  React.useEffect(() => {
+    const refresh = () => setCloudTick((x) => x + 1);
+    window.addEventListener(OWNER_STATE_EVENT, refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener(OWNER_STATE_EVENT, refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+  const activeConfig = React.useMemo(() => {
+    void cloudTick;
+    return readLocalCloudState().config;
+  }, [cloudTick]);
   const [avatarBroken, setAvatarBroken] = React.useState(false);
 
   React.useEffect(() => {
@@ -188,56 +213,49 @@ export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
           </div>
         </div>
 
-        {/*  (FREE / VIP / VIP_UNLIMITED) */}
-        <div className="rounded-2xl p-4 bg-[var(--bg-input)] border border-violet-500/25 space-y-3">
-          <div>
+        {/* Real Subscription & Upgrade Card (no free manual switching) */}
+        <div className="rounded-2xl p-4 bg-[var(--bg-input)] border border-violet-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
             <div className="flex items-center gap-2">
               <span className="text-xs font-extrabold text-[var(--text-primary)]">
-                {t.dashboard.settings.simulatorTitle}
+                {locale === "ar"
+                  ? "ترقية الباقة والاشتراك الرسمي"
+                  : "Official Plans & Subscription Upgrade"}
               </span>
-              <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-violet-500/15 text-violet-600 dark:text-violet-300 border border-violet-500/30">
-                QA
-              </span>
+              {activeConfig.offerActive && !isOwner && (
+                <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/35">
+                  -{activeConfig.activeOfferPercent}%
+                </span>
+              )}
             </div>
-            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              {t.dashboard.settings.simulatorDesc}
+            <p className="text-[11px] text-[var(--text-muted)]">
+              {isOwner
+                ? locale === "ar"
+                  ? "حساب المالك مفعّل تلقائياً على باقة VIP UNLIMITED مدى الحياة."
+                  : "Owner account is permanently active on VIP UNLIMITED."
+                : locale === "ar"
+                  ? "تتم الترقية حصرياً عبر فودافون كاش أو إنستاباي أو فوري أو كود تفعيل صادر من الإدارة."
+                  : "Upgrades require payment via Vodafone Cash, InstaPay, Fawry, or an owner-issued activation code."}
             </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            {(
-              [
-                { id: "FREE", label: t.dashboard.settings.simulatorFree },
-                { id: "VIP", label: t.dashboard.settings.simulatorVip },
-                {
-                  id: "VIP_UNLIMITED",
-                  label: t.dashboard.settings.simulatorVipUnlimited,
-                },
-              ] as const
-            ).map((opt) => {
-              const active =
-                (userProfile?.plan_type ?? "FREE") === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  data-testid={`settings-plan-${opt.id}`}
-                  onClick={async () => {
-                    await simulatePlan(opt.id);
-                    showToast(`${t.dashboard.settings.simulatorUpdated} ${opt.id}`);
-                  }}
-                  className={`h-10 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
-                    active
-                      ? opt.id === "FREE"
-                        ? "bg-slate-600 text-white border-slate-500 shadow"
-                        : "bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 border-amber-400 shadow"
-                      : "bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-violet-400/50"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+          {onOpenPlans && (
+            <button
+              type="button"
+              onClick={onOpenPlans}
+              className="zorvia-btn-primary h-10 px-4 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <Crown className="w-3.5 h-3.5" />
+              <span>
+                {isOwner
+                  ? locale === "ar"
+                    ? "عرض تفاصيل الباقات"
+                    : "View Plans"
+                  : locale === "ar"
+                    ? "عرض الباقات والترقية"
+                    : "View Plans & Upgrade"}
+              </span>
+            </button>
+          )}
         </div>
       </section>
 
@@ -310,7 +328,20 @@ export function SettingsView({ onOpenGoogleLink }: SettingsViewProps) {
           </button>
         ) : null}
       </section>
-    {(userProfile?.email || "").trim().toLowerCase() === "izzm26205@gmail.com" && (<div className="p-3 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-extrabold text-center">👑 حساب المالك الموثّق (VIP UNLIMITED مفعّل مدى الحياة)</div>)}
+    {isOwner && (
+      <div className="p-3.5 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-extrabold flex flex-wrap items-center justify-between gap-2">
+        <span>👑 حساب المالك الموثّق (VIP UNLIMITED مفعّل مدى الحياة)</span>
+        {onOpenOwnerPanel && (
+          <button
+            type="button"
+            onClick={onOpenOwnerPanel}
+            className="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black cursor-pointer"
+          >
+            فتح لوحة المالك مباشرة
+          </button>
+        )}
+      </div>
+    )}
     </div>
   );
 }

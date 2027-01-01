@@ -1,6 +1,15 @@
 "use client";
 import { UserFeedbackModal } from "@/components/dashboard/UserFeedbackModal";
-import { syncUserHeartbeat } from "@/lib/analytics/ownerTelemetry";
+import {
+  OWNER_STATE_EVENT,
+  getUserCloudRecord,
+  readLocalCloudState,
+  syncUserHeartbeat,
+} from "@/lib/analytics/ownerTelemetry";
+import {
+  isVerifiedOwnerProfile,
+  planTypeToTelemetryTier,
+} from "@/lib/subscriptions/ownerAccess";
 import { ZorviaAiSuiteModal } from "@/components/editor/ZorviaAiSuiteModal";
 import { AiInteractiveWhiteboardModal } from "@/components/editor/AiInteractiveWhiteboardModal";
 import { BarcodeQrScannerModal } from "@/components/editor/BarcodeQrScannerModal";
@@ -106,29 +115,68 @@ export function DashboardShell() {
   const userProfile = useAppStore((s) => s.userProfile);
   const linkGoogleDrive = useAppStore((s) => s.linkGoogleDrive);
   const refreshUserProfile = useAppStore((s) => s.refreshUserProfile);
+  const syncEntitlementsFromCloud = useAppStore((s) => s.syncEntitlementsFromCloud);
+  const signOut = useAppStore((s) => s.signOut);
   const statusToast = useAppStore((s) => s.statusToast);
   const showToast = useAppStore((s) => s.showToast);
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [plansOpen, setPlansOpen] = useState(false);
   const [ownerOpen, setOwnerOpen] = useState(false);
-  useEffect(() => {
-    if (userProfile?.email?.trim().toLowerCase() === "izzm26205@gmail.com") {
-      if (userProfile.plan_type !== "VIP_UNLIMITED") {
-        useAppStore.setState({ userProfile: { ...userProfile, plan_type: "VIP_UNLIMITED" } });
-      }
-      syncUserHeartbeat({ email: userProfile.email, name: "المالك (Zorvia Owner)", tier: "VIP UNLIMITED" });
-    }
-  }, [userProfile?.email, userProfile?.plan_type]);
   const [fbOpen, setFbOpen] = useState(false);
   const [dashAiOpen, setDashAiOpen] = useState(false);
   const [dashWbOpen, setDashWbOpen] = useState(false);
   const [dashQrOpen, setDashQrOpen] = useState(false);
   const [dashPdfOpen, setDashPdfOpen] = useState(false);
-  const [logoTaps, setLogoTaps] = useState(0);
-  const currentUser = useAppStore((st) => (st as unknown as { user?: { email?: string; name?: string } }).user);
-  useEffect(() => { const isOwnerMail = (userProfile?.email ?? "")?.toLowerCase() === "izzm26205@gmail.com";
-    if ((userProfile?.email ?? "")) syncUserHeartbeat({ email: (userProfile?.email ?? ""), name: (userProfile?.email?.split("@")[0] ?? "") || "مستخدم", tier: isOwnerMail ? "VIP UNLIMITED" : "FREE" }); }, [(userProfile?.email ?? ""), (userProfile?.email?.split("@")[0] ?? "")]);
+  const [cloudTick, setCloudTick] = useState(0);
+  const [dismissedBroadcastId, setDismissedBroadcastId] = useState<string | null>(null);
+
+  const isOwner = isVerifiedOwnerProfile(userProfile);
+
+  useEffect(() => {
+    const refresh = () => {
+      setCloudTick((x) => x + 1);
+      void syncEntitlementsFromCloud();
+    };
+    void syncEntitlementsFromCloud();
+    window.addEventListener(OWNER_STATE_EVENT, refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener(OWNER_STATE_EVENT, refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, [syncEntitlementsFromCloud]);
+
+  useEffect(() => {
+    if (!userProfile?.email || userProfile.authMode === "guest") return;
+    void syncUserHeartbeat({
+      email: userProfile.email,
+      name: isOwner
+        ? "المالك (Zorvia Owner)"
+        : userProfile.displayName || userProfile.email.split("@")[0] || "مستخدم",
+      tier: isOwner ? "VIP UNLIMITED" : planTypeToTelemetryTier(userProfile.plan_type),
+      storageUsedBytes: userProfile.storage_used_bytes,
+    });
+  }, [userProfile?.email, userProfile?.authMode, userProfile?.displayName, userProfile?.plan_type, isOwner, userProfile?.storage_used_bytes]);
+
+  const cloudSnapshot = useMemo(() => {
+    void cloudTick;
+    return readLocalCloudState();
+  }, [cloudTick]);
+
+  const userCloudRecord = useMemo(() => {
+    void cloudTick;
+    if (!userProfile?.email || isOwner) return null;
+    return getUserCloudRecord(userProfile.email);
+  }, [cloudTick, userProfile?.email, isOwner]);
+
+  const activeBroadcasts = useMemo(
+    () => cloudSnapshot.broadcasts.filter((b) => b.active),
+    [cloudSnapshot.broadcasts]
+  );
+  const topBroadcast = activeBroadcasts[0] ?? null;
+  const isSuspended = Boolean(!isOwner && userCloudRecord?.suspended);
+  const isMaintenanceBlocked = Boolean(!isOwner && cloudSnapshot.config.maintenanceMode);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkMoveFolderId, setBulkMoveFolderId] = useState<string>("__none__");
@@ -612,6 +660,68 @@ export function DashboardShell() {
 
   const HeadingIcon = sectionHeading.icon;
 
+  if (isSuspended) {
+    return (
+      <div
+        className="zorvia-aura-bg min-h-screen w-full flex items-center justify-center p-4"
+        dir="rtl"
+      >
+        <div className="w-full max-w-md rounded-3xl bg-[#0e111a]/95 border border-rose-500/40 p-6 text-center text-white space-y-4 shadow-2xl">
+          <div className="text-4xl">⛔</div>
+          <h2 className="text-lg font-black text-rose-300">تم إيقاف هذا الحساب مؤقتاً</h2>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            تم إيقاف حسابك ({userProfile?.email}) من قبل إدارة التطبيق. يمكنك إرسال رسالة للدعم الفني للمراجعة.
+          </p>
+          <div className="flex flex-wrap gap-2 justify-center">
+            <button
+              type="button"
+              onClick={() => setFbOpen(true)}
+              className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer"
+            >
+              التواصل مع الإدارة
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+            >
+              تسجيل الخروج
+            </button>
+          </div>
+        </div>
+        <UserFeedbackModal
+          open={fbOpen}
+          onClose={() => setFbOpen(false)}
+          userEmail={userProfile?.email ?? ""}
+        />
+      </div>
+    );
+  }
+
+  if (isMaintenanceBlocked) {
+    return (
+      <div
+        className="zorvia-aura-bg min-h-screen w-full flex items-center justify-center p-4"
+        dir="rtl"
+      >
+        <div className="w-full max-w-md rounded-3xl bg-[#0e111a]/95 border border-amber-500/40 p-6 text-center text-white space-y-4 shadow-2xl">
+          <div className="text-4xl">🛠️</div>
+          <h2 className="text-lg font-black text-amber-300">التطبيق في وضع الصيانة والتحديث</h2>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            {cloudSnapshot.config.maintenanceMessage}
+          </p>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+          >
+            تبديل الحساب
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="zorvia-aura-bg min-h-screen w-full flex relative z-10">
       {/* Desktop / Tablet Landscape Sidebar */}
@@ -696,7 +806,28 @@ export function DashboardShell() {
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-2 max-h-64 overflow-y-auto">
+                    {activeBroadcasts.map((bc) => (
+                      <div
+                        key={bc.id}
+                        className={`p-2.5 rounded-xl border ${
+                          bc.severity === "urgent"
+                            ? "bg-rose-500/15 border-rose-500/35"
+                            : bc.severity === "warning"
+                              ? "bg-orange-500/15 border-orange-500/35"
+                              : bc.severity === "offer"
+                                ? "bg-amber-500/15 border-amber-500/35"
+                                : "bg-sky-500/15 border-sky-500/35"
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-[var(--text-primary)]">
+                          📢 {bc.title}
+                        </div>
+                        <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                          {bc.message}
+                        </p>
+                      </div>
+                    ))}
                     <div className="p-2.5 rounded-xl bg-[var(--bg-input)] border border-[var(--border-subtle)]">
                       <div className="text-xs font-semibold text-violet-600 dark:text-violet-400">
                         {t.dashboard.notifications.item1Title}
@@ -722,10 +853,56 @@ export function DashboardShell() {
           </div>
         </header>
 
+        {/* Owner Maintenance Bypass Indicator */}
+        {isOwner && cloudSnapshot.config.maintenanceMode && (
+          <div className="mx-4 sm:mx-6 lg:mx-8 mt-3 px-4 py-2 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs font-bold flex items-center justify-between gap-2">
+            <span>🛠️ وضع الصيانة مفعّل حالياً لجميع المستخدمين — أنت تتصفح كمالك التطبيق</span>
+            <button
+              type="button"
+              onClick={() => setOwnerOpen(true)}
+              className="px-3 py-1 rounded-xl bg-amber-500 text-black text-[11px] font-black cursor-pointer shrink-0"
+            >
+              إدارة
+            </button>
+          </div>
+        )}
+
+        {/* Active Broadcast Announcement Banner */}
+        {topBroadcast && dismissedBroadcastId !== topBroadcast.id && (
+          <div
+            className={`mx-4 sm:mx-6 lg:mx-8 mt-3 px-4 py-2.5 rounded-2xl border text-xs flex items-center justify-between gap-2 ${
+              topBroadcast.severity === "urgent"
+                ? "bg-rose-500/15 border-rose-500/40 text-rose-200"
+                : topBroadcast.severity === "warning"
+                  ? "bg-orange-500/15 border-orange-500/40 text-orange-200"
+                  : topBroadcast.severity === "offer"
+                    ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
+                    : "bg-sky-500/15 border-sky-500/40 text-sky-200"
+            }`}
+          >
+            <div className="min-w-0">
+              <span className="font-black">📢 {topBroadcast.title}: </span>
+              <span>{topBroadcast.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDismissedBroadcastId(topBroadcast.id)}
+              className="p-1 rounded-lg hover:bg-white/10 cursor-pointer shrink-0"
+              aria-label="إغلاق الإشعار"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Scrollable Workspace Content */}
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-4 sm:py-5 space-y-5 max-w-6xl w-full mx-auto">
           {activeSection === "settings" ? (
-            <SettingsView onOpenGoogleLink={() => handleStartGoogleLink()} />
+            <SettingsView
+              onOpenGoogleLink={() => handleStartGoogleLink()}
+              onOpenPlans={() => setPlansOpen(true)}
+              onOpenOwnerPanel={isOwner ? () => setOwnerOpen(true) : undefined}
+            />
           ) : (
             <>
               {/* Hero Welcome Banner on Home */}
@@ -1262,8 +1439,22 @@ export function DashboardShell() {
               <button type="button" onClick={() => setDashPdfOpen(true)} className="p-3 rounded-2xl bg-amber-600/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-amber-600/25">📄 استوديو PDF</button>
               <button type="button" onClick={() => setDashQrOpen(true)} className="p-3 rounded-2xl bg-sky-600/15 border border-sky-500/35 text-sky-700 dark:text-sky-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-sky-600/25">📷 قارئ QR وباركود</button>
               <button type="button" onClick={() => setFbOpen(true)} className="p-3 rounded-2xl bg-violet-600/15 border border-violet-500/35 text-violet-700 dark:text-violet-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-violet-600/25">💬 رأيك أو شكوى</button>
-              {(userProfile?.email || "").trim().toLowerCase() === "izzm26205@gmail.com" && (<button type="button" onClick={() => setOwnerOpen(true)} className="p-3 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 text-black text-xs font-black flex items-center justify-center gap-2 shadow-lg">👑 لوحة تحكم المالك</button>)}
-              <button type="button" onClick={() => setPlansOpen(true)} className="p-3 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-amber-500/25">☁️ الباقات (10GB)</button>
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={() => setOwnerOpen(true)}
+                  className="p-3 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 text-black text-xs font-black flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+                >
+                  👑 لوحة المالك
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPlansOpen(true)}
+                className="p-3 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-extrabold flex items-center justify-center gap-2 hover:bg-amber-500/25 cursor-pointer"
+              >
+                ☁️ الباقات ({cloudSnapshot.config.freeStorageGb}GB)
+              </button>
             </div>
             {/* Notebooks Grid / List or Empty State */}
                 {visibleNotebooks.length === 0 ? (
@@ -1665,7 +1856,14 @@ export function DashboardShell() {
       <BarcodeQrScannerModal open={dashQrOpen} onClose={() => setDashQrOpen(false)} />
       <PdfStudioModal open={dashPdfOpen} onClose={() => setDashPdfOpen(false)} />
       <UserFeedbackModal open={fbOpen} onClose={() => setFbOpen(false)} userEmail={(userProfile?.email ?? "")} />
-      <OwnerControlPanelModal open={ownerOpen} onClose={() => setOwnerOpen(false)} notebooksCount={notebooks.length} foldersCount={folders.length} />
+      {isOwner && (
+        <OwnerControlPanelModal
+          open={ownerOpen}
+          onClose={() => setOwnerOpen(false)}
+          notebooksCount={notebooks.length}
+          foldersCount={folders.length}
+        />
+      )}
       <SubscriptionPlansModal open={plansOpen} onClose={() => setPlansOpen(false)} userEmail={(userProfile?.email ?? "") || ""} />
     </div>
   );

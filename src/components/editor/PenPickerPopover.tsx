@@ -51,7 +51,6 @@ interface PenPickerPopoverProps {
   onUpdateSettings: (patch: Partial<BrushOverrideSettings>) => void;
   onResetSettings: () => void;
   onLockedBrushClick: (brush: BrushDefinition) => void;
-  onQuickSimulatePlan?: (plan: "FREE" | "VIP" | "VIP_UNLIMITED") => void;
   onClose: () => void;
 }
 
@@ -178,7 +177,6 @@ export function PenPickerPopover({
   onUpdateSettings,
   onResetSettings,
   onLockedBrushClick,
-  onQuickSimulatePlan,
   onClose,
 }: PenPickerPopoverProps) {
   const { t, locale } = useTranslation();
@@ -613,33 +611,6 @@ export function PenPickerPopover({
         })}
       </div>
 
-      {/* Subtle QA Plan Simulator Footer when viewing locked pens */}
-      {onQuickSimulatePlan && (
-        <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-input)]/70 flex items-center justify-between gap-2 shrink-0">
-          <span className="text-[10px] font-bold text-[var(--text-muted)] truncate">
-            {t.editor.canvas.qaPlanLabel}
-          </span>
-          <div className="flex items-center gap-1 shrink-0">
-            {(["FREE", "VIP", "VIP_UNLIMITED"] as const).map((plan) => (
-              <button
-                key={plan}
-                type="button"
-                data-testid={`qa-plan-chip-${plan}`}
-                onClick={() => onQuickSimulatePlan(plan)}
-                className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold cursor-pointer transition-all ${
-                  normalizedPlan === plan
-                    ? plan === "FREE"
-                      ? "bg-slate-600 text-white"
-                      : "bg-amber-500 text-slate-950"
-                    : "bg-black/5 dark:bg-white/10 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {plan === "VIP_UNLIMITED" ? "VIP+" : plan}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

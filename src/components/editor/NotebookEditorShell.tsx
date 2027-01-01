@@ -6,6 +6,12 @@ import { SmartDocumentScannerModal } from "@/components/editor/SmartDocumentScan
 import { AudioLectureRecorderModal } from "@/components/editor/AudioLectureRecorderModal";
 import { BarcodeQrScannerModal } from "@/components/editor/BarcodeQrScannerModal";
 import { ProToolsSuite } from "./ProToolsSuite";
+import { SubscriptionPlansModal } from "@/components/dashboard/SubscriptionPlansModal";
+import {
+  OWNER_STATE_EVENT,
+  readLocalCloudState,
+} from "@/lib/analytics/ownerTelemetry";
+import { isVerifiedOwnerProfile } from "@/lib/subscriptions/ownerAccess";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -232,7 +238,21 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const statusToast = useAppStore((s) => s.statusToast);
   const userProfile = useAppStore((s) => s.userProfile);
   const refreshUserProfile = useAppStore((s) => s.refreshUserProfile);
-  const simulatePlan = useAppStore((s) => s.simulatePlan);
+  const syncEntitlementsFromCloud = useAppStore((s) => s.syncEntitlementsFromCloud);
+  const [upgradePlansOpen, setUpgradePlansOpen] = useState(false);
+  const [ownerCfgTick, setOwnerCfgTick] = useState(0);
+  useEffect(() => {
+    const refresh = () => {
+      setOwnerCfgTick((x) => x + 1);
+      void syncEntitlementsFromCloud();
+    };
+    window.addEventListener(OWNER_STATE_EVENT, refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener(OWNER_STATE_EVENT, refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, [syncEntitlementsFromCloud]);
 
   // Persisted canvas tool preferences
   const activeTool = useAppStore((s) => s.activeEditorTool);
@@ -922,7 +942,16 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     );
   }, [activePage, activePageIsPdf, activePageStrokes]);
 
-  const userPlan = normalizePlanType(userProfile?.plan_type);
+  const ownerCloudConfig = useMemo(() => {
+    void ownerCfgTick;
+    return readLocalCloudState().config;
+  }, [ownerCfgTick]);
+  const rawUserPlan = normalizePlanType(userProfile?.plan_type);
+  const userPlan = isVerifiedOwnerProfile(userProfile)
+    ? "VIP_UNLIMITED"
+    : ownerCloudConfig.freeVipEvent && rawUserPlan === "FREE"
+      ? "VIP"
+      : rawUserPlan;
 
   // Active brush & resolved advanced settings
   const currentBrushId =
@@ -3423,14 +3452,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           })
         }
         onResetSettings={() => resetBrushOverride(activeBrush.id)}
-        onLockedBrushClick={(brush) =>
+        onLockedBrushClick={(brush) => {
           showToast(
             `${locale === "ar" ? brush.nameAr : brush.nameEn} — ${t.editor.canvas.proLockedToast}`
-          )
-        }
-        onQuickSimulatePlan={async (plan) => {
-          await simulatePlan(plan);
-          showToast(`${t.dashboard.settings.simulatorUpdated} ${plan}`);
+          );
+          setOpenPopover("none");
+          setUpgradePlansOpen(true);
         }}
         onClose={() => setOpenPopover("none")}
       />
@@ -4743,10 +4770,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           grantCalcAdUnlock();
           showToast(t.editor.calculator.adUnlockedToast);
         }}
-        onSimulateVip={async () => {
-          await simulatePlan("VIP");
-          showToast(`${t.dashboard.settings.simulatorUpdated} VIP`);
-        }}
+        adsEnabled={ownerCloudConfig.adsEnabled}
+        onOpenUpgrade={() => setUpgradePlansOpen(true)}
         onDisable={() => setFloatingCalcEnabled(false)}
       />
 
@@ -4925,14 +4950,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         }
         userPlan={userPlan}
         pageCount={pages.length}
-        onQuickSimulatePlan={async (plan) => {
-          await simulatePlan(plan);
-          showToast(`${t.dashboard.settings.simulatorUpdated} ${plan}`);
-        }}
         onLockedTemplateClick={(tpl) => {
           showToast(
             `${locale === "ar" ? tpl.nameAr : tpl.nameEn} — ${t.editor.paper.vipLockedToast}`
           );
+          setTemplateModal((s) => ({ ...s, open: false }));
+          setUpgradePlansOpen(true);
         }}
         onClose={() => setTemplateModal((s) => ({ ...s, open: false }))}
         onSubmit={async (payload, scope) => {
@@ -5181,6 +5204,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
           {statusToast}
         </div>
       )}
+
+      <SubscriptionPlansModal
+        open={upgradePlansOpen}
+        onClose={() => setUpgradePlansOpen(false)}
+        userEmail={userProfile?.email ?? ""}
+      />
     </div>
   );
 }

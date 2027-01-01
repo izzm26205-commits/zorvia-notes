@@ -37,7 +37,6 @@ interface PageTemplateModalProps {
   initialLineOpacity?: number;
   userPlan?: PlanType | string | null;
   pageCount?: number;
-  onQuickSimulatePlan?: (plan: PlanType) => Promise<void>;
   onLockedTemplateClick?: (tpl: PaperTemplateDef) => void;
   onClose: () => void;
   onSubmit: (
@@ -67,7 +66,6 @@ function PageTemplateModalInner({
   initialLineOpacity = 1,
   userPlan = "FREE",
   pageCount = 1,
-  onQuickSimulatePlan,
   onLockedTemplateClick,
   onClose,
   onSubmit,
@@ -166,29 +164,6 @@ function PageTemplateModalInner({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Inline QA Plan Simulator */}
-            {onQuickSimulatePlan && (
-              <div className="hidden md:flex items-center gap-1 p-0.5 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)]">
-                {(["FREE", "VIP", "VIP_UNLIMITED"] as const).map((plan) => (
-                  <button
-                    key={plan}
-                    type="button"
-                    data-testid={`paper-plan-sim-${plan}`}
-                    onClick={() => onQuickSimulatePlan(plan)}
-                    className={`px-2.5 h-6 rounded-full text-[9px] font-extrabold transition-all cursor-pointer ${
-                      normalizedPlan === plan
-                        ? plan === "FREE"
-                          ? "bg-slate-600 text-white"
-                          : "bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {plan === "VIP_UNLIMITED" ? "VIP∞" : plan}
-                  </button>
-                ))}
-              </div>
-            )}
-
             <button
               type="button"
               onClick={onClose}

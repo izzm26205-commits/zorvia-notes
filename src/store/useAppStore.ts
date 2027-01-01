@@ -16,6 +16,18 @@ import {
   writePersistedAuthSession,
   type GoogleAuthAccount,
 } from "@/lib/auth/authService";
+import {
+  clearLegacyOwnerSessionFlag,
+  isOwnerEmail,
+  isVerifiedOwnerProfile,
+  planTypeToTelemetryTier,
+  telemetryTierToPlanType,
+} from "@/lib/subscriptions/ownerAccess";
+import {
+  getUserCloudRecord,
+  readLocalCloudState,
+  syncUserHeartbeat,
+} from "@/lib/analytics/ownerTelemetry";
 import type { BrushPressureCurve } from "@/lib/brushes/penCatalog";
 
 export type AppTheme = "dark" | "light";
@@ -116,7 +128,7 @@ interface AppState {
   setIsPwaInstalled: (installed: boolean) => void;
   showToast: (message: string | null) => void;
   refreshUserProfile: () => Promise<void>;
-  simulatePlan: (plan: PlanType) => Promise<void>;
+  syncEntitlementsFromCloud: () => Promise<void>;
 
   // Canvas Actions
   setActiveEditorTool: (tool: EditorTool) => void;
@@ -189,30 +201,78 @@ function syncDomLocale(locale: AppLocale) {
 }
 
 function getPlanEntitlements(plan: PlanType) {
+  const { config } = readLocalCloudState();
   switch (plan) {
     case "VIP_UNLIMITED":
       return {
         plan_type: "VIP_UNLIMITED" as PlanType,
-        storage_limit_gb: 1000,
+        storage_limit_gb: config.unlimitedStorageGb,
         ai_daily_credits: 999,
         ai_credits_max: 999,
       };
     case "VIP":
       return {
         plan_type: "VIP" as PlanType,
-        storage_limit_gb: 100,
-        ai_daily_credits: 50,
-        ai_credits_max: 50,
+        storage_limit_gb: config.vipStorageGb,
+        ai_daily_credits: config.vipAiDailyCredits,
+        ai_credits_max: config.vipAiDailyCredits,
       };
     case "FREE":
     default:
       return {
         plan_type: "FREE" as PlanType,
-        storage_limit_gb: 10,
-        ai_daily_credits: 2,
-        ai_credits_max: 2,
+        storage_limit_gb: config.freeStorageGb,
+        ai_daily_credits: config.freeAiDailyCredits,
+        ai_credits_max: config.freeAiDailyCredits,
       };
   }
+}
+
+function resolveAuthoritativePlan(
+  profile: Pick<UserProfileRecord, "email" | "authMode" | "sessionActive">
+): { plan: PlanType; resetCredits: boolean } {
+  if (isVerifiedOwnerProfile(profile)) {
+    return { plan: "VIP_UNLIMITED", resetCredits: false };
+  }
+  if (profile.authMode === "guest" || !profile.email) {
+    return { plan: "FREE", resetCredits: false };
+  }
+  const rec = getUserCloudRecord(profile.email);
+  if (!rec) {
+    return { plan: "FREE", resetCredits: false };
+  }
+  if (rec.planExpiresAt && rec.planExpiresAt < Date.now()) {
+    return { plan: "FREE", resetCredits: false };
+  }
+  const plan = telemetryTierToPlanType(rec.tier);
+  const resetCredits =
+    typeof rec.limitsResetAt === "number" &&
+    Date.now() - rec.limitsResetAt < 60 * 60 * 1000 &&
+    (rec.aiCreditsUsedToday ?? 0) === 0;
+  return { plan, resetCredits };
+}
+
+function applyAuthoritativeEntitlements(
+  profile: UserProfileRecord
+): UserProfileRecord {
+  const { plan, resetCredits } = resolveAuthoritativePlan(profile);
+  const ent = getPlanEntitlements(plan);
+  const isOwner = isVerifiedOwnerProfile(profile);
+  const preserveCredits =
+    !isOwner &&
+    !resetCredits &&
+    profile.plan_type === plan &&
+    profile.ai_credits_max === ent.ai_credits_max;
+
+  return {
+    ...profile,
+    plan_type: ent.plan_type,
+    storage_limit_gb: ent.storage_limit_gb,
+    ai_credits_max: ent.ai_credits_max,
+    ai_daily_credits: preserveCredits
+      ? Math.min(profile.ai_daily_credits, ent.ai_credits_max)
+      : ent.ai_daily_credits,
+  };
 }
 
 export const useAppStore = create<AppState>()(
@@ -329,18 +389,28 @@ export const useAppStore = create<AppState>()(
       showToast: (statusToast) => set({ statusToast }),
       refreshUserProfile: async () => {
         const profile = await getActiveUserProfile();
-        if (profile) set({ userProfile: profile });
+        if (profile) {
+          const enforced = applyAuthoritativeEntitlements(profile);
+          if (
+            enforced.plan_type !== profile.plan_type ||
+            enforced.storage_limit_gb !== profile.storage_limit_gb ||
+            enforced.ai_credits_max !== profile.ai_credits_max ||
+            enforced.ai_daily_credits !== profile.ai_daily_credits
+          ) {
+            const saved = await upsertActiveUserProfile(enforced);
+            set({ userProfile: saved });
+          } else {
+            set({ userProfile: profile });
+          }
+        }
       },
-      simulatePlan: async (plan) => {
-        const entitlements = getPlanEntitlements(plan);
+      syncEntitlementsFromCloud: async () => {
         const existing =
           (await getActiveUserProfile()) ??
           get().userProfile ??
           buildDefaultUserProfile();
-        const updated = await upsertActiveUserProfile({
-          ...existing,
-          ...entitlements,
-        });
+        const enforced = applyAuthoritativeEntitlements(existing);
+        const updated = await upsertActiveUserProfile(enforced);
         set({ userProfile: updated });
       },
 
@@ -408,8 +478,13 @@ export const useAppStore = create<AppState>()(
       setFloatingCalcEnabled: (floatingCalcEnabled) =>
         set({ floatingCalcEnabled }),
       setFloatingCalcPos: (floatingCalcPos) => set({ floatingCalcPos }),
-      grantCalcAdUnlock: (durationMs = 24 * 60 * 60 * 1000) =>
-        set({ calcAdUnlockUntil: Date.now() + durationMs }),
+      grantCalcAdUnlock: (durationMs) => {
+        const { config } = readLocalCloudState();
+        if (!config.adsEnabled) return;
+        const resolvedMs =
+          durationMs ?? Math.max(1, config.rewardedAdUnlockHours) * 60 * 60 * 1000;
+        set({ calcAdUnlockUntil: Date.now() + resolvedMs });
+      },
       setToolbarDockPosition: (toolbarDockPosition) =>
         set({ toolbarDockPosition }),
       toggleToolbarDockPosition: () =>
@@ -446,7 +521,7 @@ export const useAppStore = create<AppState>()(
 
         if (restoredActive && (profile || vaultSession)) {
           const base = profile ?? buildDefaultUserProfile();
-          const mergedProfile: UserProfileRecord = {
+          const mergedProfile = applyAuthoritativeEntitlements({
             ...base,
             authMode: vaultSession?.authMode ?? base.authMode,
             email: vaultSession?.email ?? base.email,
@@ -469,9 +544,22 @@ export const useAppStore = create<AppState>()(
               vaultSession?.emailVerified ?? base.emailVerified ?? false,
             lastLoginAt: vaultSession?.lastLoginAt ?? base.lastLoginAt ?? Date.now(),
             sessionActive: true,
-          };
+          });
+          if (!isVerifiedOwnerProfile(mergedProfile)) {
+            clearLegacyOwnerSessionFlag();
+          }
 
           const saved = await upsertActiveUserProfile(mergedProfile);
+          if (saved.email && saved.authMode !== "guest") {
+            void syncUserHeartbeat({
+              email: saved.email,
+              name: isOwnerEmail(saved.email)
+                ? "المالك (Zorvia Owner)"
+                : saved.displayName,
+              tier: planTypeToTelemetryTier(saved.plan_type),
+              storageUsedBytes: saved.storage_used_bytes,
+            });
+          }
           if (!vaultSession || !vaultSession.sessionActive) {
             await writePersistedAuthSession({
               sessionActive: true,
@@ -518,27 +606,30 @@ export const useAppStore = create<AppState>()(
       continueAsGuest: async (displayName) => {
         const now = Date.now();
         const existing = await getActiveUserProfile();
-        const profile = existing
-          ? await upsertActiveUserProfile({
+        clearLegacyOwnerSessionFlag();
+        const rawGuest = existing
+          ? {
               ...existing,
-              authMode: existing.googleDriveLinked ? existing.authMode : "guest",
+              authMode: "guest" as const,
+              email: null,
               displayName:
                 displayName?.trim() ||
                 existing.displayName ||
                 (get().locale === "ar" ? "مستكشف محلي" : "Guest Explorer"),
               sessionActive: true,
               lastLoginAt: now,
-            })
-          : await upsertActiveUserProfile(
-              buildDefaultUserProfile({
-                authMode: "guest",
-                displayName:
-                  displayName?.trim() ||
-                  (get().locale === "ar" ? "مستكشف محلي" : "Guest Explorer"),
-                sessionActive: true,
-                lastLoginAt: now,
-              })
-            );
+            }
+          : buildDefaultUserProfile({
+              authMode: "guest",
+              displayName:
+                displayName?.trim() ||
+                (get().locale === "ar" ? "مستكشف محلي" : "Guest Explorer"),
+              sessionActive: true,
+              lastLoginAt: now,
+            });
+        const profile = await upsertActiveUserProfile(
+          applyAuthoritativeEntitlements(rawGuest)
+        );
 
         await writePersistedAuthSession({
           sessionActive: true,
@@ -584,21 +675,33 @@ export const useAppStore = create<AppState>()(
             ? scopes
             : ["openid", "email", "profile", GOOGLE_DRIVE_FILE_SCOPE];
 
-        const profile = await upsertActiveUserProfile({
-          ...base,
-          authMode: "google",
+        const ownerLogin = isOwnerEmail(cleanEmail);
+        if (!ownerLogin) {
+          clearLegacyOwnerSessionFlag();
+        }
+        const profile = await upsertActiveUserProfile(
+          applyAuthoritativeEntitlements({
+            ...base,
+            authMode: "google",
+            email: cleanEmail,
+            displayName: displayName.trim() || cleanEmail.split("@")[0],
+            avatarUrl: avatarUrl ?? null,
+            googleSub: googleSub ?? base.googleSub ?? null,
+            googleDriveLinked: true,
+            googleDriveEmail: cleanEmail,
+            googleScopes: resolvedScopes,
+            googleTokenExpiresAt: expiresAt ?? null,
+            emailVerified: emailVerified ?? true,
+            sessionActive: true,
+            lastLoginAt: now,
+            lastCloudSyncAt: now,
+          })
+        );
+        void syncUserHeartbeat({
           email: cleanEmail,
-          displayName: displayName.trim() || cleanEmail.split("@")[0],
-          avatarUrl: avatarUrl ?? null,
-          googleSub: googleSub ?? base.googleSub ?? null,
-          googleDriveLinked: true,
-          googleDriveEmail: cleanEmail,
-          googleScopes: resolvedScopes,
-          googleTokenExpiresAt: expiresAt ?? null,
-          emailVerified: emailVerified ?? true,
-          sessionActive: true,
-          lastLoginAt: now,
-          lastCloudSyncAt: now,
+          name: ownerLogin ? "المالك (Zorvia Owner)" : profile.displayName,
+          tier: planTypeToTelemetryTier(profile.plan_type),
+          storageUsedBytes: profile.storage_used_bytes,
         });
 
         await writePersistedAuthSession({
@@ -638,21 +741,33 @@ export const useAppStore = create<AppState>()(
           "Zorvia Member";
 
         const isSameUser = existing?.email?.toLowerCase() === cleanEmail;
-        const profile = await upsertActiveUserProfile({
-          ...base,
-          authMode: "email",
+        const ownerLogin = isOwnerEmail(cleanEmail);
+        if (!ownerLogin) {
+          clearLegacyOwnerSessionFlag();
+        }
+        const profile = await upsertActiveUserProfile(
+          applyAuthoritativeEntitlements({
+            ...base,
+            authMode: "email",
+            email: cleanEmail,
+            displayName:
+              mode === "signup"
+                ? derivedName
+                : isSameUser
+                  ? existing.displayName || derivedName
+                  : derivedName,
+            avatarUrl: isSameUser ? existing.avatarUrl : null,
+            emailVerified:
+              emailVerified ?? (isSameUser ? existing.emailVerified : true),
+            sessionActive: true,
+            lastLoginAt: now,
+          })
+        );
+        void syncUserHeartbeat({
           email: cleanEmail,
-          displayName:
-            mode === "signup"
-              ? derivedName
-              : isSameUser
-                ? existing.displayName || derivedName
-                : derivedName,
-          avatarUrl: isSameUser ? existing.avatarUrl : null,
-          emailVerified:
-            emailVerified ?? (isSameUser ? existing.emailVerified : true),
-          sessionActive: true,
-          lastLoginAt: now,
+          name: ownerLogin ? "المالك (Zorvia Owner)" : profile.displayName,
+          tier: planTypeToTelemetryTier(profile.plan_type),
+          storageUsedBytes: profile.storage_used_bytes,
         });
 
         await writePersistedAuthSession({
@@ -763,6 +878,7 @@ export const useAppStore = create<AppState>()(
       },
 
       signOut: async () => {
+        clearLegacyOwnerSessionFlag();
         const existing = await getActiveUserProfile();
         if (existing) {
           await upsertActiveUserProfile({

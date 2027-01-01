@@ -53,7 +53,8 @@ interface FloatingCalculatorWidgetProps {
   onMoveButton: (pos: { x: number; y: number }) => void;
   onInsertStamp: (payload: CalcStampInsertPayload) => void;
   onGrantAdUnlock: () => void;
-  onSimulateVip: () => void;
+  onOpenUpgrade: () => void;
+  adsEnabled?: boolean;
   onDisable: () => void;
 }
 
@@ -124,7 +125,8 @@ export function FloatingCalculatorWidget({
   onMoveButton,
   onInsertStamp,
   onGrantAdUnlock,
-  onSimulateVip,
+  onOpenUpgrade,
+  adsEnabled = true,
   onDisable,
 }: FloatingCalculatorWidgetProps) {
   void _position;
@@ -886,8 +888,9 @@ export function FloatingCalculatorWidget({
                   <ProCalcLockGate
                     modelName="TI-84 Plus CE Graphing"
                     adUnlocking={adUnlocking}
+                    adsEnabled={adsEnabled}
                     onWatchAd={handleWatchRewardedAd}
-                    onSimulateVip={onSimulateVip}
+                    onOpenUpgrade={onOpenUpgrade}
                   />
                 ))}
 
@@ -899,8 +902,9 @@ export function FloatingCalculatorWidget({
                   <ProCalcLockGate
                     modelName="Programmer & Unit Converter"
                     adUnlocking={adUnlocking}
+                    adsEnabled={adsEnabled}
                     onWatchAd={handleWatchRewardedAd}
-                    onSimulateVip={onSimulateVip}
+                    onOpenUpgrade={onOpenUpgrade}
                   />
                 ))}
             </div>
@@ -917,15 +921,17 @@ export function FloatingCalculatorWidget({
 function ProCalcLockGate({
   modelName,
   adUnlocking,
+  adsEnabled,
   onWatchAd,
-  onSimulateVip,
+  onOpenUpgrade,
 }: {
   modelName: string;
   adUnlocking: boolean;
+  adsEnabled: boolean;
   onWatchAd: () => void;
-  onSimulateVip: () => void;
+  onOpenUpgrade: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   return (
     <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-b from-amber-500/12 to-black/40 p-4 text-center space-y-3">
       <div className="w-11 h-11 mx-auto rounded-2xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-400">
@@ -943,24 +949,26 @@ function ProCalcLockGate({
         </p>
       </div>
       <div className="space-y-1.5">
+        {adsEnabled && (
+          <button
+            type="button"
+            data-testid="calc-watch-ad-btn"
+            disabled={adUnlocking}
+            onClick={onWatchAd}
+            className="calc-key calc-key-gold w-full min-h-[36px] text-xs gap-1.5"
+          >
+            <PlayCircle className="w-4 h-4" />
+            {adUnlocking ? t.editor.calculator.watchingAdBtn : t.editor.calculator.watchAdBtn}
+          </button>
+        )}
         <button
           type="button"
-          data-testid="calc-watch-ad-btn"
-          disabled={adUnlocking}
-          onClick={onWatchAd}
-          className="calc-key calc-key-gold w-full min-h-[36px] text-xs gap-1.5"
-        >
-          <PlayCircle className="w-4 h-4" />
-          {adUnlocking ? t.editor.calculator.watchingAdBtn : t.editor.calculator.watchAdBtn}
-        </button>
-        <button
-          type="button"
-          data-testid="calc-simulate-vip-btn"
-          onClick={onSimulateVip}
+          data-testid="calc-upgrade-vip-btn"
+          onClick={onOpenUpgrade}
           className="calc-key calc-key-dark w-full min-h-[36px] text-xs text-violet-300 gap-1.5"
         >
           <Crown className="w-3.5 h-3.5" />
-          {t.editor.calculator.simulateVipBtn}
+          {locale === "ar" ? "الترقية إلى VIP" : "Upgrade to VIP"}
         </button>
       </div>
     </div>
