@@ -701,7 +701,7 @@ export async function updatePage(
       | "isBookmarked"
       | "bookmarkLabel"
       | "textContent"
-      | "stamps" | "textBoxes" | "pdfBackgroundDataUrl"
+      | "stamps" | "textBoxes" | "shapes" | "pdfBackgroundDataUrl"
     >
   >
 ): Promise<void> {

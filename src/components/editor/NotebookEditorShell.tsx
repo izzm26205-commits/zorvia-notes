@@ -44,6 +44,7 @@ import {
   Presentation,
   Redo2,
   RotateCcw,
+  Shapes,
   Share2,
   SlidersHorizontal,
   Sparkles,
@@ -81,7 +82,10 @@ import {
   PdfPageThumbnailBg,
 } from "@/components/editor/PdfPageRenderLayer";
 import { PenPickerPopover } from "@/components/editor/PenPickerPopover";
+import { PageShapeItem } from "@/components/editor/PageShapeItem";
 import { RealisticPenIcon } from "@/components/editor/RealisticPenIcon";
+import { ShapesPopover } from "@/components/editor/ShapesPopover";
+import { StraightLineDrawingOverlay } from "@/components/editor/StraightLineDrawingOverlay";
 import {
   readLastSidePagePrefs,
   SidePageColorPickerModal,
@@ -94,9 +98,14 @@ import { QUICK_TOOLBAR_COLORS } from "@/lib/brushes/colorUtils";
 import {
   canAccessBrush,
   getBrushById,
+  mmToLogicalPx,
   normalizePlanType,
   type BrushDefinition,
 } from "@/lib/brushes/penCatalog";
+import {
+  getShapeDefinition,
+  type ShapeKind,
+} from "@/lib/shapes/shapeCatalog";
 import {
   applyStrokeDelta,
   clearPageStrokes,
@@ -121,6 +130,7 @@ import {
   getZorviaDb,
   type PageOrientation,
   type PageRecord,
+  type PageShapeRecord,
   type PageStampRecord,
   type PageTextBoxRecord,
   type PdfWorkspaceMode,
@@ -349,9 +359,15 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
   // Floating Popovers
   const [openPopover, setOpenPopover] = useState<
-    "none" | "pen" | "highlighter" | "color" | "eraser" | "zoom"
+    "none" | "pen" | "highlighter" | "color" | "eraser" | "shapes" | "zoom"
   >("none");
   const [colorTarget, setColorTarget] = useState<"pen" | "highlighter">("pen");
+
+  // Geometric Shapes & Straight Line Mode
+  const [straightLineMode, setStraightLineMode] = useState(false);
+  const [straightLineAngleSnap, setStraightLineAngleSnap] = useState(false);
+  const [shapeFillEnabled, setShapeFillEnabled] = useState(false);
+  const [selectedShapeId, setSelectedShapeId] = useState<string | null>(null);
 
   // Optimistic stroke overrides per page for zero-latency redraws
   const [optimisticStrokes, setOptimisticStrokes] = useState<
@@ -2074,6 +2090,112 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     [pages, showToast, t.editor.calculator.stampRemovedToast]
   );
 
+  // Geometric Shapes CRUD (100% Free for all plans, persisted to IndexedDB)
+  const handleInsertShape = useCallback(
+    async (kind: ShapeKind) => {
+      if (!activePage) return;
+      const def = getShapeDefinition(kind);
+      const existing = activePage.shapes ?? [];
+      const rect = viewportRef.current?.getBoundingClientRect();
+      const safeZoom = Math.max(0.15, zoom || 1);
+      const centerWorldX = rect
+        ? (rect.width / 2 - pan.x) / safeZoom
+        : activePage.width / 2;
+      const centerWorldY = rect
+        ? (rect.height / 2 - pan.y) / safeZoom
+        : activePage.height / 2;
+      const cascade = (existing.length % 5) * 18;
+      const now = Date.now();
+      const strokePx = Math.max(1.5, Math.min(8, mmToLogicalPx(activeWidthMm)));
+      const newShape: PageShapeRecord = {
+        id: genId("shp"),
+        kind,
+        x: Math.round(centerWorldX - def.defaultWidth / 2 + cascade),
+        y: Math.round(centerWorldY - def.defaultHeight / 2 + cascade),
+        width: def.defaultWidth,
+        height: def.defaultHeight,
+        rotation: 0,
+        color: activeDrawColor,
+        strokeWidth: Number(strokePx.toFixed(1)),
+        filled: shapeFillEnabled && def.supportsFill,
+        opacity: activeOpacity,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await updatePage(activePage.id, { shapes: [...existing, newShape] });
+      setStraightLineMode(false);
+      setLaserActive(false);
+      setActiveTool("select");
+      setSelectedShapeId(newShape.id);
+      showToast(
+        locale === "ar"
+          ? `تم إدراج ${def.nameAr}`
+          : `Inserted ${def.nameEn}`
+      );
+    },
+    [
+      activeDrawColor,
+      activeOpacity,
+      activePage,
+      activeWidthMm,
+      locale,
+      pan.x,
+      pan.y,
+      setActiveTool,
+      shapeFillEnabled,
+      showToast,
+      zoom,
+    ]
+  );
+
+  const handleUpdateShape = useCallback(
+    async (
+      pageId: string,
+      shapeId: string,
+      patch: Partial<Omit<PageShapeRecord, "id" | "createdAt">>
+    ) => {
+      const target = pages.find((p) => p.id === pageId);
+      if (!target || !target.shapes) return;
+      const next = target.shapes.map((s) =>
+        s.id === shapeId ? { ...s, ...patch, updatedAt: Date.now() } : s
+      );
+      await updatePage(pageId, { shapes: next });
+    },
+    [pages]
+  );
+
+  const handleDuplicateShape = useCallback(
+    async (pageId: string, shapeId: string) => {
+      const target = pages.find((p) => p.id === pageId);
+      if (!target || !target.shapes) return;
+      const orig = target.shapes.find((s) => s.id === shapeId);
+      if (!orig) return;
+      const now = Date.now();
+      const copy: PageShapeRecord = {
+        ...orig,
+        id: genId("shp"),
+        x: orig.x + 24,
+        y: orig.y + 24,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await updatePage(pageId, { shapes: [...target.shapes, copy] });
+      setSelectedShapeId(copy.id);
+    },
+    [pages]
+  );
+
+  const handleDeleteShape = useCallback(
+    async (pageId: string, shapeId: string) => {
+      const target = pages.find((p) => p.id === pageId);
+      if (!target || !target.shapes) return;
+      const next = target.shapes.filter((s) => s.id !== shapeId);
+      await updatePage(pageId, { shapes: next });
+      setSelectedShapeId((curr) => (curr === shapeId ? null : curr));
+    },
+    [pages]
+  );
+
   const handlePlaceTextBox = useCallback(
     async (clientX: number, clientY: number) => {
       if (!activePage || !viewportRef.current) return;
@@ -2877,11 +2999,12 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         title={t.editor.canvasTools.select}
         onClick={() => {
           setLaserActive(false);
+          setStraightLineMode(false);
           setActiveTool("select");
           setOpenPopover("none");
         }}
         className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-          activeTool === "select" && !laserActive
+          activeTool === "select" && !laserActive && !straightLineMode
             ? "zorvia-btn-primary"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
@@ -2896,6 +3019,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         title={t.editor.canvasTools.pen}
         onClick={() => {
           setLaserActive(false);
+          setStraightLineMode(false);
+          setSelectedShapeId(null);
           if (activeTool === "pen") {
             setOpenPopover((p) => (p === "pen" ? "none" : "pen"));
           } else {
@@ -2907,7 +3032,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         className={`min-h-[36px] rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
           vertical ? "w-9 h-9" : "h-9 px-1.5"
         } ${
-          activeTool === "pen" && !laserActive
+          activeTool === "pen" && !laserActive && !straightLineMode
             ? "zorvia-btn-primary ring-1 ring-white/40"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
@@ -2927,6 +3052,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         title={t.editor.canvasTools.highlighter}
         onClick={() => {
           setLaserActive(false);
+          setStraightLineMode(false);
+          setSelectedShapeId(null);
           if (activeTool === "highlighter") {
             setOpenPopover((p) =>
               p === "highlighter" ? "none" : "highlighter"
@@ -2940,7 +3067,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         className={`min-h-[36px] rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
           vertical ? "w-9 h-9" : "h-9 px-1.5"
         } ${
-          activeTool === "highlighter" && !laserActive
+          activeTool === "highlighter" && !laserActive && !straightLineMode
             ? "zorvia-btn-primary"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
@@ -2956,6 +3083,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         title={t.editor.canvasTools.eraser}
         onClick={() => {
           setLaserActive(false);
+          setStraightLineMode(false);
+          setSelectedShapeId(null);
           if (activeTool === "eraser") {
             setOpenPopover((p) => (p === "eraser" ? "none" : "eraser"));
           } else {
@@ -2966,12 +3095,36 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         className={`min-h-[36px] rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
           vertical ? "w-9 h-9" : "h-9 px-1.5"
         } ${
-          activeTool === "eraser" && !laserActive
+          activeTool === "eraser" && !laserActive && !straightLineMode
             ? "bg-rose-500 text-white shadow-[0_0_16px_rgba(244,63,94,0.42)]"
             : "text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/12"
         }`}
       >
         <Eraser className="w-[18px] h-[18px]" />
+        {!vertical && <ChevronDown className="w-3 h-3 opacity-80" />}
+      </button>
+
+      {/* Geometric Shapes Tool (100% Free Library + Straight Line Mode) */}
+      <button
+        type="button"
+        data-testid="tool-shapes"
+        aria-expanded={openPopover === "shapes"}
+        aria-haspopup="dialog"
+        title={locale === "ar" ? "الأشكال الهندسية والخط المستقيم" : "Geometric Shapes & Straight Line"}
+        onClick={() => {
+          setLaserActive(false);
+          setPdfMarginPopoverOpen(false);
+          setOpenPopover((p) => (p === "shapes" ? "none" : "shapes"));
+        }}
+        className={`min-h-[36px] rounded-full flex items-center justify-center gap-0.5 shrink-0 transition-all cursor-pointer ${
+          vertical ? "w-9 h-9" : "h-9 px-1.5"
+        } ${
+          openPopover === "shapes" || straightLineMode
+            ? "zorvia-btn-primary ring-1 ring-white/40"
+            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
+        }`}
+      >
+        <Shapes className="w-[18px] h-[18px]" />
         {!vertical && <ChevronDown className="w-3 h-3 opacity-80" />}
       </button>
 
@@ -2982,11 +3135,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         title={t.editor.canvasTools.text}
         onClick={() => {
           setLaserActive(false);
+          setStraightLineMode(false);
+          setSelectedShapeId(null);
           setActiveTool("text");
           setOpenPopover("none");
         }}
         className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-          activeTool === "text" && !laserActive
+          activeTool === "text" && !laserActive && !straightLineMode
             ? "zorvia-btn-primary"
             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-violet-500/12"
         }`}
@@ -3002,6 +3157,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         title={locale === "ar" ? "مؤشر الليزر" : "Laser Pointer"}
         onClick={() => {
           setOpenPopover("none");
+          setStraightLineMode(false);
+          setSelectedShapeId(null);
           setPdfMarginPopoverOpen(false);
           setLaserActive((v) => !v);
         }}
@@ -3304,6 +3461,28 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         onToggleHandErase={handleToggleHandErase}
         onHandEraseThresholdChange={setHandEraseThresholdPx}
         onClearPage={handleClearPageInk}
+        onClose={() => setOpenPopover("none")}
+      />
+
+      <ShapesPopover
+        open={openPopover === "shapes"}
+        dockPosition={toolbarDockPosition}
+        activeColor={activeDrawColor}
+        activeWidthMm={activeWidthMm}
+        filled={shapeFillEnabled}
+        straightLineMode={straightLineMode}
+        onToggleFill={setShapeFillEnabled}
+        onToggleStraightLineMode={(enabled) => {
+          setStraightLineMode(enabled);
+          if (enabled) {
+            setLaserActive(false);
+            setSelectedShapeId(null);
+            if (activeTool === "eraser" || activeTool === "text" || activeTool === "select") {
+              setActiveTool("pen");
+            }
+          }
+        }}
+        onInsertShape={handleInsertShape}
         onClose={() => setOpenPopover("none")}
       />
 
@@ -3905,6 +4084,21 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                           />
                         </div>
                       ))}
+                      {(activePage.shapes ?? []).map((shape) => (
+                        <PageShapeItem
+                          key={shape.id}
+                          shape={shape}
+                          zoom={zoom}
+                          interactive={activeTool === "select" && !laserActive && !straightLineMode}
+                          isSelected={selectedShapeId === shape.id}
+                          eraserActive={activeTool === "eraser" && !laserActive && !straightLineMode}
+                          locale={locale}
+                          onSelect={(id) => setSelectedShapeId(id)}
+                          onUpdate={(id, patch) => handleUpdateShape(activePage.id, id, patch)}
+                          onDuplicate={(id) => handleDuplicateShape(activePage.id, id)}
+                          onDelete={(id) => handleDeleteShape(activePage.id, id)}
+                        />
+                      ))}
                       {textBoxes.map((box) => (
                         <CanvasTextBoxItem
                           key={box.id}
@@ -3965,6 +4159,31 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   onStrokeComplete={handleStrokeComplete}
                   onStrokesMutated={handlePageSpaceStrokesMutated}
                   onPinchTransform={handlePinchTransform}
+                />
+                <StraightLineDrawingOverlay
+                  active={straightLineMode && !laserActive && activeTool !== "eraser" && activeTool !== "text" && activeTool !== "select"}
+                  pageId={activePage.id}
+                  notebookId={notebook.id}
+                  panX={pan.x}
+                  panY={pan.y}
+                  zoom={zoom}
+                  activeBrush={activeBrush}
+                  activeColor={activeDrawColor}
+                  brushWidthMm={activeWidthMm}
+                  brushOpacity={activeOpacity}
+                  brushStabilization={activeStabilization}
+                  brushPressureCurve={activePressureCurve}
+                  brushPressureSensitivity={activePressureSensitivity}
+                  brushNibAngleDeg={activeNibAngleDeg}
+                  brushGrainStrength={activeGrainStrength}
+                  brushGlowBlur={activeGlowBlur}
+                  angleSnap={straightLineAngleSnap}
+                  canvasLocked={canvasLocked}
+                  spacePressed={spacePressed}
+                  resolveStrokeCoordSpace={() => "page"}
+                  workspacePageNumber={activePage.pageNumber}
+                  onStrokeStart={dismissAllPopovers}
+                  onStrokeComplete={handleStrokeComplete}
                 />
 
                 {/* Subtle floating pane badge */}
@@ -4250,6 +4469,23 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                       </div>
                     ))}
 
+                    {/* Interactive Geometric Shapes (100% Free, draggable/resizable/rotatable/erasable) */}
+                    {(activePage.shapes ?? []).map((shape) => (
+                      <PageShapeItem
+                        key={shape.id}
+                        shape={shape}
+                        zoom={zoom}
+                        interactive={activeTool === "select" && !laserActive && !straightLineMode}
+                        isSelected={selectedShapeId === shape.id}
+                        eraserActive={activeTool === "eraser" && !laserActive && !straightLineMode}
+                        locale={locale}
+                        onSelect={(id) => setSelectedShapeId(id)}
+                        onUpdate={(id, patch) => handleUpdateShape(activePage.id, id, patch)}
+                        onDuplicate={(id) => handleDuplicateShape(activePage.id, id)}
+                        onDelete={(id) => handleDeleteShape(activePage.id, id)}
+                      />
+                    ))}
+
                     {/* Interactive Editable Draggable World-Space Text Boxes */}
                     {textBoxes.map((box) => (
                       <CanvasTextBoxItem
@@ -4291,6 +4527,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
 
               {/* True Vector World-Space Infinite Canvas Drawing Engine (Single Shared Ink Engine for Notes & PDF) */}
               {activePage && (
+                <>
                 <CanvasDrawingLayer
                   pageId={activePage.id}
                   notebookId={notebook.id}
@@ -4355,6 +4592,71 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   }
                   onPinchTransform={handlePinchTransform}
                 />
+                <StraightLineDrawingOverlay
+                  active={straightLineMode && !laserActive && activeTool !== "eraser" && activeTool !== "text" && activeTool !== "select"}
+                  pageId={activePage.id}
+                  notebookId={notebook.id}
+                  panX={pan.x}
+                  panY={pan.y}
+                  zoom={zoom}
+                  activeBrush={activeBrush}
+                  activeColor={activeDrawColor}
+                  brushWidthMm={activeWidthMm}
+                  brushOpacity={activeOpacity}
+                  brushStabilization={activeStabilization}
+                  brushPressureCurve={activePressureCurve}
+                  brushPressureSensitivity={activePressureSensitivity}
+                  brushNibAngleDeg={activeNibAngleDeg}
+                  brushGrainStrength={activeGrainStrength}
+                  brushGlowBlur={activeGlowBlur}
+                  angleSnap={straightLineAngleSnap}
+                  canvasLocked={canvasLocked}
+                  spacePressed={spacePressed}
+                  resolveStrokeCoordSpace={
+                    activePageIsPdf
+                      ? activePdfWorkspaceMode === "surround"
+                        ? (pt: StrokePoint) =>
+                            isPointOnPdfPage(pt.x, pt.y, activePage.width, activePage.height)
+                              ? "page"
+                              : "workspace"
+                        : () => "page"
+                      : undefined
+                  }
+                  workspacePageNumber={activePageIsPdf ? activePage.pageNumber : undefined}
+                  onStrokeStart={dismissAllPopovers}
+                  onStrokeComplete={handleStrokeComplete}
+                />
+                </>
+              )}
+              {straightLineMode && !laserActive && (
+                <div
+                  data-testid="straight-line-mode-pill"
+                  className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[46] flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white border border-violet-400/50 shadow-2xl backdrop-blur-md text-xs"
+                >
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: activeDrawColor }} />
+                  <span className="font-bold whitespace-nowrap">
+                    {locale === "ar" ? "وضع الخط الطولي المستقيم" : "Straight Line Mode"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setStraightLineAngleSnap((v) => !v)}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                      straightLineAngleSnap
+                        ? "bg-violet-600 border-violet-400 text-white"
+                        : "bg-white/10 border-white/20 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {locale === "ar" ? "انجذاب 45°" : "Snap 45°"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStraightLineMode(false)}
+                    aria-label={locale === "ar" ? "إنهاء" : "Exit"}
+                    className="p-0.5 rounded-full hover:bg-white/15 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               )}
             </>
           )}

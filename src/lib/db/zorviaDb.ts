@@ -92,6 +92,22 @@ export interface PageTextBoxRecord {
   updatedAt: number;
 }
 
+export interface PageShapeRecord {
+  id: string;
+  kind: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  color: string;
+  strokeWidth: number;
+  filled: boolean;
+  opacity?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface PageRecord {
   id: string;
   notebookId: string;
@@ -119,6 +135,7 @@ export interface PageRecord {
   pdfBackgroundDataUrl?: string;
   textBoxes?: PageTextBoxRecord[];
   stamps?: PageStampRecord[];
+  shapes?: PageShapeRecord[];
   createdAt: number;
   updatedAt: number;
 }
