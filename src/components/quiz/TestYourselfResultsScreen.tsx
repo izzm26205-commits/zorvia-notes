@@ -497,7 +497,7 @@ export function TestYourselfResultsScreen({
       aria-label={isUiAr ? "نتيجة الامتحان والمراجعة التفصيلية" : "Exam Results & Detailed Review"}
       data-testid="exam-result-view"
       dir={isUiAr ? "rtl" : "ltr"}
-      className="fixed inset-0 z-[130] w-screen h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden"
+      className="fixed inset-0 z-[130] w-full max-w-[100vw] h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden"
     >
       {/* Ambient Cosmic Backdrop */}
       <div
@@ -596,7 +596,7 @@ export function TestYourselfResultsScreen({
         {viewMode === "summary" ? (
           <div
             data-testid="results-summary-view"
-            className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-5 sm:py-8 space-y-5 pb-12"
+            className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-5 sm:py-8 space-y-5 pb-28 [padding-bottom:calc(7rem+env(safe-area-inset-bottom,0px))] sm:pb-12"
           >
             {/* Lock / Submission Status Banner */}
             <div
@@ -920,7 +920,7 @@ export function TestYourselfResultsScreen({
           /* FULL REVIEW & DETAILED EXPLANATIONS VIEW */
           <div
             data-testid="results-review-view"
-            className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 space-y-5 pb-14"
+            className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 space-y-5 pb-28 [padding-bottom:calc(7rem+env(safe-area-inset-bottom,0px))] sm:pb-14"
           >
             {/* Compact Sticky-like Summary Strip + Filter Bar */}
             <section className="zorvia-glass rounded-3xl p-4 sm:p-5 space-y-3.5">
@@ -1168,7 +1168,7 @@ export function TestYourselfResultsScreen({
                               data-mark={
                                 isRightOpt ? "correct" : isWrongPick ? "wrong" : "neutral"
                               }
-                              className={`p-3 sm:p-3.5 rounded-2xl border-2 flex items-center gap-3 text-xs sm:text-sm font-bold ${
+                              className={`p-3 sm:p-3.5 rounded-2xl border-2 flex flex-wrap items-center gap-2.5 sm:gap-3 text-xs sm:text-sm font-bold ${
                                 isRightOpt
                                   ? "border-emerald-500 bg-emerald-500/15 text-emerald-800 dark:text-emerald-100"
                                   : isWrongPick

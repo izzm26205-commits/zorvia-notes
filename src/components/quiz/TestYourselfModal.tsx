@@ -44,6 +44,7 @@ import {
   type WorkSessionTypeId,
 } from "@/lib/quiz/testYourselfConfig";
 import {
+  computeOptimalBatchSize,
   generatePracticalAdviceSession,
   generateTestYourselfQuiz,
   type PracticalAdviceSessionData,
@@ -352,16 +353,16 @@ export function TestYourselfModal({
     setReadyBlueprint(null);
     setIsGenerating(true);
     setGenerationProgress({
-      phase: "researching",
+      phase: "preparing",
       batchIndex: 0,
-      totalBatches: Math.ceil(blueprint.questionCount / (blueprint.questionCount <= 40 ? 10 : 12)),
+      totalBatches: Math.ceil(blueprint.questionCount / computeOptimalBatchSize(blueprint.questionCount)),
       generatedCount: 0,
       targetCount: blueprint.questionCount,
       duplicatesFiltered: 0,
       visualsAttached: 0,
-      percent: 5,
-      statusLabelAr: `جارٍ تجهيز محرك الأسئلة الصارم لموضوع «${blueprint.topic.slice(0, 42)}»...`,
-      statusLabelEn: `Preparing strict quiz engine for "${blueprint.topic.slice(0, 42)}"...`,
+      percent: 4,
+      statusLabelAr: `جارٍ الاتصال بمحرك الذكاء الاصطناعي للمناهج لموضوع «${blueprint.topic.slice(0, 42)}»...`,
+      statusLabelEn: `Connecting to curriculum AI engine for "${blueprint.topic.slice(0, 42)}"...`,
       activeModels: [],
     });
 
@@ -481,7 +482,7 @@ export function TestYourselfModal({
       aria-label={isAr ? "اختبر نفسك" : "Test Yourself"}
       data-testid="test-yourself-fullscreen"
       dir={isAr ? "rtl" : "ltr"}
-      className="fixed inset-0 z-[120] w-screen h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden"
+      className="fixed inset-0 z-[120] w-full max-w-[100vw] h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden"
     >
       {/* Subtle Cosmic Backdrop matching app identity */}
       <div
@@ -563,7 +564,7 @@ export function TestYourselfModal({
         ref={scrollContainerRef}
         className="relative z-10 flex-1 overflow-y-auto overscroll-contain"
       >
-        <div className="max-w-5xl mx-auto w-full px-4 sm:px-6 py-5 sm:py-7 space-y-5 sm:space-y-6 pb-12">
+        <div className="max-w-5xl mx-auto w-full px-3.5 sm:px-6 py-5 sm:py-7 space-y-5 sm:space-y-6 pb-28 [padding-bottom:calc(7rem+env(safe-area-inset-bottom,0px))] sm:pb-12">
           {/* Mobile Quota Bar */}
           <div className="md:hidden flex items-center justify-between gap-2 rounded-2xl zorvia-glass px-3.5 py-2.5 text-xs">
             <span className="flex items-center gap-1.5 font-bold text-[var(--text-secondary)]">
@@ -710,9 +711,9 @@ export function TestYourselfModal({
               data-testid="quiz-generation-error"
               className="rounded-2xl border border-amber-500/50 bg-amber-500/12 px-4 py-3.5 text-xs sm:text-sm font-bold text-amber-800 dark:text-amber-100 flex flex-wrap items-center justify-between gap-3"
             >
-              <span className="flex items-start gap-2 leading-relaxed">
+              <span dir="auto" className="flex items-start gap-2 leading-relaxed">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
-                <span>{generationError}</span>
+                <span dir="auto">{generationError}</span>
               </span>
               <button
                 type="button"
@@ -1304,7 +1305,11 @@ export function TestYourselfModal({
                     : Number.isInteger(minsPerQ)
                       ? `${minsPerQ} د / سؤال`
                       : `${minsPerQ.toFixed(1)} د / سؤال`
-                  : `${lvl.secondsPerQuestion}s / Q`;
+                  : lvl.secondsPerQuestion < 60
+                    ? `${lvl.secondsPerQuestion}s / Q`
+                    : Number.isInteger(minsPerQ)
+                      ? `${minsPerQ} min / Q`
+                      : `${minsPerQ.toFixed(1)} min / Q`;
 
                 return (
                   <button
@@ -1536,8 +1541,8 @@ export function TestYourselfModal({
 
                 <div className="rounded-xl bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-secondary)] text-center font-medium">
                   {isAr
-                    ? `${safeQuestionCount} سؤال × ${difficultyMeta.secondsPerQuestion} ثانية (${difficultyMeta.labelAr}) = ${duration.humanTextAr}`
-                    : `${safeQuestionCount} Qs × ${difficultyMeta.secondsPerQuestion}s (${difficultyMeta.labelEn}) = ${duration.humanTextEn}`}
+                    ? `${safeQuestionCount} سؤال × ${difficultyMeta.badgeAr.replace(" / سؤال", "")} (${difficultyMeta.secondsPerQuestion} ثانية) = ${duration.humanTextAr}`
+                    : `${safeQuestionCount} Qs × ${difficultyMeta.badgeEn.replace("/Q", "")} (${difficultyMeta.secondsPerQuestion}s) = ${duration.humanTextEn}`}
                 </div>
               </div>
             </div>
@@ -1545,14 +1550,14 @@ export function TestYourselfModal({
         </div>
       </div>
 
-      {/* Persistent Sticky Bottom Action Bar */}
-      <footer className="relative z-20 shrink-0 border-t border-[var(--border-glass)] bg-[var(--bg-sidebar)] backdrop-blur-xl px-4 sm:px-6 py-3 sm:py-3.5">
-        <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-[11px] sm:text-xs font-bold text-[var(--text-secondary)] min-w-0">
-            <span className="px-2.5 py-1 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[var(--text-primary)] truncate max-w-[190px]">
+      {/* Persistent Sticky Bottom Action Bar (Android nav-bar & safe-area safe) */}
+      <footer className="relative z-20 shrink-0 border-t border-[var(--border-glass)] bg-[var(--bg-sidebar)] backdrop-blur-xl px-3 sm:px-6 pt-3 pb-[max(4rem,calc(1.25rem+env(safe-area-inset-bottom,0px)))] sm:py-3.5 overflow-x-hidden">
+        <div className="max-w-5xl mx-auto w-full flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3 min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-bold text-[var(--text-secondary)] min-w-0 max-w-full">
+            <span className="px-2.5 py-1 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[var(--text-primary)] truncate max-w-[165px] sm:max-w-[220px]">
               {isAr ? selectedTrack.labelAr : selectedTrack.labelEn}
             </span>
-            <span className="px-2.5 py-1 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)]">
+            <span className="px-2.5 py-1 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] shrink-0">
               {curriculumLang === "arabic"
                 ? isAr
                   ? "عربي"
@@ -1561,10 +1566,13 @@ export function TestYourselfModal({
                   ? "لغات"
                   : "EN/Lang"}
             </span>
-            <span className="px-2.5 py-1 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)]">
+            <span className="px-2.5 py-1 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] shrink-0">
               {isAr ? difficultyMeta.labelAr : difficultyMeta.labelEn}
             </span>
-            <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/14 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-mono">
+            <span
+              dir="ltr"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/14 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-mono shrink-0"
+            >
               {safeQuestionCount}Q · {duration.clockText}
             </span>
           </div>

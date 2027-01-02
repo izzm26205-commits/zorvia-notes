@@ -259,7 +259,7 @@ export function TestYourselfExamRunner({
       aria-label={isUiAr ? "شاشة الامتحان التفاعلي" : "Interactive Exam Runner"}
       data-testid="test-yourself-exam-runner"
       dir={isUiAr ? "rtl" : "ltr"}
-      className="fixed inset-0 z-[130] w-screen h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden"
+      className="fixed inset-0 z-[130] w-full max-w-[100vw] h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden"
     >
       {/* Subtle Cosmic Backdrop */}
       <div
@@ -362,7 +362,7 @@ export function TestYourselfExamRunner({
         ref={questionAreaRef}
         className="relative z-10 flex-1 overflow-y-auto overscroll-contain"
       >
-        <div className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 space-y-4 pb-10">
+        <div className="max-w-5xl mx-auto w-full px-3 sm:px-6 py-4 sm:py-6 space-y-4 pb-28 [padding-bottom:calc(7rem+env(safe-area-inset-bottom,0px))] sm:pb-10">
             {/* Grounding info note when verified topic reference was used */}
             {(isUiAr ? session.groundingNoteAr : session.groundingNoteEn) && (
               <div className="rounded-2xl border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs font-semibold text-sky-700 dark:text-sky-200 flex items-center gap-2">
@@ -608,8 +608,8 @@ export function TestYourselfExamRunner({
 
       {/* Sticky Bottom Navigation Bar (only while exam is live) */}
       {!isLocked && (
-        <footer className="relative z-20 shrink-0 border-t border-[var(--border-glass)] bg-[var(--bg-sidebar)] backdrop-blur-xl px-3 sm:px-6 py-3">
-          <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+        <footer className="relative z-20 shrink-0 border-t border-[var(--border-glass)] bg-[var(--bg-sidebar)] backdrop-blur-xl px-3 sm:px-6 pt-3 pb-[max(3.5rem,calc(0.85rem+env(safe-area-inset-bottom,0px)))] sm:py-3">
+          <div className="max-w-5xl mx-auto flex items-center justify-between gap-2 sm:gap-3">
             <button
               type="button"
               data-testid="exam-prev-btn"
@@ -853,7 +853,7 @@ export function PracticalAdviceRunner({
       role="dialog"
       aria-modal="true"
       dir={isAr ? "rtl" : "ltr"}
-      className="fixed inset-0 z-[130] w-screen h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden"
+      className="fixed inset-0 z-[130] w-full max-w-[100vw] h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden"
     >
       <header className="shrink-0 h-16 px-4 sm:px-6 border-b border-[var(--border-glass)] bg-[var(--bg-sidebar)] backdrop-blur-xl flex items-center justify-between gap-3">
         <div className="min-w-0">
@@ -881,7 +881,7 @@ export function PracticalAdviceRunner({
       </header>
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-        <div className="max-w-4xl mx-auto space-y-4 pb-10">
+        <div className="max-w-4xl mx-auto space-y-4 pb-28 [padding-bottom:calc(7rem+env(safe-area-inset-bottom,0px))] sm:pb-10">
           {data.sections.map((sec, i) => (
             <section key={i} className="zorvia-glass rounded-3xl p-5 space-y-3">
               <h2 className="text-base font-extrabold text-[var(--text-primary)]">
