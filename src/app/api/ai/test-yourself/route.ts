@@ -22,6 +22,7 @@ interface TestYourselfApiRequest {
   needed?: number;
   batchIndex?: number;
   totalBatches?: number;
+  preferredModel?: string;
   previousQuestions?: PreviousQuestionRef[];
 }
 
@@ -282,37 +283,37 @@ Allowed visualKind values: "none" | "diagram" | "chart" | "circuit" | "geometry"
 
 function buildPreviousSummary(previousQuestions: PreviousQuestionRef[], isAr: boolean): string {
   if (!previousQuestions.length) return "";
-  const capped = previousQuestions.slice(-70);
+  const capped = previousQuestions.slice(-50);
   const olderTags =
-    previousQuestions.length > 70
+    previousQuestions.length > 50
       ? Array.from(
           new Set(
             previousQuestions
-              .slice(0, previousQuestions.length - 70)
+              .slice(0, previousQuestions.length - 50)
               .map((q) => (q.conceptTag || "").trim())
               .filter(Boolean)
           )
-        ).slice(0, 45)
+        ).slice(0, 40)
       : [];
 
   const lines: string[] = [];
   if (olderTags.length > 0) {
     lines.push(
       isAr
-        ? `مفاهيم غُطيت بالفعل (لا تكررها): ${olderTags.join(" | ")}`
-        : `Already covered concepts (DO NOT repeat): ${olderTags.join(" | ")}`
+        ? `مفاهيم غُطيت (لا تكررها): ${olderTags.join(" | ")}`
+        : `Covered concepts (no repeat): ${olderTags.join(" | ")}`
     );
   }
   lines.push(
     isAr
-      ? "قائمة الأسئلة السابقة الممنوع تكرارها أو إعادة صياغة نفس فكرتها أو أرقامها:"
-      : "Previously generated questions (DO NOT repeat wording, idea, or numbers):"
+      ? "أسئلة سابقة (يُمنع تكرار فكرتها أو أرقامها):"
+      : "Previous questions (no repeat idea/numbers):"
   );
   for (const item of capped) {
     const stem = String(item.question || "")
       .replace(/\s+/g, " ")
       .trim()
-      .slice(0, 95);
+      .slice(0, 75);
     if (!stem) continue;
     const tag = String(item.conceptTag || "").trim();
     lines.push(tag ? `- [${tag}] ${stem}` : `- ${stem}`);
@@ -567,6 +568,202 @@ function parseRetryAfterSec(rawText: string, headerVal: string | null): number {
     if (Number.isFinite(sec) && sec > 0) return Math.min(90, Math.ceil(sec));
   }
   return 25;
+}
+
+const GROQ_MODELS = [
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
+  "qwen/qwen3.8-27b",
+] as const;
+
+type GroqModelId = (typeof GROQ_MODELS)[number];
+
+function resolveGroqModelOrder(preferredModel?: string): GroqModelId[] {
+  const normalized = (preferredModel || "").trim();
+  if (normalized && (GROQ_MODELS as readonly string[]).includes(normalized)) {
+    const first = normalized as GroqModelId;
+    return [first, ...GROQ_MODELS.filter((m) => m !== first)];
+  }
+  return [...GROQ_MODELS];
+}
+
+function buildGroqCompactSystemPrompt(
+  blueprint: QuizSetupBlueprint,
+  batchIndex: number,
+  totalBatches: number
+): string {
+  const isAr = blueprint.curriculumLanguage === "arabic";
+  const diffMeta = getDifficultyById(blueprint.difficulty);
+  const diffDirective = buildDifficultyDirective(
+    blueprint.difficulty,
+    blueprint.isProfessional,
+    isAr
+  );
+  const stageText = blueprint.isProfessional
+    ? blueprint.workField || (isAr ? "مسار مهني" : "Working Professional")
+    : isAr
+      ? `${blueprint.trackLabelAr}${blueprint.specialization ? ` — ${blueprint.specialization}` : ""}`
+      : `${blueprint.trackLabelEn}${blueprint.specialization ? ` — ${blueprint.specialization}` : ""}`;
+  const electroGuide = isElectrochemistryTopic(blueprint.topic)
+    ? `\n${getElectrochemistrySyllabusGuide(batchIndex, totalBatches, isAr)}`
+    : "";
+
+  if (isAr) {
+    return `أنت أستاذ خبير وواضع امتحانات رسمية لمنصة Zorvia. أعد كائن JSON صالح فقط بدون أي نص أو markdown خارج JSON باستخدام هذا المخطط المضغوط لتقليل استهلاك التوكنز:
+{"questions":[{"q":"نص سؤال امتحان مباشر بدون ترقيم","o":["خيار 1","خيار 2","خيار 3","خيار 4"],"a":0,"e":"شرح واضح وموجز لماذا الإجابة الصحيحة صواب وسبب خطأ الخيارات الأخرى","r":"القاعدة العلمية أو القانون أو خطوات الحل","b":"تأكيد علمي موجز عند الإجابة الصحيحة","c":"اسم الدرس (2-4 كلمات)"}]}
+قواعد إلزامية:
+- التزم 100% بالمنهج والموضوع فقط: «${blueprint.topic}» (${stageText}). يُمنع الخروج عن المنهج أو الثقافة العامة أو المسلسلات.
+- أسئلة امتحان مباشرة حقيقية. يُمنع: "في إطار موضوع" أو "يكمل العبارة".
+- مستوى الصعوبة (${diffMeta.labelAr}): ${diffDirective}
+- 4 اختيارات منطقية ومميزة بدون أ/ب/ج/د داخل النص، ووزّع "a" عشوائياً بين 0 و1 و2 و3.
+- اكتب المعادلات بـ Unicode نظيف (H₂O، Cu²⁺، SO₄²⁻، E°، Ω، →) بدون LaTeX خام.
+- لا تكرر أي فكرة أو أرقام من الأسئلة السابقة.${electroGuide}`;
+  }
+
+  return `You are an expert professor crafting official exams for Zorvia. Return ONLY valid JSON (no markdown, no extra text) using this compact schema to conserve tokens:
+{"questions":[{"q":"Direct exam question without numbering","o":["opt0","opt1","opt2","opt3"],"a":0,"e":"Clear concise explanation of why the correct option is right and why the others fail","r":"Core rule, formula, or solution steps","b":"Brief reinforcing confirmation when correct","c":"Lesson tag (2-4 words)"}]}
+Mandatory rules:
+- 100% strict curriculum scope: "${blueprint.topic}" (${stageText}). Never drift into pop culture or off-topic content.
+- Authentic direct exam stems. Never use boilerplate like "Within topic X, which term completes...".
+- Difficulty (${diffMeta.labelEn}): ${diffDirective}
+- Exactly 4 distinct plausible options (no A/B/C/D prefixes); vary integer "a" across 0, 1, 2, 3.
+- Use clean Unicode notation (H₂O, Cu²⁺, SO₄²⁻, E°, Ω, →); no raw LaTeX.
+- Zero duplicates of previous questions or numeric setups.${electroGuide}`;
+}
+
+function buildGroqCompactUserPrompt(params: {
+  blueprint: QuizSetupBlueprint;
+  needed: number;
+  batchIndex: number;
+  totalBatches: number;
+  previousQuestions: PreviousQuestionRef[];
+}): string {
+  const isAr = params.blueprint.curriculumLanguage === "arabic";
+  const prev = buildPreviousSummary(params.previousQuestions, isAr);
+
+  if (isAr) {
+    return `ولّد الآن ${params.needed} أسئلة امتحان جديدة وفريدة بالضبط (دفعة ${params.batchIndex + 1}/${params.totalBatches}) في: «${params.blueprint.topic}».${prev ? `\n${prev}` : ""}\nأعد {"questions":[...]} فقط بعدد ${params.needed} أسئلة.`;
+  }
+
+  return `Generate exactly ${params.needed} brand-new unique exam MCQs (batch ${params.batchIndex + 1}/${params.totalBatches}) on: "${params.blueprint.topic}".${prev ? `\n${prev}` : ""}\nReturn {"questions":[...]} only with exactly ${params.needed} items.`;
+}
+
+async function queryGroq(params: {
+  systemPrompt: string;
+  userPrompt: string;
+  preferredModel?: string;
+  maxCompletionTokens: number;
+  topic?: string;
+  validateQuestions?: boolean;
+}): Promise<ProviderResult & { parsedQuestions?: RawAiQuestion[] }> {
+  const apiKey = (
+    process.env.GROQ_TEST_YOURSELF_API_KEY ||
+    process.env.GROQ_API_KEY ||
+    ""
+  ).trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      text: "",
+      provider: "groq",
+      model: "",
+      error: "GROQ_TEST_YOURSELF_API_KEY / GROQ_API_KEY not configured",
+    };
+  }
+
+  const models = resolveGroqModelOrder(params.preferredModel);
+  let lastError = "";
+  let anyRateLimited = false;
+  let maxRetryAfterSec = 0;
+
+  for (const model of models) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 32000);
+    try {
+      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        signal: ctrl.signal,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.45,
+          max_completion_tokens: params.maxCompletionTokens,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: params.systemPrompt },
+            { role: "user", content: params.userPrompt },
+          ],
+        }),
+      });
+      clearTimeout(timer);
+
+      if (res.status === 429 || res.status === 503) {
+        const body = await res.text().catch(() => "");
+        const wait = parseRetryAfterSec(body, res.headers.get("retry-after"));
+        anyRateLimited = true;
+        maxRetryAfterSec = Math.max(maxRetryAfterSec, wait);
+        lastError = `Groq ${model} HTTP ${res.status}`;
+        // Immediately fallback to the next Groq model in the chain
+        continue;
+      }
+
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        lastError = `Groq ${model} HTTP ${res.status}${body ? `: ${body.slice(0, 120)}` : ""}`;
+        continue;
+      }
+
+      const data = (await res.json()) as {
+        model?: string;
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = data?.choices?.[0]?.message?.content?.trim() ?? "";
+      if (text.length < 20) {
+        lastError = `Groq ${model} empty response`;
+        continue;
+      }
+
+      if (params.validateQuestions && params.topic) {
+        const parsed = extractQuestionsArray(text).filter((q) =>
+          isValidQuestionCandidate(q, params.topic!)
+        );
+        if (parsed.length === 0) {
+          lastError = `Groq ${model} returned invalid/incomplete question JSON`;
+          continue;
+        }
+        return {
+          ok: true,
+          text,
+          provider: "groq",
+          model: data?.model ? `Groq (${data.model})` : `Groq (${model})`,
+          parsedQuestions: parsed,
+        };
+      }
+
+      return {
+        ok: true,
+        text,
+        provider: "groq",
+        model: data?.model ? `Groq (${data.model})` : `Groq (${model})`,
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err instanceof Error ? err.message : `Groq ${model} request failed`;
+    }
+  }
+
+  return {
+    ok: false,
+    text: "",
+    provider: "groq",
+    model: "",
+    rateLimited: anyRateLimited,
+    retryAfterSec: anyRateLimited ? maxRetryAfterSec || 12 : undefined,
+    error: lastError || "Groq unavailable",
+  };
 }
 
 async function queryGemini(
@@ -877,7 +1074,15 @@ Topic/challenge: ${blueprint.topic}
 Return JSON only:
 {"headline":"Practical title","sections":[{"title":"Section title","summary":"Deep applied explanation","actionSteps":["Step 1","Step 2","Step 3"],"pitfallToAvoid":"Common pitfall to avoid"}],"goldenChecklist":["Check 1","Check 2","Check 3"]}`;
 
-    const geminiRes = await queryGemini(systemPrompt, userPrompt, true);
+    const groqRes = await queryGroq({
+      systemPrompt,
+      userPrompt,
+      preferredModel: body.preferredModel,
+      maxCompletionTokens: 3000,
+    });
+    const geminiRes = groqRes.ok
+      ? groqRes
+      : await queryGemini(systemPrompt, userPrompt, true);
     const finalRes = geminiRes.ok
       ? geminiRes
       : await queryPollinations(systemPrompt, userPrompt);
@@ -926,6 +1131,33 @@ Return JSON only:
         .slice(-150)
     : [];
 
+  // 1) Primary: Groq API (openai/gpt-oss-120b -> openai/gpt-oss-20b -> qwen/qwen3.8-27b)
+  // Uses compact strict-JSON schema to stay well within Groq free-tier token limits even for 300 questions.
+  const groqSystemPrompt = buildGroqCompactSystemPrompt(blueprint, batchIndex, totalBatches);
+  const groqUserPrompt = buildGroqCompactUserPrompt({
+    blueprint,
+    needed,
+    batchIndex,
+    totalBatches,
+    previousQuestions,
+  });
+  const groqRes = await queryGroq({
+    systemPrompt: groqSystemPrompt,
+    userPrompt: groqUserPrompt,
+    preferredModel: body.preferredModel,
+    maxCompletionTokens: Math.min(8192, Math.max(2800, needed * 420)),
+    topic: blueprint.topic,
+    validateQuestions: true,
+  });
+  if (groqRes.ok && groqRes.parsedQuestions && groqRes.parsedQuestions.length > 0) {
+    return NextResponse.json({
+      questions: groqRes.parsedQuestions,
+      modelUsed: groqRes.model,
+      provider: "groq",
+    });
+  }
+
+  // 2) Secondary Fallback: Gemini API (when GEMINI_API_KEY is configured)
   const systemPrompt = buildCurriculumSystemPrompt(blueprint, batchIndex, totalBatches);
   const userPrompt = buildUserPrompt({
     blueprint,
@@ -935,7 +1167,6 @@ Return JSON only:
     previousQuestions,
   });
 
-  // 1) Primary: Gemini API (when GEMINI_API_KEY is configured)
   const geminiRes = await queryGemini(systemPrompt, userPrompt, true);
   if (geminiRes.ok) {
     const parsed = extractQuestionsArray(geminiRes.text).filter((q) =>
@@ -1032,7 +1263,7 @@ Strict rules:
       error: isAr
         ? "تعذّر الاتصال بخدمات الذكاء الاصطناعي لتوليد الأسئلة حالياً."
         : "Unable to reach AI providers to generate questions right now.",
-      details: pollRes.error || geminiRes.error,
+      details: groqRes.error || pollRes.error || geminiRes.error,
       retryable: true,
       retryAfterSec: 6,
     },

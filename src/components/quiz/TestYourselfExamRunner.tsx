@@ -11,6 +11,7 @@ import {
   Flag,
   Grid3X3,
   Image as ImageIcon,
+  Loader2,
   Lock,
   Send,
   ShieldCheck,
@@ -294,12 +295,25 @@ export function TestYourselfExamRunner({
                 {isUiAr ? diffMeta.labelAr : diffMeta.labelEn}
               </span>
             </div>
-            <div className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-2">
+            <div className="text-[11px] font-semibold text-[var(--text-secondary)] flex flex-wrap items-center gap-2">
               <span data-testid="exam-answered-counter">
                 {isUiAr
                   ? `تمت الإجابة: ${answeredCount} / ${totalQuestions}`
                   : `Answered: ${answeredCount} / ${totalQuestions}`}
               </span>
+              {session.isStreaming && (
+                <span
+                  data-testid="exam-background-streaming-badge"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-violet-500/15 border border-violet-500/35 text-violet-700 dark:text-violet-200 text-[10px] sm:text-[11px] font-bold"
+                >
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                  <span>
+                    {isUiAr
+                      ? `جاري استكمال الأسئلة في الخلفية: ${totalQuestions}/${session.targetCount ?? session.blueprint.questionCount}`
+                      : `Loading more in background: ${totalQuestions}/${session.targetCount ?? session.blueprint.questionCount}`}
+                  </span>
+                </span>
+              )}
               {session.visualsCount > 0 && (
                 <span className="hidden sm:inline-flex items-center gap-1 text-sky-400">
                   <ImageIcon className="w-3 h-3" />
@@ -652,6 +666,16 @@ export function TestYourselfExamRunner({
                 ) : (
                   <ChevronRight className="w-4 h-4" />
                 )}
+              </button>
+            ) : session.isStreaming ? (
+              <button
+                type="button"
+                disabled
+                data-testid="exam-waiting-next-btn"
+                className="h-11 px-4 sm:px-5 rounded-2xl zorvia-glass border border-violet-500/40 text-violet-600 dark:text-violet-300 text-xs sm:text-sm font-extrabold flex items-center gap-2 opacity-85 cursor-wait"
+              >
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>{isUiAr ? "جاري تجهيز السؤال التالي..." : "Loading next..."}</span>
               </button>
             ) : (
               <button

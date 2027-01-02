@@ -127,17 +127,41 @@ export function TestYourselfModal({
     useState<QuizSessionData | null>(null);
   const [activeAdviceSession, setActiveAdviceSession] =
     useState<PracticalAdviceSessionData | null>(null);
+  const [elapsedGenSeconds, setElapsedGenSeconds] = useState(0);
 
   const topicRef = useRef<HTMLTextAreaElement | null>(null);
   const workFieldRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const blueprintRef = useRef<HTMLElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const generationStartedAtRef = useRef<number | null>(null);
+  const quotaConsumedRef = useRef<boolean>(false);
+
+  // Single accurate elapsed-seconds timer while loading overlay is active
+  useEffect(() => {
+    if (!isGenerating) {
+      generationStartedAtRef.current = null;
+      return;
+    }
+    if (generationStartedAtRef.current === null) {
+      generationStartedAtRef.current = Date.now();
+    }
+    const startMs = generationStartedAtRef.current;
+    const syncElapsed = () => {
+      setElapsedGenSeconds(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    };
+    syncElapsed();
+    const timer = window.setInterval(syncElapsed, 250);
+    return () => window.clearInterval(timer);
+  }, [isGenerating]);
 
   const resetTransientState = () => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    generationStartedAtRef.current = null;
+    quotaConsumedRef.current = false;
     setIsGenerating(false);
+    setElapsedGenSeconds(0);
     setGenerationProgress(null);
     setGenerationError(null);
     setValidationError(null);
@@ -349,8 +373,11 @@ export function TestYourselfModal({
     abortControllerRef.current?.abort();
     const ctrl = new AbortController();
     abortControllerRef.current = ctrl;
+    generationStartedAtRef.current = Date.now();
+    quotaConsumedRef.current = false;
 
     setReadyBlueprint(null);
+    setElapsedGenSeconds(0);
     setIsGenerating(true);
     setGenerationProgress({
       phase: "preparing",
@@ -360,47 +387,15 @@ export function TestYourselfModal({
       targetCount: blueprint.questionCount,
       duplicatesFiltered: 0,
       visualsAttached: 0,
-      percent: 4,
-      statusLabelAr: `جارٍ الاتصال بمحرك الذكاء الاصطناعي للمناهج لموضوع «${blueprint.topic.slice(0, 42)}»...`,
-      statusLabelEn: `Connecting to curriculum AI engine for "${blueprint.topic.slice(0, 42)}"...`,
+      percent: 5,
+      statusLabelAr: `جارٍ تجهيز أول ${Math.min(10, blueprint.questionCount)} أسئلة بسرعة فائقة لبدء الامتحان فوراً...`,
+      statusLabelEn: `Preparing the first ${Math.min(10, blueprint.questionCount)} questions for instant exam start...`,
       activeModels: [],
     });
 
-    try {
-      if (blueprint.isProfessional && blueprint.workSessionType === "practical_advice") {
-        const advice = await generatePracticalAdviceSession({
-          blueprint,
-          signal: ctrl.signal,
-        });
-        if (ctrl.signal.aborted) return;
-
-        // Deduct weekly quota strictly when the actual session launches successfully
-        consumeQuizQuota({
-          userEmail: userProfile?.email,
-          planType: userProfile?.plan_type ?? "FREE",
-          isOwner,
-          freeVipEvent: cloudConfig.freeVipEvent,
-          freeWeeklyLimit: cloudConfig.freeWeeklyQuizzes,
-          vipWeeklyLimit: cloudConfig.vipWeeklyQuizzes,
-        });
-        setQuotaTick((t) => t + 1);
-        setActiveAdviceSession(advice);
-        setIsGenerating(false);
-        return;
-      }
-
-      const session = await generateTestYourselfQuiz({
-        blueprint,
-        signal: ctrl.signal,
-        onProgress: (prog) => {
-          if (!ctrl.signal.aborted) {
-            setGenerationProgress(prog);
-          }
-        },
-      });
-      if (ctrl.signal.aborted) return;
-
-      // Deduct 1 from weekly quota immediately upon actual successful exam start
+    const deductQuotaOnce = () => {
+      if (quotaConsumedRef.current) return;
+      quotaConsumedRef.current = true;
       consumeQuizQuota({
         userEmail: userProfile?.email,
         planType: userProfile?.plan_type ?? "FREE",
@@ -410,21 +405,63 @@ export function TestYourselfModal({
         vipWeeklyLimit: cloudConfig.vipWeeklyQuizzes,
       });
       setQuotaTick((t) => t + 1);
-      setActiveQuizSession(session);
+    };
+
+    try {
+      if (blueprint.isProfessional && blueprint.workSessionType === "practical_advice") {
+        const advice = await generatePracticalAdviceSession({
+          blueprint,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return;
+
+        deductQuotaOnce();
+        setActiveAdviceSession(advice);
+        setIsGenerating(false);
+        return;
+      }
+
+      const finalSession = await generateTestYourselfQuiz({
+        blueprint,
+        signal: ctrl.signal,
+        onProgress: (prog) => {
+          if (!ctrl.signal.aborted) {
+            setGenerationProgress(prog);
+          }
+        },
+        onFirstBatchReady: (firstSession) => {
+          if (ctrl.signal.aborted) return;
+          // Deduct weekly quota strictly once when the actual exam screen launches
+          deductQuotaOnce();
+          setActiveQuizSession(firstSession);
+          setIsGenerating(false);
+        },
+        onSessionUpdate: (updatedSession) => {
+          if (ctrl.signal.aborted) return;
+          setActiveQuizSession(updatedSession);
+        },
+      });
+      if (ctrl.signal.aborted) return;
+
+      deductQuotaOnce();
+      setActiveQuizSession(finalSession);
       setIsGenerating(false);
     } catch (err) {
       if (ctrl.signal.aborted) return;
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : isAr
-            ? "حدث خطأ أثناء توليد الأسئلة. لم يتم خصم أي اختبار من رصيدك."
-            : "Failed to generate questions. No weekly quota was deducted.";
-      setGenerationError(msg);
-      setIsGenerating(false);
-      setGenerationProgress(null);
-      if (scrollContainerRef.current) {
-        scrollContainerRef.current.scrollTop = 0;
+      // Only show error banner if the exam hasn't launched yet
+      if (!quotaConsumedRef.current) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : isAr
+              ? "حدث خطأ أثناء توليد الأسئلة. لم يتم خصم أي اختبار من رصيدك."
+              : "Failed to generate questions. No weekly quota was deducted.";
+        setGenerationError(msg);
+        setIsGenerating(false);
+        setGenerationProgress(null);
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = 0;
+        }
       }
     } finally {
       if (abortControllerRef.current === ctrl) {
@@ -446,6 +483,9 @@ export function TestYourselfModal({
           handleCloseModal();
         }}
         onNewExam={() => {
+          abortControllerRef.current?.abort();
+          abortControllerRef.current = null;
+          quotaConsumedRef.current = false;
           setActiveQuizSession(null);
           setReadyBlueprint(null);
           setGenerationProgress(null);
@@ -1611,18 +1651,27 @@ export function TestYourselfModal({
           className="fixed inset-0 z-[140] bg-[var(--bg-canvas)]/95 backdrop-blur-xl flex items-center justify-center p-4"
         >
           <div className="zorvia-glass rounded-3xl max-w-lg w-full p-6 sm:p-7 space-y-5 border border-violet-500/45 shadow-2xl">
-            <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-2xl bg-violet-600/20 border border-violet-400/40 text-violet-400 flex items-center justify-center shrink-0">
-                <Loader2 className="w-6 h-6 animate-spin" />
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-2xl bg-violet-600/20 border border-violet-400/40 text-violet-400 flex items-center justify-center shrink-0">
+                  <Loader2 className="w-6 h-6 animate-spin" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-black text-[var(--text-primary)]">
+                    {isAr ? "جارٍ توليد الامتحان الذكي" : "Generating Your Smart Exam"}
+                  </h2>
+                  <p className="text-xs text-[var(--text-secondary)] truncate">
+                    {topic.trim()}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <h2 className="text-base sm:text-lg font-black text-[var(--text-primary)]">
-                  {isAr ? "جارٍ توليد الامتحان الذكي" : "Generating Your Smart Exam"}
-                </h2>
-                <p className="text-xs text-[var(--text-secondary)] truncate">
-                  {topic.trim()}
-                </p>
-              </div>
+              <span
+                data-testid="quiz-generation-elapsed"
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-input)] border border-[var(--border-subtle)] text-xs font-mono font-bold text-emerald-500 tabular-nums"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                {elapsedGenSeconds}{isAr ? " ث" : "s"}
+              </span>
             </div>
 
             <div className="space-y-2">

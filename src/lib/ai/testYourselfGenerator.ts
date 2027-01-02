@@ -58,6 +58,12 @@ export interface QuizSessionData {
   visualsCount: number;
   groundingNoteAr?: string;
   groundingNoteEn?: string;
+  /** True while remaining questions are still being streamed in the background */
+  isStreaming?: boolean;
+  /** Total requested question count (used for background progress indicator e.g. 45/300) */
+  targetCount?: number;
+  /** Background generation status after instant exam launch */
+  backgroundStatus?: "idle" | "generating" | "done" | "paused";
 }
 
 export interface PracticalAdviceSection {
@@ -396,6 +402,7 @@ async function requestAiBatchFromServer(params: {
   needed: number;
   batchIndex: number;
   totalBatches: number;
+  preferredModel?: string;
   previousQuestions: Array<{ question: string; conceptTag: string }>;
   signal?: AbortSignal;
 }): Promise<{
@@ -422,6 +429,7 @@ async function requestAiBatchFromServer(params: {
         needed: params.needed,
         batchIndex: params.batchIndex,
         totalBatches: params.totalBatches,
+        preferredModel: params.preferredModel,
         previousQuestions: params.previousQuestions,
       }),
     });
@@ -463,28 +471,52 @@ async function requestAiBatchFromServer(params: {
 }
 
 /**
- * Pure Real-AI Curriculum Question Generator.
- * - Zero Wikipedia search, zero template fill-in-the-blank fallbacks.
- * - Calls `/api/ai/test-yourself` (Gemini API with automatic Pollinations AI strict-JSON fallback).
- * - Generates exact requested count (100%) in sequential batches of 10–15 unique questions.
+ * High-Speed Groq Curriculum Question Generator with Instant Start + Background Streaming.
+ * - First batch requests 10 questions via `openai/gpt-oss-20b` so the student starts in ~2-4s.
+ * - Remaining questions (11..N up to 300) stream automatically in the background in 15-question batches
+ *   using `openai/gpt-oss-120b` (with automatic fallback to `openai/gpt-oss-20b` -> `qwen/qwen3.8-27b`).
  * - Passes previous question stems + concept tags to every batch to guarantee zero duplicates.
  */
 export async function generateTestYourselfQuiz(params: {
   blueprint: QuizSetupBlueprint;
   signal?: AbortSignal;
   onProgress?: (progress: QuizGenerationProgress) => void;
+  onFirstBatchReady?: (session: QuizSessionData) => void;
+  onSessionUpdate?: (session: QuizSessionData) => void;
 }): Promise<QuizSessionData> {
-  const { blueprint, signal, onProgress } = params;
+  const { blueprint, signal, onProgress, onFirstBatchReady, onSessionUpdate } = params;
   const isAr = blueprint.curriculumLanguage === "arabic";
   const targetCount = Math.max(10, Math.min(300, Math.round(blueprint.questionCount)));
-  const batchSize = computeOptimalBatchSize(targetCount);
-  const totalBatches = Math.ceil(targetCount / batchSize);
+  const FIRST_BATCH_SIZE = Math.min(10, targetCount);
+  const BG_BATCH_SIZE = 15;
+  const remainingAfterFirst = Math.max(0, targetCount - FIRST_BATCH_SIZE);
+  const totalBatches = 1 + (remainingAfterFirst > 0 ? Math.ceil(remainingAfterFirst / BG_BATCH_SIZE) : 0);
+  const sessionGeneratedAt = Date.now();
   const activeModels = new Set<string>();
   const usedImageUrls = new Set<string>();
   const dedupEntries: DedupEntry[] = [];
   const questions: GeneratedQuizQuestion[] = [];
   let duplicatesFiltered = 0;
   let visualsCount = 0;
+  let firstBatchEmitted = false;
+
+  const buildSessionSnapshot = (
+    isStreaming: boolean,
+    backgroundStatus: "idle" | "generating" | "done" | "paused"
+  ): QuizSessionData => {
+    const indexedQuestions = questions.map((q, idx) => ({ ...q, index: idx + 1 }));
+    return {
+      blueprint,
+      questions: indexedQuestions,
+      activeModels: Array.from(activeModels),
+      generatedAt: sessionGeneratedAt,
+      duplicatesFiltered,
+      visualsCount,
+      isStreaming,
+      targetCount,
+      backgroundStatus,
+    };
+  };
 
   const computePercent = (count: number) =>
     Math.min(97, Math.round(6 + (count / Math.max(1, targetCount)) * 88));
@@ -506,30 +538,32 @@ export async function generateTestYourselfQuiz(params: {
     targetCount,
     duplicatesFiltered: 0,
     visualsAttached: 0,
-    percent: 4,
-    statusLabelAr: `جارٍ الاتصال بمحرك الذكاء الاصطناعي للمناهج لموضوع «${blueprint.topic.slice(0, 38)}»...`,
-    statusLabelEn: `Connecting to curriculum AI engine for "${blueprint.topic.slice(0, 38)}"...`,
+    percent: 5,
+    statusLabelAr: `جارٍ تجهيز أول ${FIRST_BATCH_SIZE} أسئلة بسرعة فائقة لبدء الامتحان فوراً...`,
+    statusLabelEn: `Preparing the first ${FIRST_BATCH_SIZE} questions for instant exam start...`,
     activeModels: [],
   });
 
   let batchAttemptCount = 0;
   let consecutiveFailures = 0;
   let lastErrorMessage = "";
-  const maxTotalAttempts = totalBatches + Math.min(18, Math.max(6, totalBatches * 2));
+  const maxTotalAttempts = totalBatches + Math.min(20, Math.max(8, totalBatches * 2));
 
   while (questions.length < targetCount && batchAttemptCount < maxTotalAttempts) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
+    const isFirstWave = !firstBatchEmitted;
     const remaining = targetCount - questions.length;
-    const requestedCount = Math.min(
-      15,
-      Math.max(remaining, questions.length > 0 && remaining <= 4 ? remaining + 1 : remaining)
-    );
-    const needed = remaining >= 10 ? Math.min(batchSize, remaining) : requestedCount;
-    const currentBatchIdx = Math.min(
-      totalBatches - 1,
-      Math.floor(questions.length / batchSize)
-    );
+    const needed = isFirstWave
+      ? Math.min(FIRST_BATCH_SIZE, remaining)
+      : Math.min(BG_BATCH_SIZE, remaining);
+    const currentBatchIdx = isFirstWave
+      ? 0
+      : Math.min(
+          totalBatches - 1,
+          1 + Math.floor(Math.max(0, questions.length - FIRST_BATCH_SIZE) / BG_BATCH_SIZE)
+        );
+    const preferredModel = isFirstWave ? "openai/gpt-oss-20b" : "openai/gpt-oss-120b";
 
     emitProgress({
       phase: "generating",
@@ -539,8 +573,12 @@ export async function generateTestYourselfQuiz(params: {
       targetCount,
       duplicatesFiltered,
       visualsAttached: visualsCount,
-      statusLabelAr: `جارٍ توليد الدفعة ${currentBatchIdx + 1} من ${totalBatches} بالذكاء الاصطناعي (${questions.length} / ${targetCount} سؤال فريد)...`,
-      statusLabelEn: `Generating batch ${currentBatchIdx + 1} of ${totalBatches} via AI (${questions.length} / ${targetCount} unique)...`,
+      statusLabelAr: isFirstWave
+        ? `جارٍ توليد أول ${needed} أسئلة بسرعة فائقة للبدء الفوري...`
+        : `جاري استكمال الأسئلة في الخلفية: ${questions.length}/${targetCount}`,
+      statusLabelEn: isFirstWave
+        ? `Generating first ${needed} questions for instant start...`
+        : `Loading more in background: ${questions.length}/${targetCount}`,
       activeModels: Array.from(activeModels),
     });
 
@@ -554,6 +592,7 @@ export async function generateTestYourselfQuiz(params: {
       needed,
       batchIndex: currentBatchIdx,
       totalBatches,
+      preferredModel,
       previousQuestions,
       signal,
     });
@@ -567,12 +606,12 @@ export async function generateTestYourselfQuiz(params: {
       lastErrorMessage = apiRes.error || "";
 
       if (questions.length >= targetCount) break;
-      if (consecutiveFailures >= 4) break;
+      if (consecutiveFailures >= (firstBatchEmitted ? 5 : 4)) break;
 
       const waitSec =
         apiRes.status === 429
-          ? Math.min(50, Math.max(8, apiRes.retryAfterSec ?? 22))
-          : Math.min(18, Math.max(5, apiRes.retryAfterSec ?? 6));
+          ? Math.min(45, Math.max(6, apiRes.retryAfterSec ?? 14))
+          : Math.min(15, Math.max(4, apiRes.retryAfterSec ?? 5));
 
       await waitWithProgressCountdown({
         seconds: waitSec,
@@ -588,11 +627,11 @@ export async function generateTestYourselfQuiz(params: {
         },
         reasonAr:
           apiRes.status === 429
-            ? "بانتظار انتهاء فترة التهدئة المؤقتة لمزود الذكاء الاصطناعي المجاني ثم استكمال التوليد تلقائياً"
+            ? "بانتظار انتهاء فترة التهدئة المؤقتة لمزود الذكاء الاصطناعي ثم استكمال التوليد تلقائياً"
             : "إعادة المحاولة تلقائياً لضمان توليد جميع الأسئلة بدقة كاملة",
         reasonEn:
           apiRes.status === 429
-            ? "Waiting for free AI cooldown before resuming automatically"
+            ? "Waiting for AI rate-limit cooldown before resuming automatically"
             : "Retrying automatically to ensure full unique question count",
         signal,
         onProgress,
@@ -755,12 +794,45 @@ export async function generateTestYourselfQuiz(params: {
         })
       );
     }
+
+    // Instant Start: launch the exam screen immediately once the first batch arrives!
+    const stillStreaming = questions.length < targetCount;
+    if (!firstBatchEmitted && questions.length > 0) {
+      firstBatchEmitted = true;
+      onFirstBatchReady?.(
+        buildSessionSnapshot(stillStreaming, stillStreaming ? "generating" : "done")
+      );
+    } else if (firstBatchEmitted) {
+      onSessionUpdate?.(
+        buildSessionSnapshot(stillStreaming, stillStreaming ? "generating" : "done")
+      );
+    }
   }
 
   // Strictly enforce exact order 1..N
   questions.forEach((q, idx) => {
     q.index = idx + 1;
   });
+
+  // If the exam already launched via Instant Start, never throw and disrupt the student.
+  if (firstBatchEmitted && questions.length < targetCount) {
+    const pausedSnapshot = buildSessionSnapshot(false, "paused");
+    onSessionUpdate?.(pausedSnapshot);
+    emitProgress({
+      phase: "done",
+      batchIndex: totalBatches,
+      totalBatches,
+      generatedCount: questions.length,
+      targetCount,
+      duplicatesFiltered,
+      visualsAttached: visualsCount,
+      percent: 100,
+      statusLabelAr: `تم تحميل ${questions.length} من ${targetCount} سؤالاً جاهزاً للحل.`,
+      statusLabelEn: `Loaded ${questions.length} of ${targetCount} questions ready to solve.`,
+      activeModels: Array.from(activeModels),
+    });
+    return pausedSnapshot;
+  }
 
   if (questions.length < targetCount) {
     if (questions.length === 0) {
@@ -777,6 +849,11 @@ export async function generateTestYourselfQuiz(params: {
     );
   }
 
+  const finalSnapshot = buildSessionSnapshot(false, "done");
+  if (firstBatchEmitted) {
+    onSessionUpdate?.(finalSnapshot);
+  }
+
   emitProgress({
     phase: "done",
     batchIndex: totalBatches,
@@ -791,14 +868,7 @@ export async function generateTestYourselfQuiz(params: {
     activeModels: Array.from(activeModels),
   });
 
-  return {
-    blueprint,
-    questions,
-    activeModels: Array.from(activeModels),
-    generatedAt: Date.now(),
-    duplicatesFiltered,
-    visualsCount,
-  };
+  return finalSnapshot;
 }
 
 /**
