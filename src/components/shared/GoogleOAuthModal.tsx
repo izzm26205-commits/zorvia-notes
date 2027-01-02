@@ -16,6 +16,7 @@ import { useTranslation } from "@/hooks/useTranslation";
 import { GOOGLE_DRIVE_FILE_SCOPE } from "@/lib/db/zorviaDb";
 import {
   getGoogleClientId,
+  getNativeGoogleAuthPlugin,
   saveGoogleClientId,
   startGoogleOAuth,
   type GoogleAuthAccount,
@@ -61,7 +62,9 @@ export function GoogleOAuthModal({
     setClientIdInput(existing ?? "");
     setError(initialError);
     setLoading(false);
-    void import("@/lib/auth/authService").then((m) => m.loadGoogleGsiScript().catch(() => {}));
+    if (!getNativeGoogleAuthPlugin()) {
+      void import("@/lib/auth/authService").then((m) => m.loadGoogleGsiScript().catch(() => {}));
+    }
   }, [open, initialError]);
 
   if (!open) return null;
@@ -80,17 +83,19 @@ export function GoogleOAuthModal({
     e.preventDefault();
     setError(null);
 
-    if (!hasClientId || clientIdInput.trim() !== getGoogleClientId()) {
-      const saved = saveGoogleClientId(clientIdInput);
-      if (!saved) {
-        setError(
-          isAr
-            ? "يرجى إدخال Google OAuth Client ID صحيح ينتهي بـ .apps.googleusercontent.com"
-            : "Please enter a valid Google OAuth Client ID ending with .apps.googleusercontent.com"
-        );
-        return;
+    if (!getNativeGoogleAuthPlugin()) {
+      if (!hasClientId || clientIdInput.trim() !== getGoogleClientId()) {
+        const saved = saveGoogleClientId(clientIdInput);
+        if (!saved) {
+          setError(
+            isAr
+              ? "يرجى إدخال Google OAuth Client ID صحيح ينتهي بـ .apps.googleusercontent.com"
+              : "Please enter a valid Google OAuth Client ID ending with .apps.googleusercontent.com"
+          );
+          return;
+        }
+        setHasClientId(true);
       }
-      setHasClientId(true);
     }
 
     setLoading(true);

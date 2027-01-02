@@ -28,6 +28,7 @@ import { useAppStore } from "@/store/useAppStore";
 import {
   clearPendingOtp,
   getEmailJsConfig,
+  getNativeGoogleAuthPlugin,
   loadGoogleGsiScript,
   OTP_LENGTH,
   resendEmailSignupOtp,
@@ -93,9 +94,11 @@ export function AuthScreen() {
     [signInWithGoogle]
   );
 
-  // Preload Google Identity Services so clicking "Continue with Google" opens Account Chooser immediately without popup-blocker delay
+  // Preload Google Identity Services on web browsers (skipped when Capacitor NativeGoogleAuth is available)
   useEffect(() => {
-    void loadGoogleGsiScript().catch(() => {});
+    if (!getNativeGoogleAuthPlugin()) {
+      void loadGoogleGsiScript().catch(() => {});
+    }
   }, []);
 
   // Live countdown ticker while in OTP step

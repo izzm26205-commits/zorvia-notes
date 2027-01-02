@@ -1,7 +1,11 @@
 "use client";
 
+import { Capacitor } from "@capacitor/core";
 import { GOOGLE_DRIVE_FILE_SCOPE, type AuthMode } from "@/lib/db/zorviaDb";
 import { fetchWithResilience } from "@/lib/net/resilientFetch";
+
+export const DEFAULT_GOOGLE_SERVER_CLIENT_ID =
+  "698835072272-1rel3293kecmr6i9qpfove3265d3nmq0.apps.googleusercontent.com";
 
 export const GOOGLE_OAUTH_SCOPES = [
   "openid",
@@ -37,6 +41,7 @@ export interface GoogleAuthAccount {
   displayName: string;
   avatarUrl: string | null;
   googleSub: string | null;
+  idToken?: string | null;
   accessToken: string | null;
   expiresAt: number | null;
   scopes: string[];
@@ -88,6 +93,30 @@ interface PendingOtpSession {
   attemptsLeft: number;
 }
 
+interface NativeGoogleAuthResult {
+  email?: string;
+  displayName?: string;
+  name?: string;
+  givenName?: string;
+  familyName?: string;
+  photoUrl?: string | null;
+  avatarUrl?: string | null;
+  id?: string | null;
+  googleSub?: string | null;
+  idToken?: string | null;
+  serverAuthCode?: string | null;
+  accessToken?: string | null;
+  expiresIn?: number;
+  scopes?: string[];
+  emailVerified?: boolean;
+  tokenError?: string;
+}
+
+interface NativeGoogleAuthPlugin {
+  signIn: (options?: { serverClientId?: string }) => Promise<NativeGoogleAuthResult>;
+  signOut?: () => Promise<void>;
+}
+
 interface ZorviaNativeAuthBridge {
   isNativeAndroid?: () => boolean;
   openExternalOAuth?: (url: string) => void;
@@ -129,6 +158,13 @@ interface GoogleGsiWindow {
           }) => void;
         };
       };
+    };
+  };
+  Capacitor?: {
+    isNativePlatform?: () => boolean;
+    getPlatform?: () => string;
+    Plugins?: {
+      NativeGoogleAuth?: NativeGoogleAuthPlugin;
     };
   };
   ZorviaNativeAuth?: ZorviaNativeAuthBridge;
@@ -353,6 +389,11 @@ export async function writePersistedAuthSession(
 
 export async function markExplicitSignOut(): Promise<void> {
   inMemoryGoogleAccessToken = null;
+  try {
+    void getNativeGoogleAuthPlugin()?.signOut?.().catch(() => {});
+  } catch {
+    // Ignore if native plugin is unavailable
+  }
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem(GOOGLE_TOKEN_LS_KEY);
@@ -921,14 +962,34 @@ export function clearPendingOtp(): void {
 
 // ---------- Real Google OAuth / Google Identity Services ----------
 
+export function getNativeGoogleAuthPlugin(): NativeGoogleAuthPlugin | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as GoogleGsiWindow;
+  const plugin = win.Capacitor?.Plugins?.NativeGoogleAuth;
+  if (plugin && typeof plugin.signIn === "function") {
+    return plugin;
+  }
+  return null;
+}
+
 export function isNativeAndroidCapacitor(): boolean {
   if (typeof window === "undefined") return false;
   const win = window as unknown as GoogleGsiWindow;
+  try {
+    if (Capacitor.isNativePlatform()) {
+      return true;
+    }
+  } catch {
+    // Ignore if Capacitor bridge is unavailable
+  }
+  if (win.Capacitor?.isNativePlatform?.()) return true;
+  if (getNativeGoogleAuthPlugin()) return true;
   return Boolean(win.ZorviaNativeAuth?.isNativeAndroid?.());
 }
 
 export function loadGoogleGsiScript(): Promise<void> {
   if (typeof window === "undefined") return Promise.resolve();
+  if (getNativeGoogleAuthPlugin()) return Promise.resolve();
   const win = window as unknown as GoogleGsiWindow;
   if (win.google?.accounts?.oauth2) return Promise.resolve();
   if (gsiLoadPromise) return gsiLoadPromise;
@@ -1105,9 +1166,90 @@ export type GoogleOAuthLaunchResult =
       message?: string;
     };
 
+async function startNativeGoogleSignIn(
+  plugin: NativeGoogleAuthPlugin
+): Promise<GoogleOAuthLaunchResult> {
+  try {
+    const serverClientId = getGoogleClientId() || DEFAULT_GOOGLE_SERVER_CLIENT_ID;
+    const res = await plugin.signIn({ serverClientId });
+    const email = res?.email?.trim().toLowerCase();
+    if (!email) {
+      return {
+        ok: false,
+        reason: "FAILED",
+        message: "لم يتم استلام البريد الإلكتروني من حساب Google.",
+      };
+    }
+
+    const expSec = Number(res.expiresIn);
+    const expiresAt =
+      Number.isFinite(expSec) && expSec > 0
+        ? Date.now() + expSec * 1000
+        : Date.now() + 3600 * 1000;
+
+    const accessToken =
+      typeof res.accessToken === "string" && res.accessToken.trim().length > 0
+        ? res.accessToken.trim()
+        : null;
+    if (accessToken) {
+      await saveGoogleAccessToken(accessToken, expiresAt);
+    }
+
+    const scopes =
+      Array.isArray(res.scopes) && res.scopes.length > 0
+        ? res.scopes.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+        : GOOGLE_OAUTH_SCOPES;
+
+    const displayName =
+      res.displayName?.trim() ||
+      res.name?.trim() ||
+      res.givenName?.trim() ||
+      email.split("@")[0] ||
+      "Google User";
+
+    return {
+      ok: true,
+      account: {
+        email,
+        displayName,
+        avatarUrl: res.avatarUrl ?? res.photoUrl ?? null,
+        googleSub: res.googleSub ?? res.id ?? null,
+        idToken: res.idToken ?? null,
+        accessToken,
+        expiresAt,
+        scopes: scopes.length > 0 ? scopes : GOOGLE_OAUTH_SCOPES,
+        emailVerified: Boolean(res.emailVerified ?? true),
+      },
+    };
+  } catch (err) {
+    const errorObj = err as { code?: string; message?: string } | null;
+    const code = String(errorObj?.code ?? "");
+    const message =
+      err instanceof Error ? err.message : String(errorObj?.message ?? err ?? "");
+    if (
+      code === "CANCELLED" ||
+      /cancel|12501/i.test(`${code} ${message}`)
+    ) {
+      return { ok: false, reason: "CANCELLED" };
+    }
+    return {
+      ok: false,
+      reason: "FAILED",
+      message: message || "تعذر إتمام تسجيل الدخول الأصلي بحساب Google.",
+    };
+  }
+}
+
 export async function startGoogleOAuth(
   mode: "signin" | "link" = "signin"
 ): Promise<GoogleOAuthLaunchResult> {
+  // Prefer Native Android Google Sign-In (System Account Chooser Dialog inside the app)
+  // whenever running inside the Capacitor Android wrapper with NativeGoogleAuth registered.
+  const nativePlugin = getNativeGoogleAuthPlugin();
+  if (nativePlugin) {
+    return await startNativeGoogleSignIn(nativePlugin);
+  }
+
   const clientId = getGoogleClientId();
   if (!clientId) {
     return { ok: false, reason: "NOT_CONFIGURED" };
@@ -1115,7 +1257,7 @@ export async function startGoogleOAuth(
 
   const win = window as unknown as GoogleGsiWindow;
 
-  // Prefer Google Identity Services (GIS) Token Client in popup mode on BOTH web/PWA and Android WebView.
+  // On web browsers (and older APKs without NativeGoogleAuth), use Google Identity Services (GIS).
   // GIS popup mode uses window.location.origin (no custom unregistered redirect_uri), eliminating Error 400: redirect_uri_mismatch
   // and showing the real Google Account Chooser directly without kicking users out to a broken external browser.
   if (!win.google?.accounts?.oauth2) {
