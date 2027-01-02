@@ -24,6 +24,7 @@ import type {
 } from "@/lib/ai/testYourselfGenerator";
 import { getDifficultyById } from "@/lib/quiz/testYourselfConfig";
 import {
+  DiagramSvgCard,
   QuestionVisualCard,
   formatCountdownClock,
 } from "@/components/quiz/TestYourselfShared";
@@ -526,15 +527,21 @@ export function TestYourselfExamRunner({
                   </button>
                 </div>
 
-                {/* Question Text + Optional Side-by-Side Smart Illustration */}
+                {/* Question Text + Optional Side-by-Side Inline SVG Diagram or Smart Illustration */}
                 <div
                   className={
-                    currentQuestion.visual
+                    currentQuestion.diagramSvg || currentQuestion.visual
                       ? "grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
                       : ""
                   }
                 >
-                  <div className={currentQuestion.visual ? "lg:col-span-7 space-y-2" : "space-y-2"}>
+                  <div
+                    className={
+                      currentQuestion.diagramSvg || currentQuestion.visual
+                        ? "lg:col-span-7 space-y-2"
+                        : "space-y-2"
+                    }
+                  >
                     <h2
                       data-testid="exam-question-text"
                       className="text-base sm:text-lg lg:text-[21px] font-extrabold leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap"
@@ -543,7 +550,19 @@ export function TestYourselfExamRunner({
                     </h2>
                   </div>
 
-                  {currentQuestion.visual && (
+                  {currentQuestion.diagramSvg ? (
+                    <div className="lg:col-span-5">
+                      <DiagramSvgCard
+                        key={`${currentQuestion.id}-svg`}
+                        diagramSvg={currentQuestion.diagramSvg}
+                        conceptTag={currentQuestion.conceptTag}
+                        isAr={isCurriculumAr}
+                        onZoom={(src, caption, credit) =>
+                          setZoomedVisual({ src, caption, credit })
+                        }
+                      />
+                    </div>
+                  ) : currentQuestion.visual ? (
                     <div className="lg:col-span-5">
                       <QuestionVisualCard
                         key={currentQuestion.id}
@@ -555,7 +574,7 @@ export function TestYourselfExamRunner({
                         }
                       />
                     </div>
-                  )}
+                  ) : null}
                 </div>
 
                 {/* 4 Organized Options (أ، ب، ج، د) with Clear ✅ Checkboxes */}

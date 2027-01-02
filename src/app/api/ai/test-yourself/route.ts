@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { repairJsonString } from "@/lib/ai/responseSanitizer";
+import { sanitizeDiagramSvg } from "@/lib/ai/testYourselfVisuals";
 import {
   getDifficultyById,
   type CurriculumLanguageId,
@@ -23,6 +24,7 @@ interface TestYourselfApiRequest {
   batchIndex?: number;
   totalBatches?: number;
   preferredModel?: string;
+  focusAngle?: string;
   previousQuestions?: PreviousQuestionRef[];
 }
 
@@ -42,6 +44,7 @@ interface RawAiQuestion {
   diagramLabels?: unknown;
   diagramValues?: unknown;
   equation?: unknown;
+  diagramSvg?: unknown;
 }
 
 interface ProviderResult {
@@ -122,6 +125,86 @@ function getElectrochemistrySyllabusGuide(
         .join("\n")}\nPrimary focus for batch ${batchIndex + 1} of ${totalBatches}: lessons #${primaryIdx + 1} and #${secondaryIdx + 1}, plus linking items from lesson #${tertiaryIdx + 1} so all batches together cover the entire chapter without repeats.`;
 }
 
+function isRigorousDifficulty(difficulty: QuizDifficultyId): boolean {
+  return difficulty === "hard" || difficulty === "complex" || difficulty === "higher_order";
+}
+
+function isStemOrQuantitativeTopic(blueprint: QuizSetupBlueprint): boolean {
+  const combined = `${blueprint.topic} ${blueprint.specialization} ${blueprint.workField}`.toLowerCase();
+  return (
+    /(فيزياء|فيزيا|كيمياء|كيميا|أحياء|احياء|رياضيات|رياضه|هندسة|هندسه|مقاوم|دائر[ةه]|دوائر|كهرب|مغناطيس|حث|تيار|جهد|قانون\s*[أا]وم|كيرشوف|منحنى|منحنيات|رسم\s*بيان|ميكانيكا|ديناميكا|استاتيكا|تفاضل|تكامل|جبر|مثلثات|احصاء|إحصاء|موجات|بصريات|ضوء|حرارة|ذرة|نووي|جلفاني|إلكتروليت|فاراداي|تشريح|وراث[ةه]|بناء\s*ضوئ|خلية|محلول|اتزان|معايرة|عضوي[ةه]|تحليلي[ةه]|تحكم|اتصالات|الكترونيات|إلكترونيات|طب|صيدلة|تمريض|\b(?:physics|chem(?:istry)?|electrochem|bio(?:logy)?|math(?:ematics)?|algebra|calculus|geometry|trigonometr|stat(?:istic)?s|engineer(?:ing)?|circuit|resistor|ohm|kirchhoff|voltage|current|capacitor|inductor|magnet|optic|wave|thermo|mechanics|statics|dynamics|anatomy|genetics|cell|graph|curve|slope|medicine|pharmacy|quantum|electronics)\b)/i.test(
+      combined
+    ) || /uni-(?:engineering|science|medicine|dentistry|pharmacy|physical-therapy|nursing|cs-ai)/.test(blueprint.trackId)
+  );
+}
+
+const DEFAULT_FOCUS_ANGLES_AR = [
+  "مسائل حسابية مركبة متعددة الخطوات بأرقام وقيم حقيقية ومتحقق منها رياضياً",
+  "قراءة رسوم بيانية ومنحنيات وحساب الميل أو المساحة تحت المنحنى أو استنتاج علاقات متغيرات",
+  "تحليل دوائر مغلقة ومفاتيح وتأثير فتح وغلق المفتاح أو احتراق مصباح أو تغيّر شروط النظام",
+  "مقارنات كمية ونسب وتناسبات طردية وعكسية وحالات التغير المزدوج لأكثر من متغير",
+  "أفكار امتحانات السنوات السابقة والنماذج الاسترشادية الوزارية وأسئلة التميز الرسمية",
+  "ربط قانونين أو مبدأين أو معادلتين معاً في مسألة واحدة مركبة",
+];
+
+const DEFAULT_FOCUS_ANGLES_EN = [
+  "multi-step composite numerical problems with realistic, mathematically verified values",
+  "reading graphs and curves, calculating slopes/areas, and inferring variable relationships",
+  "analyzing closed circuits and switches (switch open/close, bulb burnout) or dynamic system shifts",
+  "quantitative comparisons, ratios, direct/inverse proportions, and dual-variable changes",
+  "past official exam papers, ministerial pilot exams, and high-stakes distinction questions",
+  "integrating two or more laws, formulas, or equations inside a single composite problem",
+];
+
+function resolveFocusAngle(
+  focusAngle: string | undefined,
+  batchIndex: number,
+  isAr: boolean
+): string {
+  const custom = (focusAngle ?? "").trim();
+  if (custom.length >= 4) return custom;
+  const list = isAr ? DEFAULT_FOCUS_ANGLES_AR : DEFAULT_FOCUS_ANGLES_EN;
+  return list[Math.abs(batchIndex) % list.length];
+}
+
+function buildOfficialSourcesDirective(isAr: boolean): string {
+  if (isAr) {
+    return "مصادر الأسئلة الإلزامية: استقِ أفكار ومسائل وصياغات الأسئلة مباشرةً من كتب الوزارة الرسمية، وامتحانات الثانوية العامة المصرية والوزارية السابقة (الأدوار الأولى والثانية والنماذج الاسترشادية)، والمراجع الجامعية المعتمدة للمادة والمرحلة المختارة.";
+  }
+  return "Mandatory official sources: Base question ideas, problem structures, and exact phrasing on official Ministry textbooks, past Egyptian Thanaweya Amma & ministerial exams (including pilot/model exams), and accredited university references for the chosen subject and stage.";
+}
+
+function buildDiagramSvgDirective(
+  blueprint: QuizSetupBlueprint,
+  isAr: boolean,
+  compact: boolean
+): string {
+  const isStem = isStemOrQuantitativeTopic(blueprint);
+  if (isAr) {
+    if (isStem) {
+      return compact
+        ? `مخططات SVG الإلزامية (diagramSvg): لأن المادة علمية/هندسية/رياضية، أرفق في 40% إلى 50% من الأسئلة حقل "diagramSvg" يحتوي كود SVG نظيفاً عالي التباين بخلفية شفافة وخطوط بيضاء/ملونة واضحة (#ffffff, #38bdf8, #34d399, #fbbf24, #a78bfa, #fb7185) بمقاس viewBox='0 0 360 180' يطابق تماماً أرقام ومعطيات السؤال (مقاومات، مفاتيح K، بطاريات، محاور س/ص ومنحنيات بيانية، مثلثات وزوايا، خلايا كيميائية أو أجهزة قياس). مهم جداً: استخدم علامات اقتباس مفردة ' داخل SVG (مثل viewBox='0 0 360 180') حتى لا ينكسر تنسيق JSON، واجعله مختصراً (أقل من 1400 حرف). للأسئلة الأخرى ضع "".`
+        : `الرسوم التوضيحية والمخططات الهندسية والعلمية (diagramSvg):
+   - هذه المادة علمية/هندسية/رياضية: يجب إرفاق حقل "diagramSvg" في 40% إلى 50% من الأسئلة!
+   - اكتب كود SVG نظيفاً وعالي التباين بخلفية شفافة (بدون خلفية معتمة صلبة) وخطوط ونصوص بيضاء وملونة واضحة (#ffffff، #38bdf8، #34d399، #fbbf24، #a78bfa، #fb7185) مع viewBox='0 0 360 180'.
+   - ارسم بالمعطيات والأرقام الدقيقة الواردة في السؤال نفسه (دوائر كهربية ومقاومات ومفاتيح K وأميترات وفولتميترات، منحنيات ورسوم بيانية بمحاور وتدريج واضح، أشكال هندسية وزوايا وأضلاع، خلايا جلفانية/إلكتروليتية، أو مخططات بيولوجية/كيميائية).
+   - قاعدة JSON حرجة: استخدم علامات اقتباس مفردة ' لجميع خصائص SVG (مثال: <svg viewBox='0 0 360 180'><line x1='30' y1='150' x2='330' y2='150' stroke='#ffffff' stroke-width='2'/></svg>) ولا تضع <script> أو صوراً خارجية. اجعل كل رسم مختصراً وواضحاً. أما الأسئلة التي لا تحتاج رسماً فاجعل "diagramSvg": "".`;
+    }
+    return `حقل اختياري "diagramSvg": أضفه فقط إذا كان الرسم التوضيحي/الخط الزمني/الخريطة الذهنية يخدم السؤال فعلاً (خلفية شفافة، خطوط بيضاء وملونة واضحة، viewBox='0 0 360 180'، علامات اقتباس مفردة ' داخل SVG فقط)، وإلا ضع "".`;
+  }
+
+  if (isStem) {
+    return compact
+      ? `Mandatory inline SVG diagrams ("diagramSvg"): Because this is a STEM/scientific/engineering/math topic, attach a clean, high-contrast "diagramSvg" on 40%-50% of questions matching exact problem numbers/labels (circuits, resistors, switches K, labeled axes & curves, geometry figures, cells/apparatus). Use transparent background, crisp white/colored strokes (#ffffff, #38bdf8, #34d399, #fbbf24, #a78bfa, #fb7185), viewBox='0 0 360 180', and SINGLE QUOTES inside SVG so JSON never breaks. Keep each SVG compact (<1400 chars). Use "" on non-diagram items.`
+      : `Inline SVG Technical Diagrams ("diagramSvg"):
+   - For this STEM/engineering/math subject, 40% to 50% of questions MUST include a crisp, accurate "diagramSvg".
+   - Use transparent background, high-contrast white & bright colored strokes/labels (#ffffff, #38bdf8, #34d399, #fbbf24, #a78bfa, #fb7185), and viewBox='0 0 360 180'.
+   - Match the exact numbers, resistor values, switch labels (K), axes, curves, angles, or apparatus described in the question stem.
+   - Critical JSON rule: ALWAYS use single quotes ' for SVG attributes (e.g., <svg viewBox='0 0 360 180'><line x1='30' y1='150' x2='330' y2='150' stroke='#ffffff' stroke-width='2'/></svg>) and never emit <script> or external links. Set "diagramSvg": "" when no figure is needed.`;
+  }
+  return `Optional "diagramSvg": Only include if a timeline, chart, or visual diagram genuinely helps (transparent background, crisp white/colored lines, viewBox='0 0 360 180', single quotes ' inside SVG only); otherwise set "".`;
+}
+
 function buildDifficultyDirective(
   difficulty: QuizDifficultyId,
   isProfessional: boolean,
@@ -137,11 +220,11 @@ function buildDifficultyDirective(
       case "medium":
         return "متوسطة: أسئلة امتحانات ثانوية عامة قياسية تختبر الفهم والتطبيق المتوازن وحسابات مباشرة بخطوة أو خطوتين.";
       case "hard":
-        return "صعبة: أسئلة تحليلية دقيقة ذات مُشتتات ذكية متقاربة جداً تتطلب تركيزاً ومقارنة دقيقة وحسابات متدرجة وتجنب أفخاخ الامتحانات.";
+        return "صعبة (قواعد صارمة لمنع الأسئلة السطحية): يُمنع منعاً باتاً كتابة أسئلة تعريفات نظرية بسيطة أو أسئلة مباشرة من خطوة واحدة (مثل: «ماذا يحدث للتيار عند زيادة المقاومة؟»). يجب أن تكون 85% على الأقل من الأسئلة مسائل حسابية مركبة متعددة الخطوات بأرقام وقيم حقيقية، وتحليل دوائر عند فتح وغلق المفتاح أو احتراق مصباح، وقراءة منحنيات ورسوم بيانية وحساب الميل، بمشتتات رقمية ذكية ناتجة عن أخطاء شائعة.";
       case "complex":
-        return "معقدة: أسئلة متعددة الخطوات تربط أكثر من درس أو قانون داخل نفس الباب المحدد، وتتطلب تفكيكاً وتحليلاً عميقاً.";
+        return "معقدة (قواعد صارمة لمنع الأسئلة السطحية): يُمنع منعاً باتاً أي سؤال تعريفي مباشر أو سؤال من خطوة واحدة (مثل: «ماذا يحدث للتيار عند زيادة المقاومة؟»). يجب أن تكون 85% على الأقل من الأسئلة مسائل مركبة تربط أكثر من قانون أو درس معاً بخطوات متعددة بأرقام حقيقية، وتحليل دوائر مغلقة عند فتح/غلق المفتاح أو احتراق مصباح، وقراءة منحنيات وحساب الميل أو المساحة وتفسير التغيرات المزدوجة.";
       case "higher_order":
-        return "مستويات عليا (Higher-Order Thinking): أسئلة تفكير ناقد واستنتاج وتقييم بدائل واكتشاف أخطاء وحالات حدية على نمط أسئلة التميز في الامتحانات الرسمية ضمن حدود المنهج المحدد فقط.";
+        return "مستويات عليا — Higher-Order Thinking (قواعد صارمة جداً لمنع السطحية): يُمنع منعاً باتاً كتابة أي سؤال حفظ أو تعريف نظري أو سؤال مباشر من خطوة واحدة (مثل: «ماذا يحدث للتيار عند زيادة المقاومة؟»). يجب أن تكون 85% على الأقل من الأسئلة مسائل حسابية مركبة متعددة الخطوات بأرقام وقيم حقيقية، وتحليل دوائر وتفرعات عند فتح وغلق المفتاح أو احتراق مصباح، وقراءة منحنيات ورسوم بيانية وحساب الميل والتنبؤ بحالات حدية واكتشاف أخطاء على مستوى أسئلة التميز في امتحانات الثانوية العامة المصرية والجامعية الرسمية!";
     }
   }
 
@@ -154,18 +237,19 @@ function buildDifficultyDirective(
     case "medium":
       return "Medium: standard exam-level comprehension and balanced 1-2 step application.";
     case "hard":
-      return "Hard: analytical exam items with sharp, plausible distractors and careful comparisons/calculations.";
+      return "Hard (STRICT anti-superficiality rule): Simple theoretical definitions and single-step direct questions (e.g., 'What happens to current when resistance increases?') are STRICTLY FORBIDDEN. At least 85% of questions MUST be multi-step composite numerical problems with realistic verified values, circuit/system analysis on switch open/close or bulb burnout, and graph/curve reading & slope calculation with plausible numeric distractors.";
     case "complex":
-      return "Complex: multi-step problems integrating two or more rules strictly inside the requested chapter.";
+      return "Complex (STRICT anti-superficiality rule): Zero simple definitions or 1-step questions. At least 85% of items MUST be multi-step composite calculations linking two or more laws with realistic numbers, switch open/close or bulb burnout circuit analysis, and graph/curve slope/area interpretation strictly inside curriculum scope.";
     case "higher_order":
-      return "Higher-Order Thinking: deep critical thinking, inference, diagnosis, and edge cases strictly within curriculum scope.";
+      return "Higher-Order Thinking (STRICT anti-superficiality rule): Zero recall, definition, or 1-step questions. At least 85% of questions MUST be composite multi-step numerical problems with real values, deep circuit/switch/burnout analysis, graph reading & slope derivations, edge cases, and distinction-level exam reasoning matching official Egyptian Thanaweya Amma & university exams!";
   }
 }
 
 function buildCurriculumSystemPrompt(
   blueprint: QuizSetupBlueprint,
   batchIndex: number,
-  totalBatches: number
+  totalBatches: number,
+  focusAngle?: string
 ): string {
   const isAr = blueprint.curriculumLanguage === "arabic";
   const diffMeta = getDifficultyById(blueprint.difficulty);
@@ -174,6 +258,9 @@ function buildCurriculumSystemPrompt(
     blueprint.isProfessional,
     isAr
   );
+  const officialSources = buildOfficialSourcesDirective(isAr);
+  const svgDirective = buildDiagramSvgDirective(blueprint, isAr, false);
+  const angle = resolveFocusAngle(focusAngle, batchIndex, isAr);
 
   const stageDesc = blueprint.isProfessional
     ? blueprint.workField
@@ -197,19 +284,21 @@ function buildCurriculumSystemPrompt(
 1. الالتزام الحقيقي 100% بالمنهج الدراسي والموضوع المطلوب فقط: «${blueprint.topic}».
    - المرحلة / المسار: ${stageDesc}.
    - يُمنع منعاً باتاً الانحراف إلى الثقافة العامة أو المسلسلات أو الأفلام أو أي معنى حرفي خارج المنهج الدراسي (مثلاً: كلمة "الباب الرابع" تعني الفصل الدراسي الرابع من المادة العلمية وليست عملاً درامياً!).
-2. صياغة أسئلة امتحانات حقيقية مباشرة بصوت أستاذ المادة في الامتحان النهائي.
+2. ${officialSources}
+3. صياغة أسئلة امتحانات حقيقية مباشرة بصوت أستاذ المادة في الامتحان النهائي.
    - يُمنع منعاً باتاً استخدام أي عبارات قالبية مثل: "في إطار موضوع..." أو "أي مصطلح أو مفهوم يكمل العبارة..." أو ملء الفراغات المقتبسة من ويكيبيديا!
-3. تنوع حقيقي وتغطية شاملة لجميع دروس وأفكار الموضوع (تعريفات، فهم، معادلات/تفاعلات، علاقات، مقارنات، مسائل حسابية مع أرقام دقيقة ومتحقق منها رياضياً، استنتاجات، وأفخاخ امتحانات شائعة).
-4. مستوى الصعوبة (${diffMeta.labelAr}): ${diffDirective}
-5. منع التكرار 100%: يُمنع تكرار أي فكرة أو نص أو نفس أرقام مسألة ظهرت في قائمة الأسئلة السابقة. كل سؤال يجب أن يختبر زاوية مختلفة تماماً.
-6. 4 اختيارات منطقية علمياً ومختلفة تماماً (بدون كتابة أ/ب/ج/د أو 1/2/3/4 داخل نص الاختيار، وتكون الإجابة الصحيحة موزعة عشوائياً بين الفهارس 0 و1 و2 و3).
-7. الشرح التفصيلي الممل والشامل إلزامي لكل سؤال:
-   - في حقل "explanation": اشرح بالتفصيل الكامل لماذا الإجابة الصحيحة هي الصواب خطوة بخطوة، **واذكر صراحةً سبب خطأ كل خيار من الاختيارات الثلاثة الأخرى**.
+4. الزاوية الفرعية المخصصة لهذه الدفعة المتوازية (لمنع التكرار مع الدفعات الأخرى): ${angle}.
+5. مستوى الصعوبة (${diffMeta.labelAr}): ${diffDirective}
+6. منع التكرار 100%: يُمنع تكرار أي فكرة أو نص أو نفس أرقام مسألة ظهرت في قائمة الأسئلة السابقة. كل سؤال يجب أن يختبر زاوية مختلفة تماماً.
+7. 4 اختيارات منطقية علمياً ومختلفة تماماً (بدون كتابة أ/ب/ج/د أو 1/2/3/4 داخل نص الاختيار، وتكون الإجابة الصحيحة موزعة عشوائياً بين الفهارس 0 و1 و2 و3).
+8. الشرح التفصيلي الشامل إلزامي لكل سؤال:
+   - في حقل "explanation": اشرح بالتفصيل الكامل لماذا الإجابة الصحيحة هي الصواب خطوة بخطوة، واذكر صراحةً سبب خطأ كل خيار من الاختيارات الثلاثة الأخرى.
    - في حقل "wrongOptionNotes": مصفوفة من 4 نصوص بنفس ترتيب options — ضع "" للإجابة الصحيحة، واكتب في كل خيار خاطئ سبباً علمياً دقيقاً لخطئه.
    - في حقل "scientificRule": القاعدة العلمية أو القانون أو المعادلة الكيميائية/الرياضية أو خطوات الحل الحسابية الكاملة (كل خطوة في سطر).
    - في حقل "briefConfirmation": جملة تأكيد علمية موجزة ومشجعة تُعرض للطالب عندما يجيب إجابة صحيحة.
-8. المعادلات العلمية والرموز تُكتب بصيغة الكتب الدراسية النظيفة بأرقام علوية وسفلية حقيقية (مثل: H₂O، Cu²⁺، Zn²⁺، SO₄²⁻، H₂SO₄، E°، Ω، →، ⇌). يُمنع تماماً كود LaTeX خام مثل \\text أو \\frac أو الأقواس { } أو علامة ^.
-9. الأسئلة المصورة: اجعل needsVisual=false وvisualKind="none" افتراضياً، وفقط إذا كان السؤال يحتاج فعلاً رسم دائرة أو خلية أو مثلث أو موجة أو منحنى، اضبط needsVisual=true وحدد visualKind بدقة وvisualQuery بالإنجليزية (2-4 كلمات علمية).${electroGuide}
+9. المعادلات العلمية والرموز تُكتب بصيغة الكتب الدراسية النظيفة بأرقام علوية وسفلية حقيقية (مثل: H₂O، Cu²⁺، Zn²⁺، SO₄²⁻، H₂SO₄، E°، Ω، →، ⇌). يُمنع تماماً كود LaTeX خام مثل \\text أو \\frac أو الأقواس { } أو علامة ^.
+10. ${svgDirective}
+11. اجعل needsVisual=false وvisualKind="none" افتراضياً عندما ترفق diagramSvg أو لا يحتاج السؤال صورة ويكيميديا.${electroGuide}
 
 أعد كائن JSON فقط مطابقاً حرفياً لهذا المخطط:
 {
@@ -223,6 +312,7 @@ function buildCurriculumSystemPrompt(
       "scientificRule": "القاعدة العلمية / القانون / المعادلات أو خطوات الحل الكاملة كل خطوة في سطر",
       "briefConfirmation": "أحسنت! تأكيد علمي موجز للإجابة الصحيحة.",
       "conceptTag": "اسم الدرس أو المفهوم (2-4 كلمات)",
+      "diagramSvg": "",
       "needsVisual": false,
       "visualKind": "none",
       "visualQuery": "",
@@ -243,18 +333,20 @@ Non-negotiable rules:
 1. 100% STRICT CURRICULUM ADHERENCE: "${blueprint.topic}".
    - Academic stage / career track: ${stageDesc}.
    - NEVER drift into pop culture, TV shows, or unrelated literal word meanings.
-2. Direct, authentic exam-style question stems — NEVER use boilerplate intros like "Within topic X, which term completes the statement" or Wikipedia fill-in-the-blank excerpts!
-3. Genuine variety across ALL lessons and dimensions of the topic (concepts, mechanisms, balanced equations, comparisons, verified quantitative calculations, edge cases, common exam traps).
-4. Difficulty (${diffMeta.labelEn}): ${diffDirective}
-5. ZERO DUPLICATION: Never repeat any idea, wording, or numeric setup from the previously generated questions list.
-6. Exactly 4 distinct, scientifically plausible options per question (no A/B/C/D or 1/2/3/4 prefixes inside strings; vary correctIndex across 0, 1, 2, 3).
-7. Exhaustive, crystal-clear explanation for EVERY question:
+2. ${officialSources}
+3. Direct, authentic exam-style question stems — NEVER use boilerplate intros like "Within topic X, which term completes the statement" or Wikipedia fill-in-the-blank excerpts!
+4. Dedicated parallel batch focus angle (to guarantee zero overlap with sibling batches): ${angle}.
+5. Difficulty (${diffMeta.labelEn}): ${diffDirective}
+6. ZERO DUPLICATION: Never repeat any idea, wording, or numeric setup from the previously generated questions list.
+7. Exactly 4 distinct, scientifically plausible options per question (no A/B/C/D or 1/2/3/4 prefixes inside strings; vary correctIndex across 0, 1, 2, 3).
+8. Exhaustive, crystal-clear explanation for EVERY question:
    - "explanation": Thorough step-by-step reasoning explaining why the correct answer is right AND explicitly why each of the other 3 options is wrong.
    - "wrongOptionNotes": Array of 4 strings aligned with options ("" for correctIndex; exact scientific reason why each distractor fails).
    - "scientificRule": Core law, formula, balanced equation, or complete numeric derivation (one step per line).
    - "briefConfirmation": Concise reinforcing sentence shown when the student picks the right option.
-8. Clean textbook Unicode notation (e.g., H₂O, Cu²⁺, SO₄²⁻, E°, Ω, →, ⇌). NEVER output raw LaTeX like \\text, \\frac, { }, or ^.
-9. Set needsVisual=false and visualKind="none" by default; only enable when a circuit, geometry figure, wave, atom, anatomy, map, chart, cycle, or flow diagram genuinely helps.${electroGuide}
+9. Clean textbook Unicode notation (e.g., H₂O, Cu²⁺, SO₄²⁻, E°, Ω, →, ⇌). NEVER output raw LaTeX like \\text, \\frac, { }, or ^.
+10. ${svgDirective}
+11. Keep needsVisual=false and visualKind="none" when diagramSvg is provided or no external photo is needed.${electroGuide}
 
 Return ONLY a valid JSON object matching this exact schema:
 {
@@ -268,6 +360,7 @@ Return ONLY a valid JSON object matching this exact schema:
       "scientificRule": "Scientific law, formula, or step-by-step derivation",
       "briefConfirmation": "Brief reinforcing confirmation when answered correctly.",
       "conceptTag": "Short sub-lesson tag (2-4 words)",
+      "diagramSvg": "",
       "needsVisual": false,
       "visualKind": "none",
       "visualQuery": "",
@@ -283,17 +376,17 @@ Allowed visualKind values: "none" | "diagram" | "chart" | "circuit" | "geometry"
 
 function buildPreviousSummary(previousQuestions: PreviousQuestionRef[], isAr: boolean): string {
   if (!previousQuestions.length) return "";
-  const capped = previousQuestions.slice(-50);
+  const capped = previousQuestions.slice(-60);
   const olderTags =
-    previousQuestions.length > 50
+    previousQuestions.length > 60
       ? Array.from(
           new Set(
             previousQuestions
-              .slice(0, previousQuestions.length - 50)
+              .slice(0, previousQuestions.length - 60)
               .map((q) => (q.conceptTag || "").trim())
               .filter(Boolean)
           )
-        ).slice(0, 40)
+        ).slice(0, 50)
       : [];
 
   const lines: string[] = [];
@@ -326,21 +419,27 @@ function buildUserPrompt(params: {
   needed: number;
   batchIndex: number;
   totalBatches: number;
+  focusAngle?: string;
   previousQuestions: PreviousQuestionRef[];
 }): string {
   const isAr = params.blueprint.curriculumLanguage === "arabic";
   const prev = buildPreviousSummary(params.previousQuestions, isAr);
+  const angle = resolveFocusAngle(params.focusAngle, params.batchIndex, isAr);
+  const isStem = isStemOrQuantitativeTopic(params.blueprint);
+  const targetDiagrams = isStem ? Math.max(1, Math.round(params.needed * 0.45)) : 0;
 
   if (isAr) {
     return `ولّد الآن بالضبط ${params.needed} أسئلة امتحان جديدة وفريدة تماماً (الدفعة ${params.batchIndex + 1} من ${params.totalBatches}) في هذا الموضوع الدراسي الحصري:
 «${params.blueprint.topic}»
-${prev ? `\n${prev}\n` : ""}
+الزاوية الفرعية المطلوبة لهذه الدفعة: ${angle}.
+${isStem ? `عدد الأسئلة الإلزامي المرفق برسم diagramSvg دقيق (viewBox='0 0 360 180' بخلفية شفافة وعلامات اقتباس مفردة '): ${targetDiagrams} أسئلة على الأقل (40%-50%).\n` : ""}${prev ? `\n${prev}\n` : ""}
 تأكيد إلزامي: أعد JSON فقط بالصيغة {"questions": [...]} يحتوي على ${params.needed} أسئلة بالضبط، كل سؤال بـ 4 اختيارات منطقية وشرح تفصيلي شامل يبيّن سبب صحة الإجابة الصحيحة وسبب خطأ الاختيارات الثلاثة الأخرى، بدون أي نص خارج JSON.`;
   }
 
   return `Generate exactly ${params.needed} brand-new, completely unique exam questions (Batch ${params.batchIndex + 1} of ${params.totalBatches}) strictly on:
 "${params.blueprint.topic}"
-${prev ? `\n${prev}\n` : ""}
+Dedicated focus angle for this batch: ${angle}.
+${isStem ? `Mandatory diagramSvg count (viewBox='0 0 360 180', transparent background, single quotes ' inside SVG): at least ${targetDiagrams} questions (40%-50%).\n` : ""}${prev ? `\n${prev}\n` : ""}
 Mandatory: Return JSON only as {"questions": [...]} with exactly ${params.needed} items, each with 4 plausible options and a thorough explanation covering both the right answer and why each of the other 3 distractors is wrong.`;
 }
 
@@ -362,7 +461,7 @@ function attemptFixMalformedKeys(raw: string): string {
     .replace(/\]\s*\]\s*,\s*"/g, '],"')
     .replace(/",\s*\]\s*,/g, '"],')
     .replace(
-      /"\s*,\s*"(correctIndex|explanation|scientificRule|wrongOptionNotes|briefConfirmation|conceptTag|needsVisual|visualKind|visualQuery|visualCaption|diagramLabels|diagramValues|equation|a|e|r|c|w)"\s*,\s*"\s*/g,
+      /"\s*,\s*"(correctIndex|explanation|scientificRule|wrongOptionNotes|briefConfirmation|conceptTag|diagramSvg|needsVisual|visualKind|visualQuery|visualCaption|diagramLabels|diagramValues|equation|a|e|r|c|w|d)"\s*,\s*"\s*/g,
       '","$1":'
     )
     .replace(/,\s*([}\]])/g, "$1");
@@ -380,6 +479,7 @@ function normalizeParsedQuestion(rawObj: Record<string, unknown>): RawAiQuestion
   const wrongOptionNotes = rawObj.wrongOptionNotes ?? rawObj.w;
   const briefConfirmation = rawObj.briefConfirmation ?? rawObj.b;
   const conceptTag = rawObj.conceptTag ?? rawObj.c ?? rawObj.tag;
+  const rawSvg = rawObj.diagramSvg ?? rawObj.svg ?? rawObj.d;
 
   return {
     question,
@@ -390,6 +490,7 @@ function normalizeParsedQuestion(rawObj: Record<string, unknown>): RawAiQuestion
     wrongOptionNotes,
     briefConfirmation,
     conceptTag,
+    diagramSvg: typeof rawSvg === "string" ? rawSvg : undefined,
     needsVisual: rawObj.needsVisual,
     visualKind: rawObj.visualKind,
     visualQuery: rawObj.visualQuery,
@@ -541,11 +642,29 @@ function parseStrictCorrectIndex(rawIdx: unknown): 0 | 1 | 2 | 3 | null {
   return null;
 }
 
-function isValidQuestionCandidate(raw: RawAiQuestion, topic: string): boolean {
+const SUPERFICIAL_STEM_RE =
+  /(?:^ما\s+(?:هو|هي)\s+تعريف\b|^عرّف\b|^اذكر\s+تعريف\b|ماذا\s+يحدث\s+(?:للتيار|لشدة\s+التيار)\s+عند\s+زيادة\s+المقاومة|what\s+is\s+the\s+definition\s+of\b|define\s+the\s+term\b|what\s+happens\s+to\s+current\s+when\s+resistance\s+increases)/i;
+
+function sanitizeQuestionDiagramFields(raw: RawAiQuestion): RawAiQuestion {
+  const safeSvg = sanitizeDiagramSvg(raw.diagramSvg);
+  return {
+    ...raw,
+    diagramSvg: safeSvg,
+  };
+}
+
+function isValidQuestionCandidate(
+  raw: RawAiQuestion,
+  topic: string,
+  difficulty?: QuizDifficultyId
+): boolean {
   const stem = String(raw.question ?? "").trim();
   if (stem.length < 10) return false;
   if (BANNED_BOILERPLATE_RE.test(stem)) return false;
   if (/باب\s+الحارة/.test(stem) && !/باب\s+الحارة/.test(topic)) return false;
+  if (difficulty && isRigorousDifficulty(difficulty) && stem.length < 85 && SUPERFICIAL_STEM_RE.test(stem)) {
+    return false;
+  }
   if (!Array.isArray(raw.options) || raw.options.length !== 4) return false;
   const nonEmptyOpts = raw.options.map((o) => String(o ?? "").trim()).filter(Boolean);
   if (nonEmptyOpts.length !== 4) return false;
@@ -571,8 +690,9 @@ function parseRetryAfterSec(rawText: string, headerVal: string | null): number {
 }
 
 const GROQ_MODELS = [
-  "openai/gpt-oss-120b",
   "openai/gpt-oss-20b",
+  "llama-3.3-70b-versatile",
+  "openai/gpt-oss-120b",
   "qwen/qwen3.8-27b",
 ] as const;
 
@@ -590,7 +710,8 @@ function resolveGroqModelOrder(preferredModel?: string): GroqModelId[] {
 function buildGroqCompactSystemPrompt(
   blueprint: QuizSetupBlueprint,
   batchIndex: number,
-  totalBatches: number
+  totalBatches: number,
+  focusAngle?: string
 ): string {
   const isAr = blueprint.curriculumLanguage === "arabic";
   const diffMeta = getDifficultyById(blueprint.difficulty);
@@ -599,6 +720,9 @@ function buildGroqCompactSystemPrompt(
     blueprint.isProfessional,
     isAr
   );
+  const officialSources = buildOfficialSourcesDirective(isAr);
+  const svgDirective = buildDiagramSvgDirective(blueprint, isAr, true);
+  const angle = resolveFocusAngle(focusAngle, batchIndex, isAr);
   const stageText = blueprint.isProfessional
     ? blueprint.workField || (isAr ? "مسار مهني" : "Working Professional")
     : isAr
@@ -609,25 +733,31 @@ function buildGroqCompactSystemPrompt(
     : "";
 
   if (isAr) {
-    return `أنت أستاذ خبير وواضع امتحانات رسمية لمنصة Zorvia. أعد كائن JSON صالح فقط بدون أي نص أو markdown خارج JSON باستخدام هذا المخطط المضغوط لتقليل استهلاك التوكنز:
-{"questions":[{"q":"نص سؤال امتحان مباشر بدون ترقيم","o":["خيار 1","خيار 2","خيار 3","خيار 4"],"a":0,"e":"شرح واضح وموجز لماذا الإجابة الصحيحة صواب وسبب خطأ الخيارات الأخرى","r":"القاعدة العلمية أو القانون أو خطوات الحل","b":"تأكيد علمي موجز عند الإجابة الصحيحة","c":"اسم الدرس (2-4 كلمات)"}]}
-قواعد إلزامية:
+    return `أنت أستاذ خبير وواضع امتحانات رسمية لمنصة Zorvia. أعد كائن JSON صالح فقط بدون أي نص أو markdown خارج JSON باستخدام هذا المخطط المضغوط:
+{"questions":[{"q":"نص سؤال امتحان مباشر بدون ترقيم","o":["خيار 1","خيار 2","خيار 3","خيار 4"],"a":0,"e":"شرح واضح لماذا الإجابة الصحيحة صواب وسبب خطأ الخيارات الأخرى","r":"القاعدة العلمية أو القانون أو خطوات الحل","b":"تأكيد علمي موجز عند الإجابة الصحيحة","c":"اسم الدرس (2-4 كلمات)","diagramSvg":""}]}
+قواعد إلزامية صارمة:
 - التزم 100% بالمنهج والموضوع فقط: «${blueprint.topic}» (${stageText}). يُمنع الخروج عن المنهج أو الثقافة العامة أو المسلسلات.
+- ${officialSources}
+- الزاوية الفرعية لهذه الدفعة المتوازية: ${angle}.
 - أسئلة امتحان مباشرة حقيقية. يُمنع: "في إطار موضوع" أو "يكمل العبارة".
 - مستوى الصعوبة (${diffMeta.labelAr}): ${diffDirective}
 - 4 اختيارات منطقية ومميزة بدون أ/ب/ج/د داخل النص، ووزّع "a" عشوائياً بين 0 و1 و2 و3.
 - اكتب المعادلات بـ Unicode نظيف (H₂O، Cu²⁺، SO₄²⁻، E°، Ω، →) بدون LaTeX خام.
+- ${svgDirective}
 - لا تكرر أي فكرة أو أرقام من الأسئلة السابقة.${electroGuide}`;
   }
 
-  return `You are an expert professor crafting official exams for Zorvia. Return ONLY valid JSON (no markdown, no extra text) using this compact schema to conserve tokens:
-{"questions":[{"q":"Direct exam question without numbering","o":["opt0","opt1","opt2","opt3"],"a":0,"e":"Clear concise explanation of why the correct option is right and why the others fail","r":"Core rule, formula, or solution steps","b":"Brief reinforcing confirmation when correct","c":"Lesson tag (2-4 words)"}]}
-Mandatory rules:
+  return `You are an expert professor crafting official exams for Zorvia. Return ONLY valid JSON (no markdown, no extra text) using this compact schema:
+{"questions":[{"q":"Direct exam question without numbering","o":["opt0","opt1","opt2","opt3"],"a":0,"e":"Clear explanation of why the correct option is right and why the others fail","r":"Core rule, formula, or solution steps","b":"Brief reinforcing confirmation when correct","c":"Lesson tag (2-4 words)","diagramSvg":""}]}
+Mandatory strict rules:
 - 100% strict curriculum scope: "${blueprint.topic}" (${stageText}). Never drift into pop culture or off-topic content.
+- ${officialSources}
+- Dedicated focus angle for this parallel batch: ${angle}.
 - Authentic direct exam stems. Never use boilerplate like "Within topic X, which term completes...".
 - Difficulty (${diffMeta.labelEn}): ${diffDirective}
 - Exactly 4 distinct plausible options (no A/B/C/D prefixes); vary integer "a" across 0, 1, 2, 3.
 - Use clean Unicode notation (H₂O, Cu²⁺, SO₄²⁻, E°, Ω, →); no raw LaTeX.
+- ${svgDirective}
 - Zero duplicates of previous questions or numeric setups.${electroGuide}`;
 }
 
@@ -636,16 +766,22 @@ function buildGroqCompactUserPrompt(params: {
   needed: number;
   batchIndex: number;
   totalBatches: number;
+  focusAngle?: string;
   previousQuestions: PreviousQuestionRef[];
 }): string {
   const isAr = params.blueprint.curriculumLanguage === "arabic";
   const prev = buildPreviousSummary(params.previousQuestions, isAr);
+  const angle = resolveFocusAngle(params.focusAngle, params.batchIndex, isAr);
+  const isStem = isStemOrQuantitativeTopic(params.blueprint);
+  const targetDiagrams = isStem ? Math.max(1, Math.round(params.needed * 0.45)) : 0;
 
   if (isAr) {
-    return `ولّد الآن ${params.needed} أسئلة امتحان جديدة وفريدة بالضبط (دفعة ${params.batchIndex + 1}/${params.totalBatches}) في: «${params.blueprint.topic}».${prev ? `\n${prev}` : ""}\nأعد {"questions":[...]} فقط بعدد ${params.needed} أسئلة.`;
+    return `ولّد الآن ${params.needed} أسئلة امتحان جديدة وفريدة بالضبط (دفعة ${params.batchIndex + 1}/${params.totalBatches}) في: «${params.blueprint.topic}».
+الزاوية الفرعية المطلوبة لهذه الدفعة: ${angle}.${isStem ? `\nأرفق diagramSvg دقيقاً (viewBox='0 0 360 180'، خلفية شفافة، علامات اقتباس مفردة ' فقط) في ${targetDiagrams} أسئلة على الأقل (40%-50%).` : ""}${prev ? `\n${prev}` : ""}\nأعد {"questions":[...]} فقط بعدد ${params.needed} أسئلة.`;
   }
 
-  return `Generate exactly ${params.needed} brand-new unique exam MCQs (batch ${params.batchIndex + 1}/${params.totalBatches}) on: "${params.blueprint.topic}".${prev ? `\n${prev}` : ""}\nReturn {"questions":[...]} only with exactly ${params.needed} items.`;
+  return `Generate exactly ${params.needed} brand-new unique exam MCQs (batch ${params.batchIndex + 1}/${params.totalBatches}) on: "${params.blueprint.topic}".
+Focus angle for this batch: ${angle}.${isStem ? `\nInclude accurate diagramSvg (viewBox='0 0 360 180', transparent background, single quotes ' only) in at least ${targetDiagrams} questions (40%-50%).` : ""}${prev ? `\n${prev}` : ""}\nReturn {"questions":[...]} only with exactly ${params.needed} items.`;
 }
 
 async function queryGroq(params: {
@@ -654,6 +790,7 @@ async function queryGroq(params: {
   preferredModel?: string;
   maxCompletionTokens: number;
   topic?: string;
+  difficulty?: QuizDifficultyId;
   validateQuestions?: boolean;
 }): Promise<ProviderResult & { parsedQuestions?: RawAiQuestion[] }> {
   const apiKey = (
@@ -678,7 +815,7 @@ async function queryGroq(params: {
 
   for (const model of models) {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 32000);
+    const timer = setTimeout(() => ctrl.abort(), 35000);
     try {
       const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
@@ -727,9 +864,9 @@ async function queryGroq(params: {
       }
 
       if (params.validateQuestions && params.topic) {
-        const parsed = extractQuestionsArray(text).filter((q) =>
-          isValidQuestionCandidate(q, params.topic!)
-        );
+        const parsed = extractQuestionsArray(text)
+          .filter((q) => isValidQuestionCandidate(q, params.topic!, params.difficulty))
+          .map(sanitizeQuestionDiagramFields);
         if (parsed.length === 0) {
           lastError = `Groq ${model} returned invalid/incomplete question JSON`;
           continue;
@@ -1125,28 +1262,36 @@ Return JSON only:
   const needed = Math.max(1, Math.min(15, Math.round(Number(body.needed) || 10)));
   const batchIndex = Math.max(0, Math.round(Number(body.batchIndex) || 0));
   const totalBatches = Math.max(1, Math.round(Number(body.totalBatches) || 1));
+  const focusAngle = typeof body.focusAngle === "string" ? body.focusAngle.trim().slice(0, 260) : "";
   const previousQuestions = Array.isArray(body.previousQuestions)
     ? body.previousQuestions
         .filter((p) => p && typeof p.question === "string" && p.question.trim().length > 0)
         .slice(-150)
     : [];
 
-  // 1) Primary: Groq API (openai/gpt-oss-120b -> openai/gpt-oss-20b -> qwen/qwen3.8-27b)
-  // Uses compact strict-JSON schema to stay well within Groq free-tier token limits even for 300 questions.
-  const groqSystemPrompt = buildGroqCompactSystemPrompt(blueprint, batchIndex, totalBatches);
+  // 1) Primary: Groq API (openai/gpt-oss-20b -> llama-3.3-70b-versatile -> openai/gpt-oss-120b -> qwen/qwen3.8-27b)
+  // Uses compact strict-JSON schema with optional inline diagramSvg for STEM topics.
+  const groqSystemPrompt = buildGroqCompactSystemPrompt(
+    blueprint,
+    batchIndex,
+    totalBatches,
+    focusAngle
+  );
   const groqUserPrompt = buildGroqCompactUserPrompt({
     blueprint,
     needed,
     batchIndex,
     totalBatches,
+    focusAngle,
     previousQuestions,
   });
   const groqRes = await queryGroq({
     systemPrompt: groqSystemPrompt,
     userPrompt: groqUserPrompt,
     preferredModel: body.preferredModel,
-    maxCompletionTokens: Math.min(8192, Math.max(2800, needed * 420)),
+    maxCompletionTokens: Math.min(8192, Math.max(3600, needed * 540)),
     topic: blueprint.topic,
+    difficulty: blueprint.difficulty,
     validateQuestions: true,
   });
   if (groqRes.ok && groqRes.parsedQuestions && groqRes.parsedQuestions.length > 0) {
@@ -1158,20 +1303,26 @@ Return JSON only:
   }
 
   // 2) Secondary Fallback: Gemini API (when GEMINI_API_KEY is configured)
-  const systemPrompt = buildCurriculumSystemPrompt(blueprint, batchIndex, totalBatches);
+  const systemPrompt = buildCurriculumSystemPrompt(
+    blueprint,
+    batchIndex,
+    totalBatches,
+    focusAngle
+  );
   const userPrompt = buildUserPrompt({
     blueprint,
     needed,
     batchIndex,
     totalBatches,
+    focusAngle,
     previousQuestions,
   });
 
   const geminiRes = await queryGemini(systemPrompt, userPrompt, true);
   if (geminiRes.ok) {
-    const parsed = extractQuestionsArray(geminiRes.text).filter((q) =>
-      isValidQuestionCandidate(q, blueprint.topic)
-    );
+    const parsed = extractQuestionsArray(geminiRes.text)
+      .filter((q) => isValidQuestionCandidate(q, blueprint.topic, blueprint.difficulty))
+      .map(sanitizeQuestionDiagramFields);
     if (parsed.length > 0) {
       return NextResponse.json({
         questions: parsed,
@@ -1181,13 +1332,21 @@ Return JSON only:
     }
   }
 
-  // 2) Automatic Fallback: Pollinations AI Text API (no key required)
-  // Uses a compact strict-JSON schema (q/o/a/e/r/c) tuned for smaller free models so 10-15 questions never truncate.
+  // 3) Automatic Fallback: Pollinations AI Text API (no key required)
+  // Uses a compact strict-JSON schema tuned for smaller free models so 10-15 questions never truncate.
   const electroGuide = isElectrochemistryTopic(blueprint.topic)
     ? getElectrochemistrySyllabusGuide(batchIndex, totalBatches, isAr)
     : "";
   const prevSummary = buildPreviousSummary(previousQuestions, isAr);
   const diffMeta = getDifficultyById(blueprint.difficulty);
+  const diffDirective = buildDifficultyDirective(
+    blueprint.difficulty,
+    blueprint.isProfessional,
+    isAr
+  );
+  const officialSources = buildOfficialSourcesDirective(isAr);
+  const svgDirective = buildDiagramSvgDirective(blueprint, isAr, true);
+  const resolvedAngle = resolveFocusAngle(focusAngle, batchIndex, isAr);
   const stageText = blueprint.isProfessional
     ? blueprint.workField || (isAr ? "مسار مهني" : "Working Professional")
     : isAr
@@ -1196,34 +1355,40 @@ Return JSON only:
 
   const pollSystemPrompt = isAr
     ? `أنت أستاذ خبير في المناهج الدراسية المصرية والعربية والجامعية. أعد كائن JSON صالح فقط بدون أي نص أو markdown خارج JSON باستخدام هذا المخطط المضغوط حرفياً:
-{"questions":[{"q":"نص سؤال امتحان مباشر","o":["خيار 1","خيار 2","خيار 3","خيار 4"],"a":0,"e":"شرح تفصيلي واضح لماذا الإجابة الصحيحة صواب ولماذا بقية الاختيارات خاطئة","r":"القانون أو القاعدة العلمية","c":"اسم الدرس"}]}
+{"questions":[{"q":"نص سؤال امتحان مباشر","o":["خيار 1","خيار 2","خيار 3","خيار 4"],"a":0,"e":"شرح تفصيلي واضح لماذا الإجابة الصحيحة صواب ولماذا بقية الاختيارات خاطئة","r":"القانون أو القاعدة العلمية","c":"اسم الدرس","diagramSvg":""}]}
 قواعد صارمة:
 - التزم 100% بالموضوع المنهجي: «${blueprint.topic}» (${stageText}).
+- ${officialSources}
+- الزاوية الفرعية لهذه الدفعة: ${resolvedAngle}.
 - يُمنع تماماً أي عبارات قالبية مثل "في إطار موضوع" أو "يكمل العبارة" أو أي إشارة لمسلسلات/أفلام.
-- مستوى الصعوبة: ${diffMeta.labelAr}.
+- مستوى الصعوبة (${diffMeta.labelAr}): ${diffDirective}
 - وزّع الإجابة الصحيحة "a" (رقم صحيح من 0 إلى 3) بالتساوي بين 0 و1 و2 و3.
 - اكتب المعادلات بـ Unicode نظيف (مثل H₂O، Cu²⁺، SO₄²⁻، E°، →) بدون LaTeX.
-- ضع جميع مفاتيح السؤال ("q","o","a","e","r","c") داخل كائن واحد {...} فقط ولا تفصلها في كائنين، وضع 4 خيارات غير فارغة بالضبط داخل "o".
+- ${svgDirective}
+- ضع جميع مفاتيح السؤال ("q","o","a","e","r","c","diagramSvg") داخل كائن واحد {...} فقط ولا تفصلها في كائنين، وضع 4 خيارات غير فارغة بالضبط داخل "o".
 - تأكد من إغلاق مصفوفة "o" بقوس واحد "]" فقط ثم ","a": ثم الرقم.${electroGuide ? `\n${electroGuide}` : ""}`
     : `You are an expert professor in Egyptian, Arab, and university curricula. Return ONLY a valid JSON object matching this exact compact schema (no markdown, no extra text):
-{"questions":[{"q":"Direct exam question","o":["opt0","opt1","opt2","opt3"],"a":0,"e":"Detailed explanation of why the correct option is right and why the others are wrong","r":"Core scientific rule or formula","c":"Lesson tag"}]}
+{"questions":[{"q":"Direct exam question","o":["opt0","opt1","opt2","opt3"],"a":0,"e":"Detailed explanation of why the correct option is right and why the others are wrong","r":"Core scientific rule or formula","c":"Lesson tag","diagramSvg":""}]}
 Strict rules:
 - 100% strict adherence to "${blueprint.topic}" (${stageText}).
+- ${officialSources}
+- Batch focus angle: ${resolvedAngle}.
 - Never use boilerplate fill-in-the-blank intros or off-topic pop culture.
-- Difficulty: ${diffMeta.labelEn}.
+- Difficulty (${diffMeta.labelEn}): ${diffDirective}
 - Vary integer "a" across 0, 1, 2, 3.
-- Keep ALL keys ("q","o","a","e","r","c") inside ONE {...} object per question with exactly 4 non-empty strings in "o".
+- ${svgDirective}
+- Keep ALL keys ("q","o","a","e","r","c","diagramSvg") inside ONE {...} object per question with exactly 4 non-empty strings in "o".
 - Close array "o" with ONE "]" only before ,"a":.${electroGuide ? `\n${electroGuide}` : ""}`;
 
   const pollUserPrompt = isAr
-    ? `ولّد الآن بالضبط ${needed} أسئلة امتحان جديدة ومختلفة تماماً (الدفعة ${batchIndex + 1} من ${totalBatches}) حول «${blueprint.topic}» باللغة العربية الفصحى العلمية الدقيقة.${prevSummary ? `\n${prevSummary}` : ""}\nأعد JSON فقط.`
-    : `Generate exactly ${needed} brand-new unique exam MCQs (batch ${batchIndex + 1} of ${totalBatches}) strictly about "${blueprint.topic}".${prevSummary ? `\n${prevSummary}` : ""}\nReturn JSON only.`;
+    ? `ولّد الآن بالضبط ${needed} أسئلة امتحان جديدة ومختلفة تماماً (الدفعة ${batchIndex + 1} من ${totalBatches}) حول «${blueprint.topic}» بزاوية: ${resolvedAngle} باللغة العربية الفصحى العلمية الدقيقة.${prevSummary ? `\n${prevSummary}` : ""}\nأعد JSON فقط.`
+    : `Generate exactly ${needed} brand-new unique exam MCQs (batch ${batchIndex + 1} of ${totalBatches}) strictly about "${blueprint.topic}" focusing on: ${resolvedAngle}.${prevSummary ? `\n${prevSummary}` : ""}\nReturn JSON only.`;
 
   const pollRes = await queryPollinations(pollSystemPrompt, pollUserPrompt);
   if (pollRes.ok) {
-    const parsed = extractQuestionsArray(pollRes.text).filter((q) =>
-      isValidQuestionCandidate(q, blueprint.topic)
-    );
+    const parsed = extractQuestionsArray(pollRes.text)
+      .filter((q) => isValidQuestionCandidate(q, blueprint.topic, blueprint.difficulty))
+      .map(sanitizeQuestionDiagramFields);
     if (parsed.length > 0) {
       return NextResponse.json({
         questions: parsed,

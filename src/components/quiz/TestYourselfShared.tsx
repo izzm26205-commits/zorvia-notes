@@ -5,6 +5,8 @@ import { Image as ImageIcon, Maximize2 } from "lucide-react";
 import type { GeneratedQuizQuestion } from "@/lib/ai/testYourselfGenerator";
 import {
   generateSmartSvgDiagram,
+  sanitizeDiagramSvg,
+  svgToSafeDataUri,
   type QuestionVisualAsset,
 } from "@/lib/ai/testYourselfVisuals";
 
@@ -20,8 +22,74 @@ export function formatCountdownClock(totalSeconds: number): string {
   return `${pad(minutes)}:${pad(seconds)}`;
 }
 
-function svgToDataUri(svgMarkup: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+/**
+ * Renders a sanitized AI-generated inline SVG diagram (viewBox 0 0 360 180)
+ * on a high-contrast dark scientific grid canvas so white & colored strokes
+ * stay razor sharp in both light and dark modes.
+ */
+export function DiagramSvgCard({
+  diagramSvg,
+  conceptTag,
+  isAr,
+  onZoom,
+}: {
+  diagramSvg: string;
+  conceptTag: string;
+  isAr: boolean;
+  onZoom: (src: string, caption: string, credit: string) => void;
+}) {
+  const safeSvg = useMemo(() => sanitizeDiagramSvg(diagramSvg), [diagramSvg]);
+  const zoomDataUri = useMemo(
+    () => (safeSvg ? svgToSafeDataUri(safeSvg) : ""),
+    [safeSvg]
+  );
+
+  if (!safeSvg) return null;
+
+  const caption = isAr
+    ? `مخطط توضيحي: ${conceptTag}`
+    : `Scientific Diagram: ${conceptTag}`;
+  const credit = isAr
+    ? "رسم هندسي/علمي مولّد بالذكاء الاصطناعي · Zorvia"
+    : "AI-Generated Technical Diagram · Zorvia";
+
+  return (
+    <figure
+      data-testid="exam-question-diagram-svg"
+      className="rounded-2xl border border-sky-500/35 bg-slate-950/95 overflow-hidden flex flex-col shadow-lg shadow-slate-950/25"
+    >
+      <div
+        dir="ltr"
+        className="relative aspect-[2/1] w-full flex items-center justify-center p-2.5 sm:p-3 overflow-hidden group"
+        style={{
+          backgroundImage:
+            "linear-gradient(to right, rgba(148,163,184,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.08) 1px, transparent 1px)",
+          backgroundSize: "18px 18px",
+        }}
+      >
+        <div
+          className="w-full h-full flex items-center justify-center [&>svg]:w-full [&>svg]:h-full [&>svg]:max-h-[210px] [&>svg]:overflow-visible"
+          dangerouslySetInnerHTML={{ __html: safeSvg }}
+        />
+        <button
+          type="button"
+          onClick={() => onZoom(zoomDataUri, caption, credit)}
+          aria-label={isAr ? "تكبير المخطط التوضيحي" : "Zoom diagram"}
+          className="absolute bottom-2 end-2 h-7 px-2.5 rounded-xl bg-slate-900/90 border border-white/20 text-white text-[11px] font-bold flex items-center gap-1.5 hover:bg-sky-600/90 transition cursor-pointer"
+        >
+          <Maximize2 className="w-3 h-3" />
+          <span>{isAr ? "تكبير" : "Zoom"}</span>
+        </button>
+      </div>
+      <figcaption className="px-3.5 py-2 border-t border-white/10 bg-slate-900/75 flex items-center justify-between gap-2 text-[11px]">
+        <div className="font-bold text-slate-100 flex items-center gap-1.5 min-w-0">
+          <ImageIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="truncate">{caption}</span>
+        </div>
+        <span className="text-[10px] font-mono text-sky-300/80 shrink-0">SVG</span>
+      </figcaption>
+    </figure>
+  );
 }
 
 export function QuestionVisualCard({
@@ -52,7 +120,7 @@ export function QuestionVisualCard({
         },
         isAr
       );
-    return svgToDataUri(svg);
+    return svgToSafeDataUri(svg);
   }, [visual.svgMarkup, visual.kind, visual.caption, question.conceptTag, isAr]);
 
   const activeSrc =

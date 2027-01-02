@@ -29,6 +29,7 @@ import type {
 } from "@/lib/ai/testYourselfGenerator";
 import { getDifficultyById } from "@/lib/quiz/testYourselfConfig";
 import {
+  DiagramSvgCard,
   QuestionVisualCard,
   formatCountdownClock,
 } from "@/components/quiz/TestYourselfShared";
@@ -1112,22 +1113,34 @@ export function TestYourselfResultsScreen({
                         </span>
                       </div>
 
-                      {/* Question Text + Optional Visual */}
+                      {/* Question Text + Optional Inline SVG Diagram or Visual */}
                       <div
                         className={
-                          q.visual
+                          q.diagramSvg || q.visual
                             ? "grid grid-cols-1 lg:grid-cols-12 gap-4 items-start"
                             : ""
                         }
                       >
                         <h3
                           className={`${
-                            q.visual ? "lg:col-span-7" : ""
+                            q.diagramSvg || q.visual ? "lg:col-span-7" : ""
                           } text-sm sm:text-base lg:text-lg font-extrabold text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap`}
                         >
                           {cleanDisplayText(q.question)}
                         </h3>
-                        {q.visual && (
+                        {q.diagramSvg ? (
+                          <div className="lg:col-span-5">
+                            <DiagramSvgCard
+                              key={`${q.id}-svg`}
+                              diagramSvg={q.diagramSvg}
+                              conceptTag={cleanDisplayText(q.conceptTag)}
+                              isAr={isCurriculumAr}
+                              onZoom={(src, caption, credit) =>
+                                setZoomedVisual({ src, caption, credit })
+                              }
+                            />
+                          </div>
+                        ) : q.visual ? (
                           <div className="lg:col-span-5">
                             <QuestionVisualCard
                               key={q.id}
@@ -1139,7 +1152,7 @@ export function TestYourselfResultsScreen({
                               }
                             />
                           </div>
-                        )}
+                        ) : null}
                       </div>
 
                       {/* Unanswered Notice */}

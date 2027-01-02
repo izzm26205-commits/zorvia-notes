@@ -618,3 +618,262 @@ export async function resolveQuestionVisualAsset(params: {
     alt: caption,
   };
 }
+
+const ALLOWED_SVG_TAGS = new Set([
+  "svg",
+  "g",
+  "path",
+  "line",
+  "rect",
+  "circle",
+  "ellipse",
+  "polygon",
+  "polyline",
+  "text",
+  "tspan",
+  "defs",
+  "marker",
+  "lineargradient",
+  "radialgradient",
+  "stop",
+  "clippath",
+  "pattern",
+  "title",
+  "desc",
+]);
+
+const ALLOWED_SVG_ATTRS = new Set([
+  "xmlns",
+  "viewbox",
+  "preserveaspectratio",
+  "role",
+  "aria-label",
+  "id",
+  "d",
+  "x",
+  "y",
+  "x1",
+  "y1",
+  "x2",
+  "y2",
+  "cx",
+  "cy",
+  "r",
+  "rx",
+  "ry",
+  "width",
+  "height",
+  "points",
+  "fill",
+  "fill-opacity",
+  "fill-rule",
+  "stroke",
+  "stroke-width",
+  "stroke-dasharray",
+  "stroke-dashoffset",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "stroke-opacity",
+  "opacity",
+  "transform",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "font-style",
+  "text-anchor",
+  "dominant-baseline",
+  "alignment-baseline",
+  "letter-spacing",
+  "dx",
+  "dy",
+  "direction",
+  "unicode-bidi",
+  "marker-start",
+  "marker-mid",
+  "marker-end",
+  "markerwidth",
+  "markerheight",
+  "refx",
+  "refy",
+  "orient",
+  "viewBox",
+  "clip-path",
+  "offset",
+  "stop-color",
+  "stop-opacity",
+  "gradientunits",
+  "patternunits",
+  "spreadmethod",
+]);
+
+const SVG_ATTR_CANONICAL_NAMES: Record<string, string> = {
+  viewbox: "viewBox",
+  preserveaspectratio: "preserveAspectRatio",
+  markerwidth: "markerWidth",
+  markerheight: "markerHeight",
+  refx: "refX",
+  refy: "refY",
+  gradientunits: "gradientUnits",
+  patternunits: "patternUnits",
+  spreadmethod: "spreadMethod",
+};
+
+const SVG_PRIMITIVE_RE = /<(?:path|line|rect|circle|ellipse|polygon|polyline|text)\b/i;
+
+function isSafeSvgAttrValue(name: string, value: string): boolean {
+  const lowVal = value.toLowerCase().trim();
+  if (/javascript:|vbscript:|data\s*:\s*text\/html|expression\s*\(|@import/i.test(lowVal)) {
+    return false;
+  }
+  if (/url\s*\(/i.test(lowVal)) {
+    // Allow only internal fragment references like url(#arrow)
+    const urls = lowVal.match(/url\s*\([^)]*\)/gi) ?? [];
+    for (const u of urls) {
+      if (!/^url\s*\(\s*['"]?#[a-zA-Z0-9_-]+['"]?\s*\)$/.test(u)) {
+        return false;
+      }
+    }
+  }
+  if (name === "id") {
+    return /^[a-zA-Z][a-zA-Z0-9_-]{0,40}$/.test(value.trim());
+  }
+  return true;
+}
+
+/**
+ * Strictly sanitizes an LLM-generated inline SVG diagram using a tag and attribute allowlist.
+ * Returns normalized `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 180" ...>...</svg>`
+ * or `undefined` if invalid, empty, or unsafe.
+ */
+export function sanitizeDiagramSvg(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  let trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 14000) return undefined;
+
+  // Extract outermost <svg>...</svg>
+  const startIdx = trimmed.search(/<svg\b/i);
+  const endIdx = trimmed.toLowerCase().lastIndexOf("</svg>");
+  if (startIdx < 0 || endIdx <= startIdx) return undefined;
+  trimmed = trimmed.slice(startIdx, endIdx + 6);
+
+  // Strip dangerous container blocks completely
+  trimmed = trimmed.replace(
+    /<(script|foreignObject|iframe|object|embed|style|link|meta)\b[\s\S]*?<\/\1>/gi,
+    ""
+  );
+  trimmed = trimmed.replace(
+    /<(script|foreignObject|iframe|object|embed|link|meta)\b[^>]*\/?>/gi,
+    ""
+  );
+  // Strip HTML comments
+  trimmed = trimmed.replace(/<!--[\s\S]*?-->/g, "");
+
+  // Rebuild tokens through a strict tag + attribute allowlist
+  const tokenRe = /<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)((?:\s+[^<>]*?)?)(\/?)>/g;
+  let output = "";
+  let lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(trimmed)) !== null) {
+    // Preserve text between tags (escaped safely)
+    if (match.index > lastIndex) {
+      const textChunk = trimmed.slice(lastIndex, match.index);
+      output += textChunk
+        .replace(/&(?!amp;|lt;|gt;|quot;|#39;|#\d+;|#x[0-9a-fA-F]+;)/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+    lastIndex = match.index + match[0].length;
+
+    const isClose = match[1] === "/";
+    const rawTag = match[2];
+    const tagLower = rawTag.toLowerCase();
+    const rawAttrs = match[3] || "";
+    const isSelfClose = match[4] === "/";
+
+    if (!ALLOWED_SVG_TAGS.has(tagLower)) {
+      continue;
+    }
+
+    const canonicalTag =
+      tagLower === "lineargradient"
+        ? "linearGradient"
+        : tagLower === "radialgradient"
+          ? "radialGradient"
+          : tagLower === "clippath"
+            ? "clipPath"
+            : tagLower;
+
+    if (isClose) {
+      output += `</${canonicalTag}>`;
+      continue;
+    }
+
+    const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+    const safeAttrs: string[] = [];
+    let hasViewBox = false;
+    let hasXmlns = false;
+
+    let attrMatch: RegExpExecArray | null;
+    while ((attrMatch = attrRe.exec(rawAttrs)) !== null) {
+      const attrNameRaw = attrMatch[1];
+      const attrLower = attrNameRaw.toLowerCase();
+      if (attrLower.startsWith("on")) continue;
+      if (attrLower === "href" || attrLower === "xlink:href" || attrLower === "style") continue;
+      if (!ALLOWED_SVG_ATTRS.has(attrLower)) continue;
+
+      const rawVal = (attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? "").trim();
+      if (!isSafeSvgAttrValue(attrLower, rawVal)) continue;
+
+      // Force responsive sizing on root <svg>
+      if (canonicalTag === "svg" && (attrLower === "width" || attrLower === "height")) {
+        continue;
+      }
+
+      if (canonicalTag === "svg" && attrLower === "viewbox") {
+        const nums = rawVal.split(/[\s,]+/).map(Number);
+        if (nums.length === 4 && nums.every((n) => Number.isFinite(n)) && nums[2] > 0 && nums[3] > 0) {
+          hasViewBox = true;
+          safeAttrs.push(`viewBox="${nums.join(" ")}"`);
+        }
+        continue;
+      }
+
+      if (canonicalTag === "svg" && attrLower === "xmlns") {
+        hasXmlns = true;
+        safeAttrs.push(`xmlns="http://www.w3.org/2000/svg"`);
+        continue;
+      }
+
+      const canonicalAttr = SVG_ATTR_CANONICAL_NAMES[attrLower] ?? attrNameRaw;
+      const escapedVal = rawVal
+        .replace(/&(?!amp;|lt;|gt;|quot;|#39;)/g, "&amp;")
+        .replace(/"/g, "&quot;");
+      safeAttrs.push(`${canonicalAttr}="${escapedVal}"`);
+    }
+
+    if (canonicalTag === "svg") {
+      if (!hasXmlns) safeAttrs.unshift(`xmlns="http://www.w3.org/2000/svg"`);
+      if (!hasViewBox) safeAttrs.push(`viewBox="0 0 360 180"`);
+      safeAttrs.push(`width="100%"`, `height="100%"`, `preserveAspectRatio="xMidYMid meet"`);
+    }
+
+    const attrStr = safeAttrs.length > 0 ? ` ${safeAttrs.join(" ")}` : "";
+    output += `<${canonicalTag}${attrStr}${isSelfClose ? "/>" : ">"}`;
+  }
+
+  // Ensure the final sanitized SVG has valid root tags and actual geometry primitives
+  if (!/^<svg\b/i.test(output) || !/<\/svg>\s*$/i.test(output)) {
+    return undefined;
+  }
+  if (!SVG_PRIMITIVE_RE.test(output)) {
+    return undefined;
+  }
+
+  return output;
+}
+
+export function svgToSafeDataUri(svgMarkup: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+}
+

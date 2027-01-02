@@ -4,6 +4,7 @@ import {
 } from "@/lib/ai/responseSanitizer";
 import {
   resolveQuestionVisualAsset,
+  sanitizeDiagramSvg,
   type QuestionVisualAsset,
   type QuestionVisualKind,
 } from "@/lib/ai/testYourselfVisuals";
@@ -13,6 +14,13 @@ import {
 } from "@/lib/quiz/testYourselfConfig";
 
 export type { QuestionVisualAsset, QuestionVisualKind } from "@/lib/ai/testYourselfVisuals";
+
+export const GROQ_PARALLEL_MODELS = [
+  "openai/gpt-oss-20b",
+  "llama-3.3-70b-versatile",
+  "openai/gpt-oss-120b",
+  "qwen/qwen3.8-27b",
+] as const;
 
 export interface GeneratedQuizQuestion {
   id: string;
@@ -31,6 +39,8 @@ export interface GeneratedQuizQuestion {
   conceptTag: string;
   fingerprint: string;
   difficulty: QuizDifficultyId;
+  /** Sanitized inline SVG technical diagram (viewBox="0 0 360 180") */
+  diagramSvg?: string;
   visual?: QuestionVisualAsset;
   source: "ai";
 }
@@ -47,6 +57,8 @@ export interface QuizGenerationProgress {
   statusLabelAr: string;
   statusLabelEn: string;
   activeModels: string[];
+  waveIndex?: number;
+  totalWaves?: number;
 }
 
 export interface QuizSessionData {
@@ -91,6 +103,7 @@ interface RawAiQuestion {
   wrongOptionNotes?: unknown;
   briefConfirmation?: unknown;
   conceptTag?: unknown;
+  diagramSvg?: unknown;
   needsVisual?: unknown;
   visualKind?: unknown;
   visualQuery?: unknown;
@@ -347,12 +360,70 @@ function parseCorrectIndex(rawIdxRaw: unknown): 0 | 1 | 2 | 3 | null {
   return null;
 }
 
-/** Computes balanced batch size strictly within 10–15 questions per AI call */
+/** Computes optimal parallel batch size (15 questions per AI call for 30+ exams) */
 export function computeOptimalBatchSize(targetCount: number): number {
   if (targetCount <= 15) return Math.max(10, targetCount);
-  if (targetCount <= 30) return Math.ceil(targetCount / 2); // e.g., 20 -> 10, 30 -> 15
-  if (targetCount <= 55) return Math.ceil(targetCount / Math.ceil(targetCount / 13)); // e.g., 50 -> 13 (4 batches)
+  if (targetCount <= 25) return Math.ceil(targetCount / 2);
   return 15;
+}
+
+const PARALLEL_BURST_ANGLES_AR = [
+  "مسائل حسابية مركبة متعددة الخطوات بأرقام وقيم حقيقية ومتحقق منها رياضياً",
+  "قراءة رسوم بيانية ومنحنيات وحساب الميل أو المساحة تحت المنحنى واستنتاج العلاقات",
+  "تحليل دوائر مغلقة ومفاتيح (فتح وغلق المفتاح واحتراق مصباح) أو تغيّر شروط النظام",
+  "مقارنات كمية ونسب وتناسبات طردية وعكسية وحالات التغير المزدوج",
+  "أفكار امتحانات السنوات السابقة والنماذج الوزارية الاسترشادية وأسئلة التميز",
+  "ربط أكثر من قانون أو مبدأ أو معادلة في مسألة واحدة مركبة",
+  "استنتاج قيم مجهولة من جداول بيانات أو نتائج تجريبية معملية",
+  "اكتشاف الأخطاء الشائعة وأفخاخ الامتحانات والحالات الحدية",
+  "تحليل تطبيقات واقعية وهندسية وصناعية مرتبطة مباشرةً بالمنهج",
+  "تحويلات الوحدات والمعادلات الرمزية والتعبير الرياضي الدقيق عن الظاهرة",
+  "الترتيب الكمي والتنبؤ بسلوك النظام عند تغيير متغيرين في آنٍ واحد",
+  "التحليل العكسي للوصول إلى المعطى الناقص أو السبب انطلاقاً من النتيجة النهائية",
+];
+
+const PARALLEL_BURST_ANGLES_EN = [
+  "multi-step composite numerical problems with realistic verified numbers",
+  "reading graphs and curves, calculating slopes/areas, and inferring relationships",
+  "analyzing closed circuits and switches (switch open/close, bulb burnout) or dynamic system shifts",
+  "quantitative comparisons, ratios, direct/inverse proportions, and dual-variable changes",
+  "past official exam papers, ministerial pilot exams, and distinction-level questions",
+  "combining two or more laws, formulas, or equations inside one composite problem",
+  "inferring unknowns from data tables or experimental lab observations",
+  "spotting common misconceptions, exam traps, and boundary/edge cases",
+  "applied real-world, engineering, and industrial scenarios within curriculum scope",
+  "unit conversions, symbolic equations, and mathematical modeling of phenomena",
+  "quantitative ranking and predicting system response under simultaneous parameter shifts",
+  "reverse reasoning to deduce missing inputs or causes from a final measured output",
+];
+
+function getFocusAngleForBatch(batchIdx: number, isAr: boolean): string {
+  const list = isAr ? PARALLEL_BURST_ANGLES_AR : PARALLEL_BURST_ANGLES_EN;
+  return list[Math.abs(batchIdx) % list.length];
+}
+
+function buildDedupTemplateKey(raw: string): string {
+  return normalizeTextForFingerprint(raw)
+    .replace(/\b\d+(?:[.,]\d+)?\b/g, "#")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isDuplicateQuestionEnhanced(
+  stem: string,
+  conceptTag: string,
+  entries: DedupEntry[],
+  templateKeys: Set<string>
+): { duplicate: boolean; fingerprint: string; entry: DedupEntry; templateKey: string } {
+  const base = isDuplicateQuestion(stem, conceptTag, entries);
+  const templateKey = buildDedupTemplateKey(stem);
+  if (base.duplicate) {
+    return { ...base, templateKey };
+  }
+  if (templateKey.length >= 24 && templateKeys.has(templateKey)) {
+    return { ...base, duplicate: true, templateKey };
+  }
+  return { ...base, templateKey };
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
@@ -403,6 +474,7 @@ async function requestAiBatchFromServer(params: {
   batchIndex: number;
   totalBatches: number;
   preferredModel?: string;
+  focusAngle?: string;
   previousQuestions: Array<{ question: string; conceptTag: string }>;
   signal?: AbortSignal;
 }): Promise<{
@@ -430,6 +502,7 @@ async function requestAiBatchFromServer(params: {
         batchIndex: params.batchIndex,
         totalBatches: params.totalBatches,
         preferredModel: params.preferredModel,
+        focusAngle: params.focusAngle,
         previousQuestions: params.previousQuestions,
       }),
     });
@@ -471,11 +544,17 @@ async function requestAiBatchFromServer(params: {
 }
 
 /**
- * High-Speed Groq Curriculum Question Generator with Instant Start + Background Streaming.
- * - First batch requests 10 questions via `openai/gpt-oss-20b` so the student starts in ~2-4s.
- * - Remaining questions (11..N up to 300) stream automatically in the background in 15-question batches
- *   using `openai/gpt-oss-120b` (with automatic fallback to `openai/gpt-oss-20b` -> `qwen/qwen3.8-27b`).
- * - Passes previous question stems + concept tags to every batch to guarantee zero duplicates.
+ * High-Speed Multi-Model Parallel Burst Curriculum Question Generator.
+ * - Splits targetCount (e.g. 50, 100, up to 300) into parallel batches of 15 questions.
+ * - Fires up to 4 concurrent requests simultaneously via `Promise.allSettled`,
+ *   rotating across the 4 fastest/strongest Groq models:
+ *     1) openai/gpt-oss-20b
+ *     2) llama-3.3-70b-versatile
+ *     3) openai/gpt-oss-120b
+ *     4) qwen/qwen3.8-27b
+ * - Assigns a distinct sub-angle to every parallel batch + applies instant deduplication.
+ * - Attaches sanitized inline `diagramSvg` directly when returned by AI.
+ * - Resolves ONLY once ALL requested questions (targetCount/targetCount) are ready!
  */
 export async function generateTestYourselfQuiz(params: {
   blueprint: QuizSetupBlueprint;
@@ -484,26 +563,23 @@ export async function generateTestYourselfQuiz(params: {
   onFirstBatchReady?: (session: QuizSessionData) => void;
   onSessionUpdate?: (session: QuizSessionData) => void;
 }): Promise<QuizSessionData> {
-  const { blueprint, signal, onProgress, onFirstBatchReady, onSessionUpdate } = params;
+  const { blueprint, signal, onProgress } = params;
   const isAr = blueprint.curriculumLanguage === "arabic";
   const targetCount = Math.max(10, Math.min(300, Math.round(blueprint.questionCount)));
-  const FIRST_BATCH_SIZE = Math.min(10, targetCount);
-  const BG_BATCH_SIZE = 15;
-  const remainingAfterFirst = Math.max(0, targetCount - FIRST_BATCH_SIZE);
-  const totalBatches = 1 + (remainingAfterFirst > 0 ? Math.ceil(remainingAfterFirst / BG_BATCH_SIZE) : 0);
+  const PARALLEL_BATCH_SIZE = computeOptimalBatchSize(targetCount);
+  const MAX_CONCURRENCY = 4;
+  const totalBatches = Math.ceil(targetCount / PARALLEL_BATCH_SIZE);
+  const totalWaves = Math.ceil(totalBatches / MAX_CONCURRENCY);
   const sessionGeneratedAt = Date.now();
   const activeModels = new Set<string>();
   const usedImageUrls = new Set<string>();
   const dedupEntries: DedupEntry[] = [];
+  const templateKeys = new Set<string>();
   const questions: GeneratedQuizQuestion[] = [];
   let duplicatesFiltered = 0;
   let visualsCount = 0;
-  let firstBatchEmitted = false;
 
-  const buildSessionSnapshot = (
-    isStreaming: boolean,
-    backgroundStatus: "idle" | "generating" | "done" | "paused"
-  ): QuizSessionData => {
+  const buildSessionSnapshot = (): QuizSessionData => {
     const indexedQuestions = questions.map((q, idx) => ({ ...q, index: idx + 1 }));
     return {
       blueprint,
@@ -512,14 +588,14 @@ export async function generateTestYourselfQuiz(params: {
       generatedAt: sessionGeneratedAt,
       duplicatesFiltered,
       visualsCount,
-      isStreaming,
+      isStreaming: false,
       targetCount,
-      backgroundStatus,
+      backgroundStatus: "done",
     };
   };
 
   const computePercent = (count: number) =>
-    Math.min(97, Math.round(6 + (count / Math.max(1, targetCount)) * 88));
+    Math.min(99, Math.round(4 + (count / Math.max(1, targetCount)) * 93));
 
   const emitProgress = (
     partial: Omit<QuizGenerationProgress, "percent"> & { percent?: number }
@@ -530,118 +606,10 @@ export async function generateTestYourselfQuiz(params: {
     });
   };
 
-  emitProgress({
-    phase: "preparing",
-    batchIndex: 0,
-    totalBatches,
-    generatedCount: 0,
-    targetCount,
-    duplicatesFiltered: 0,
-    visualsAttached: 0,
-    percent: 5,
-    statusLabelAr: `جارٍ تجهيز أول ${FIRST_BATCH_SIZE} أسئلة بسرعة فائقة لبدء الامتحان فوراً...`,
-    statusLabelEn: `Preparing the first ${FIRST_BATCH_SIZE} questions for instant exam start...`,
-    activeModels: [],
-  });
-
-  let batchAttemptCount = 0;
-  let consecutiveFailures = 0;
-  let lastErrorMessage = "";
-  const maxTotalAttempts = totalBatches + Math.min(20, Math.max(8, totalBatches * 2));
-
-  while (questions.length < targetCount && batchAttemptCount < maxTotalAttempts) {
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-
-    const isFirstWave = !firstBatchEmitted;
-    const remaining = targetCount - questions.length;
-    const needed = isFirstWave
-      ? Math.min(FIRST_BATCH_SIZE, remaining)
-      : Math.min(BG_BATCH_SIZE, remaining);
-    const currentBatchIdx = isFirstWave
-      ? 0
-      : Math.min(
-          totalBatches - 1,
-          1 + Math.floor(Math.max(0, questions.length - FIRST_BATCH_SIZE) / BG_BATCH_SIZE)
-        );
-    const preferredModel = isFirstWave ? "openai/gpt-oss-20b" : "openai/gpt-oss-120b";
-
-    emitProgress({
-      phase: "generating",
-      batchIndex: currentBatchIdx + 1,
-      totalBatches,
-      generatedCount: questions.length,
-      targetCount,
-      duplicatesFiltered,
-      visualsAttached: visualsCount,
-      statusLabelAr: isFirstWave
-        ? `جارٍ توليد أول ${needed} أسئلة بسرعة فائقة للبدء الفوري...`
-        : `جاري استكمال الأسئلة في الخلفية: ${questions.length}/${targetCount}`,
-      statusLabelEn: isFirstWave
-        ? `Generating first ${needed} questions for instant start...`
-        : `Loading more in background: ${questions.length}/${targetCount}`,
-      activeModels: Array.from(activeModels),
-    });
-
-    const previousQuestions = questions.map((q) => ({
-      question: q.question,
-      conceptTag: q.conceptTag,
-    }));
-
-    const apiRes = await requestAiBatchFromServer({
-      blueprint,
-      needed,
-      batchIndex: currentBatchIdx,
-      totalBatches,
-      preferredModel,
-      previousQuestions,
-      signal,
-    });
-
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-
-    batchAttemptCount += 1;
-
-    if (!apiRes.ok || apiRes.questions.length === 0) {
-      consecutiveFailures += 1;
-      lastErrorMessage = apiRes.error || "";
-
-      if (questions.length >= targetCount) break;
-      if (consecutiveFailures >= (firstBatchEmitted ? 5 : 4)) break;
-
-      const waitSec =
-        apiRes.status === 429
-          ? Math.min(45, Math.max(6, apiRes.retryAfterSec ?? 14))
-          : Math.min(15, Math.max(4, apiRes.retryAfterSec ?? 5));
-
-      await waitWithProgressCountdown({
-        seconds: waitSec,
-        baseProgress: {
-          batchIndex: currentBatchIdx + 1,
-          totalBatches,
-          generatedCount: questions.length,
-          targetCount,
-          duplicatesFiltered,
-          visualsAttached: visualsCount,
-          percent: computePercent(questions.length),
-          activeModels: Array.from(activeModels),
-        },
-        reasonAr:
-          apiRes.status === 429
-            ? "بانتظار انتهاء فترة التهدئة المؤقتة لمزود الذكاء الاصطناعي ثم استكمال التوليد تلقائياً"
-            : "إعادة المحاولة تلقائياً لضمان توليد جميع الأسئلة بدقة كاملة",
-        reasonEn:
-          apiRes.status === 429
-            ? "Waiting for AI rate-limit cooldown before resuming automatically"
-            : "Retrying automatically to ensure full unique question count",
-        signal,
-        onProgress,
-      });
-      continue;
-    }
-
-    consecutiveFailures = 0;
-    if (apiRes.modelUsed) activeModels.add(apiRes.modelUsed);
-
+  const ingestQuestions = async (
+    rawList: RawAiQuestion[],
+    batchAttemptSeed: number
+  ): Promise<number> => {
     const visualPending: Array<{
       q: GeneratedQuizQuestion;
       kind: QuestionVisualKind;
@@ -651,8 +619,9 @@ export async function generateTestYourselfQuiz(params: {
       values: number[];
       equation: string;
     }> = [];
+    let addedCount = 0;
 
-    for (const raw of apiRes.questions) {
+    for (const raw of rawList) {
       if (questions.length >= targetCount) break;
       const stem = cleanQuizText(raw.question);
       if (stem.length < 10) continue;
@@ -672,7 +641,12 @@ export async function generateTestYourselfQuiz(params: {
         cleanQuizText(raw.conceptTag) ||
         (isAr ? "مفهوم منهجي" : "Core Concept");
 
-      const dupCheck = isDuplicateQuestion(stem, conceptTag, dedupEntries);
+      const dupCheck = isDuplicateQuestionEnhanced(
+        stem,
+        conceptTag,
+        dedupEntries,
+        templateKeys
+      );
       if (dupCheck.duplicate) {
         duplicatesFiltered += 1;
         continue;
@@ -695,7 +669,7 @@ export async function generateTestYourselfQuiz(params: {
       const shuffled = seededShuffleOptions(
         [cleanedOpts[0], cleanedOpts[1], cleanedOpts[2], cleanedOpts[3]],
         safeIdx,
-        questions.length + 1 + batchAttemptCount * 7,
+        questions.length + 1 + batchAttemptSeed * 7,
         rawWrongNotes
       );
 
@@ -712,6 +686,7 @@ export async function generateTestYourselfQuiz(params: {
         undefined;
 
       const briefConfirmation = cleanQuizText(raw.briefConfirmation) || undefined;
+      const safeDiagramSvg = sanitizeDiagramSvg(raw.diagramSvg);
 
       const qObj: GeneratedQuizQuestion = {
         id: `q_${questions.length + 1}_${dupCheck.fingerprint.slice(3, 9)}`,
@@ -726,52 +701,47 @@ export async function generateTestYourselfQuiz(params: {
         conceptTag,
         fingerprint: dupCheck.fingerprint,
         difficulty: blueprint.difficulty,
+        diagramSvg: safeDiagramSvg,
         source: "ai",
       };
 
       dedupEntries.push(dupCheck.entry);
+      if (dupCheck.templateKey.length >= 24) {
+        templateKeys.add(dupCheck.templateKey);
+      }
       questions.push(qObj);
+      addedCount += 1;
 
-      // Attach smart visual ONLY when explicitly requested by the AI model
-      const aiVisualKind = normalizeVisualKind(raw.visualKind);
-      if (Boolean(raw.needsVisual) && aiVisualKind !== "none") {
-        const query = cleanQuizText(raw.visualQuery);
-        const caption =
-          cleanQuizText(raw.visualCaption) ||
-          (isAr ? `شكل توضيحي: ${conceptTag}` : `Figure: ${conceptTag}`);
-        const labels = Array.isArray(raw.diagramLabels)
-          ? raw.diagramLabels.map((l) => cleanQuizText(l)).filter(Boolean).slice(0, 4)
-          : [];
-        const values = Array.isArray(raw.diagramValues)
-          ? raw.diagramValues.map((v) => Number(v)).filter((n) => Number.isFinite(n)).slice(0, 5)
-          : [];
-        const equation = cleanQuizText(raw.equation);
-        visualPending.push({
-          q: qObj,
-          kind: aiVisualKind,
-          query,
-          caption,
-          labels,
-          values,
-          equation,
-        });
+      if (safeDiagramSvg) {
+        visualsCount += 1;
+      } else {
+        const aiVisualKind = normalizeVisualKind(raw.visualKind);
+        if (Boolean(raw.needsVisual) && aiVisualKind !== "none") {
+          const query = cleanQuizText(raw.visualQuery);
+          const caption =
+            cleanQuizText(raw.visualCaption) ||
+            (isAr ? `شكل توضيحي: ${conceptTag}` : `Figure: ${conceptTag}`);
+          const labels = Array.isArray(raw.diagramLabels)
+            ? raw.diagramLabels.map((l) => cleanQuizText(l)).filter(Boolean).slice(0, 4)
+            : [];
+          const values = Array.isArray(raw.diagramValues)
+            ? raw.diagramValues.map((v) => Number(v)).filter((n) => Number.isFinite(n)).slice(0, 5)
+            : [];
+          const equation = cleanQuizText(raw.equation);
+          visualPending.push({
+            q: qObj,
+            kind: aiVisualKind,
+            query,
+            caption,
+            labels,
+            values,
+            equation,
+          });
+        }
       }
     }
 
     if (visualPending.length > 0) {
-      emitProgress({
-        phase: "visuals",
-        batchIndex: currentBatchIdx + 1,
-        totalBatches,
-        generatedCount: questions.length,
-        targetCount,
-        duplicatesFiltered,
-        visualsAttached: visualsCount,
-        statusLabelAr: `جارٍ إرفاق المخططات التوضيحية للدفعة ${currentBatchIdx + 1}...`,
-        statusLabelEn: `Attaching educational diagrams for batch ${currentBatchIdx + 1}...`,
-        activeModels: Array.from(activeModels),
-      });
-
       await Promise.all(
         visualPending.slice(0, 4).map(async (vp) => {
           const asset = await resolveQuestionVisualAsset({
@@ -795,17 +765,181 @@ export async function generateTestYourselfQuiz(params: {
       );
     }
 
-    // Instant Start: launch the exam screen immediately once the first batch arrives!
-    const stillStreaming = questions.length < targetCount;
-    if (!firstBatchEmitted && questions.length > 0) {
-      firstBatchEmitted = true;
-      onFirstBatchReady?.(
-        buildSessionSnapshot(stillStreaming, stillStreaming ? "generating" : "done")
-      );
-    } else if (firstBatchEmitted) {
-      onSessionUpdate?.(
-        buildSessionSnapshot(stillStreaming, stillStreaming ? "generating" : "done")
-      );
+    return addedCount;
+  };
+
+  emitProgress({
+    phase: "preparing",
+    batchIndex: 0,
+    totalBatches,
+    waveIndex: 0,
+    totalWaves,
+    generatedCount: 0,
+    targetCount,
+    duplicatesFiltered: 0,
+    visualsAttached: 0,
+    percent: 4,
+    statusLabelAr: `جارٍ إطلاق التوليد المتوازي عبر 4 موديلات لتجهيز ${targetCount}/${targetCount} سؤالاً دفعة واحدة...`,
+    statusLabelEn: `Launching 4-model parallel burst to generate ${targetCount}/${targetCount} questions at once...`,
+    activeModels: [],
+  });
+
+  let nextGlobalBatchIdx = 0;
+  let waveCount = 0;
+  let consecutiveEmptyWaves = 0;
+  let lastErrorMessage = "";
+  const maxWaves = totalWaves + Math.min(8, Math.max(4, totalWaves * 2));
+
+  while (questions.length < targetCount && waveCount < maxWaves) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+    const remaining = targetCount - questions.length;
+    const waveSizes: number[] = [];
+    let planned = 0;
+    while (planned < remaining && waveSizes.length < MAX_CONCURRENCY) {
+      const left = remaining - planned;
+      const chunk = Math.min(PARALLEL_BATCH_SIZE, left);
+      // Add tiny dedup buffer on the final smaller chunk so wave completes exact count in one shot
+      const buffered =
+        planned + chunk >= remaining && chunk <= 13
+          ? Math.min(PARALLEL_BATCH_SIZE, chunk + 2)
+          : chunk;
+      waveSizes.push(buffered);
+      planned += chunk;
+    }
+
+    waveCount += 1;
+    const currentWaveNum = Math.min(waveCount, Math.max(totalWaves, waveCount));
+    const waveStartBatchIdx = nextGlobalBatchIdx;
+    const previousSnapshot = questions.map((q) => ({
+      question: q.question,
+      conceptTag: q.conceptTag,
+    }));
+
+    const plannedDisplayModels = waveSizes.map(
+      (_, i) => GROQ_PARALLEL_MODELS[(waveStartBatchIdx + i) % GROQ_PARALLEL_MODELS.length]
+    );
+    const waveModelsLabel = Array.from(
+      new Set(plannedDisplayModels.map((m) => m.split("/").pop() || m))
+    ).join(" · ");
+
+    emitProgress({
+      phase: "generating",
+      batchIndex: Math.min(totalBatches, waveStartBatchIdx + waveSizes.length),
+      totalBatches: Math.max(totalBatches, waveStartBatchIdx + waveSizes.length),
+      waveIndex: currentWaveNum,
+      totalWaves: Math.max(totalWaves, currentWaveNum),
+      generatedCount: questions.length,
+      targetCount,
+      duplicatesFiltered,
+      visualsAttached: visualsCount,
+      statusLabelAr: `موجة متوازية (${waveSizes.length} طلبات معاً): ${questions.length}/${targetCount} سؤالاً — ${waveModelsLabel}`,
+      statusLabelEn: `Parallel burst (${waveSizes.length} concurrent): ${questions.length}/${targetCount} ready — ${waveModelsLabel}`,
+      activeModels: Array.from(activeModels),
+    });
+
+    let waveAdded = 0;
+    let waveRateLimited = false;
+    let waveMaxRetryAfter = 0;
+
+    const tasks = waveSizes.map(async (needed, localIdx) => {
+      const globalBatchIdx = waveStartBatchIdx + localIdx;
+      const preferredModel =
+        GROQ_PARALLEL_MODELS[globalBatchIdx % GROQ_PARALLEL_MODELS.length];
+      const focusAngle = getFocusAngleForBatch(globalBatchIdx, isAr);
+
+      const res = await requestAiBatchFromServer({
+        blueprint,
+        needed,
+        batchIndex: globalBatchIdx,
+        totalBatches: Math.max(totalBatches, waveStartBatchIdx + waveSizes.length),
+        preferredModel,
+        focusAngle,
+        previousQuestions: previousSnapshot,
+        signal,
+      });
+
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+      if (res.ok && res.questions.length > 0) {
+        if (res.modelUsed) activeModels.add(res.modelUsed);
+        const added = await ingestQuestions(res.questions, globalBatchIdx + 1);
+        waveAdded += added;
+        emitProgress({
+          phase: "generating",
+          batchIndex: Math.min(
+            Math.max(totalBatches, waveStartBatchIdx + waveSizes.length),
+            globalBatchIdx + 1
+          ),
+          totalBatches: Math.max(totalBatches, waveStartBatchIdx + waveSizes.length),
+          waveIndex: currentWaveNum,
+          totalWaves: Math.max(totalWaves, currentWaveNum),
+          generatedCount: questions.length,
+          targetCount,
+          duplicatesFiltered,
+          visualsAttached: visualsCount,
+          statusLabelAr: `جارٍ تجميع الأسئلة الفريدة بالتوازي: ${questions.length}/${targetCount} جاهز`,
+          statusLabelEn: `Merging parallel batches: ${questions.length}/${targetCount} ready`,
+          activeModels: Array.from(activeModels),
+        });
+      } else {
+        if (res.status === 429) {
+          waveRateLimited = true;
+          waveMaxRetryAfter = Math.max(waveMaxRetryAfter, res.retryAfterSec ?? 12);
+        }
+        if (res.error) lastErrorMessage = res.error;
+      }
+
+      return res;
+    });
+
+    nextGlobalBatchIdx += waveSizes.length;
+    const settled = await Promise.allSettled(tasks);
+
+    // Propagate AbortError immediately if user cancelled
+    const abortRejection = settled.find(
+      (s): s is PromiseRejectedResult =>
+        s.status === "rejected" &&
+        s.reason instanceof Error &&
+        s.reason.name === "AbortError"
+    );
+    if (abortRejection || signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+
+    if (waveAdded === 0) {
+      consecutiveEmptyWaves += 1;
+      if (consecutiveEmptyWaves >= 4) break;
+
+      const waitSec = waveRateLimited
+        ? Math.min(35, Math.max(5, waveMaxRetryAfter || 10))
+        : Math.min(10, Math.max(3, waveMaxRetryAfter || 4));
+
+      await waitWithProgressCountdown({
+        seconds: waitSec,
+        baseProgress: {
+          batchIndex: Math.min(totalBatches, nextGlobalBatchIdx),
+          totalBatches: Math.max(totalBatches, nextGlobalBatchIdx),
+          waveIndex: currentWaveNum,
+          totalWaves: Math.max(totalWaves, currentWaveNum),
+          generatedCount: questions.length,
+          targetCount,
+          duplicatesFiltered,
+          visualsAttached: visualsCount,
+          percent: computePercent(questions.length),
+          activeModels: Array.from(activeModels),
+        },
+        reasonAr: waveRateLimited
+          ? "تهدئة مؤقتة قصيرة لحدود سرعة الموديلات ثم استكمال الدفعات المتوازية"
+          : "إعادة إطلاق الدفعة المتوازية لضمان اكتمال العدد الكامل بدقة",
+        reasonEn: waveRateLimited
+          ? "Short rate-limit cooldown before resuming parallel burst"
+          : "Retrying parallel wave to complete the exact question count",
+        signal,
+        onProgress,
+      });
+    } else {
+      consecutiveEmptyWaves = 0;
     }
   }
 
@@ -813,26 +947,6 @@ export async function generateTestYourselfQuiz(params: {
   questions.forEach((q, idx) => {
     q.index = idx + 1;
   });
-
-  // If the exam already launched via Instant Start, never throw and disrupt the student.
-  if (firstBatchEmitted && questions.length < targetCount) {
-    const pausedSnapshot = buildSessionSnapshot(false, "paused");
-    onSessionUpdate?.(pausedSnapshot);
-    emitProgress({
-      phase: "done",
-      batchIndex: totalBatches,
-      totalBatches,
-      generatedCount: questions.length,
-      targetCount,
-      duplicatesFiltered,
-      visualsAttached: visualsCount,
-      percent: 100,
-      statusLabelAr: `تم تحميل ${questions.length} من ${targetCount} سؤالاً جاهزاً للحل.`,
-      statusLabelEn: `Loaded ${questions.length} of ${targetCount} questions ready to solve.`,
-      activeModels: Array.from(activeModels),
-    });
-    return pausedSnapshot;
-  }
 
   if (questions.length < targetCount) {
     if (questions.length === 0) {
@@ -844,27 +958,26 @@ export async function generateTestYourselfQuiz(params: {
     }
     throw new Error(
       isAr
-        ? `تم توليد ${questions.length} من أصل ${targetCount} سؤالاً فقط بسبب ضغط مؤقت على مزود الذكاء الاصطناعي. لضمان دقة العدد 100% لم يتم خصم أي اختبار من رصيدك — يرجى إعادة المحاولة بعد لحظات.`
+        ? `تم توليد ${questions.length} من أصل ${targetCount} سؤالاً فقط بسبب ضغط مؤقت على مزود الذكاء الاصطناعي. لضمان دقة العدد الكامل لم يتم خصم أي اختبار من رصيدك — يرجى إعادة المحاولة بعد لحظات.`
         : `Only ${questions.length} of ${targetCount} unique questions were generated due to temporary AI rate limits. Zero quota was deducted — please retry shortly.`
     );
   }
 
-  const finalSnapshot = buildSessionSnapshot(false, "done");
-  if (firstBatchEmitted) {
-    onSessionUpdate?.(finalSnapshot);
-  }
+  const finalSnapshot = buildSessionSnapshot();
 
   emitProgress({
     phase: "done",
     batchIndex: totalBatches,
     totalBatches,
+    waveIndex: totalWaves,
+    totalWaves,
     generatedCount: questions.length,
     targetCount,
     duplicatesFiltered,
     visualsAttached: visualsCount,
     percent: 100,
-    statusLabelAr: `اكتمل توليد ${questions.length} سؤالاً فريداً بالذكاء الاصطناعي بنجاح!`,
-    statusLabelEn: `Successfully generated ${questions.length} unique AI questions!`,
+    statusLabelAr: `اكتمل توليد ${questions.length}/${targetCount} سؤالاً فريداً بالكامل — جارٍ فتح الامتحان!`,
+    statusLabelEn: `Completed all ${questions.length}/${targetCount} unique questions — launching exam!`,
     activeModels: Array.from(activeModels),
   });
 

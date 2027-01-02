@@ -387,9 +387,9 @@ export function TestYourselfModal({
       targetCount: blueprint.questionCount,
       duplicatesFiltered: 0,
       visualsAttached: 0,
-      percent: 5,
-      statusLabelAr: `جارٍ تجهيز أول ${Math.min(10, blueprint.questionCount)} أسئلة بسرعة فائقة لبدء الامتحان فوراً...`,
-      statusLabelEn: `Preparing the first ${Math.min(10, blueprint.questionCount)} questions for instant exam start...`,
+      percent: 4,
+      statusLabelAr: `جارٍ إطلاق التوليد المتوازي عبر 4 موديلات لتجهيز ${blueprint.questionCount}/${blueprint.questionCount} سؤالاً دفعة واحدة...`,
+      statusLabelEn: `Launching 4-model parallel burst to generate ${blueprint.questionCount}/${blueprint.questionCount} questions at once...`,
       activeModels: [],
     });
 
@@ -429,20 +429,10 @@ export function TestYourselfModal({
             setGenerationProgress(prog);
           }
         },
-        onFirstBatchReady: (firstSession) => {
-          if (ctrl.signal.aborted) return;
-          // Deduct weekly quota strictly once when the actual exam screen launches
-          deductQuotaOnce();
-          setActiveQuizSession(firstSession);
-          setIsGenerating(false);
-        },
-        onSessionUpdate: (updatedSession) => {
-          if (ctrl.signal.aborted) return;
-          setActiveQuizSession(updatedSession);
-        },
       });
       if (ctrl.signal.aborted) return;
 
+      // Deduct weekly quota strictly once when the FULL exam (e.g. 50/50 or 300/300) is ready
       deductQuotaOnce();
       setActiveQuizSession(finalSession);
       setIsGenerating(false);
@@ -1642,7 +1632,7 @@ export function TestYourselfModal({
         </div>
       </footer>
 
-      {/* Live Sequential Batch Generation Progress Overlay */}
+      {/* Live Multi-Model Parallel Burst Generation Progress Overlay */}
       {isGenerating && generationProgress && (
         <div
           role="dialog"
@@ -1658,7 +1648,9 @@ export function TestYourselfModal({
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-base sm:text-lg font-black text-[var(--text-primary)]">
-                    {isAr ? "جارٍ توليد الامتحان الذكي" : "Generating Your Smart Exam"}
+                    {isAr
+                      ? "توليد متوازي فائق السرعة"
+                      : "Multi-Model Parallel Burst"}
                   </h2>
                   <p className="text-xs text-[var(--text-secondary)] truncate">
                     {topic.trim()}
@@ -1675,8 +1667,8 @@ export function TestYourselfModal({
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span className="text-[var(--text-secondary)]">
+              <div className="flex items-center justify-between text-xs font-bold gap-2">
+                <span className="text-[var(--text-secondary)] truncate">
                   {isAr ? generationProgress.statusLabelAr : generationProgress.statusLabelEn}
                 </span>
                 <span className="font-mono text-emerald-500 shrink-0 ms-2">
@@ -1713,17 +1705,31 @@ export function TestYourselfModal({
                   {generationProgress.visualsAttached}
                 </div>
                 <div className="text-[10px] font-semibold text-[var(--text-muted)] mt-0.5">
-                  {isAr ? "صور ومخططات" : "Visuals"}
+                  {isAr ? "مخططات SVG وصور" : "SVG & Visuals"}
                 </div>
               </div>
             </div>
+
+            {generationProgress.activeModels.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {generationProgress.activeModels.slice(0, 6).map((modelName) => (
+                  <span
+                    key={modelName}
+                    dir="ltr"
+                    className="px-2 py-0.5 rounded-full bg-violet-500/12 border border-violet-500/30 text-[10px] font-mono font-bold text-violet-600 dark:text-violet-300"
+                  >
+                    {modelName}
+                  </span>
+                ))}
+              </div>
+            )}
 
             <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-200 flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>
                 {isAr
-                  ? "لا يتم خصم أي اختبار من حصتك الأسبوعية إلا بعد اكتمال التوليد وبدء الامتحان فعلياً."
-                  : "Weekly quota is only deducted once the exam successfully starts."}
+                  ? "سيفتح الامتحان بالعدد الكامل فور اكتمال جميع الدفعات المتوازية — ولا يُخصم رصيد إلا بعد الجاهزية التامة."
+                  : "The exam launches with the full count once all parallel batches finish — quota is deducted only when ready."}
               </span>
             </div>
 
