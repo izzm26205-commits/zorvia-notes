@@ -369,7 +369,10 @@ function attemptFixMalformedKeys(raw: string): string {
 
 function normalizeParsedQuestion(rawObj: Record<string, unknown>): RawAiQuestion {
   const question = rawObj.question ?? rawObj.q;
-  const options = rawObj.options ?? rawObj.o;
+  const rawOptions = rawObj.options ?? rawObj.o;
+  const options = Array.isArray(rawOptions) && rawOptions.length > 4
+    ? rawOptions.map((o) => String(o ?? "").trim()).filter(Boolean)
+    : rawOptions;
   const correctIndex = rawObj.correctIndex ?? rawObj.a ?? rawObj.answerIndex;
   const explanation = rawObj.explanation ?? rawObj.e;
   const scientificRule = rawObj.scientificRule ?? rawObj.r ?? rawObj.rule;
@@ -396,6 +399,58 @@ function normalizeParsedQuestion(rawObj: Record<string, unknown>): RawAiQuestion
   };
 }
 
+function hasQuestionField(obj: Record<string, unknown>): boolean {
+  const q = obj.question ?? obj.q;
+  return typeof q === "string" && q.trim().length > 0;
+}
+
+function hasContinuationField(obj: Record<string, unknown>): boolean {
+  return (
+    obj.correctIndex !== undefined ||
+    obj.a !== undefined ||
+    obj.answerIndex !== undefined ||
+    obj.explanation !== undefined ||
+    obj.e !== undefined ||
+    obj.scientificRule !== undefined ||
+    obj.r !== undefined ||
+    obj.rule !== undefined ||
+    obj.wrongOptionNotes !== undefined ||
+    obj.w !== undefined ||
+    obj.briefConfirmation !== undefined ||
+    obj.b !== undefined ||
+    obj.conceptTag !== undefined ||
+    obj.c !== undefined ||
+    obj.tag !== undefined
+  );
+}
+
+/**
+ * Some free models (e.g. nemotron) occasionally close the question object right after "o"
+ * and emit the answer/explanation in the very next object:
+ *   {"q":"...","o":[...]}, {"a":1,"e":"...","r":"...","c":"..."}
+ * Merge consecutive continuation objects back into their parent question object.
+ */
+function mergeSplitQuestionObjects(
+  objs: Array<Record<string, unknown>>
+): Array<Record<string, unknown>> {
+  const merged: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < objs.length; i += 1) {
+    const current = { ...objs[i] };
+    if (hasQuestionField(current)) {
+      while (
+        i + 1 < objs.length &&
+        !hasQuestionField(objs[i + 1]) &&
+        hasContinuationField(objs[i + 1])
+      ) {
+        Object.assign(current, objs[i + 1]);
+        i += 1;
+      }
+    }
+    merged.push(current);
+  }
+  return merged;
+}
+
 function extractQuestionsArray(raw: string): RawAiQuestion[] {
   const cleaned = stripThinkingAndFences(raw);
   if (!cleaned) return [];
@@ -413,9 +468,10 @@ function extractQuestionsArray(raw: string): RawAiQuestion[] {
       else if (Array.isArray(rec.quiz)) arr = rec.quiz;
     }
     if (!arr) return null;
-    return arr
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-      .map(normalizeParsedQuestion);
+    const objects = arr.filter(
+      (item): item is Record<string, unknown> => Boolean(item && typeof item === "object")
+    );
+    return mergeSplitQuestionObjects(objects).map(normalizeParsedQuestion);
   };
 
   for (const cand of candidates) {
@@ -916,6 +972,7 @@ Return JSON only:
 - مستوى الصعوبة: ${diffMeta.labelAr}.
 - وزّع الإجابة الصحيحة "a" (رقم صحيح من 0 إلى 3) بالتساوي بين 0 و1 و2 و3.
 - اكتب المعادلات بـ Unicode نظيف (مثل H₂O، Cu²⁺، SO₄²⁻، E°، →) بدون LaTeX.
+- ضع جميع مفاتيح السؤال ("q","o","a","e","r","c") داخل كائن واحد {...} فقط ولا تفصلها في كائنين، وضع 4 خيارات غير فارغة بالضبط داخل "o".
 - تأكد من إغلاق مصفوفة "o" بقوس واحد "]" فقط ثم ","a": ثم الرقم.${electroGuide ? `\n${electroGuide}` : ""}`
     : `You are an expert professor in Egyptian, Arab, and university curricula. Return ONLY a valid JSON object matching this exact compact schema (no markdown, no extra text):
 {"questions":[{"q":"Direct exam question","o":["opt0","opt1","opt2","opt3"],"a":0,"e":"Detailed explanation of why the correct option is right and why the others are wrong","r":"Core scientific rule or formula","c":"Lesson tag"}]}
@@ -924,6 +981,7 @@ Strict rules:
 - Never use boilerplate fill-in-the-blank intros or off-topic pop culture.
 - Difficulty: ${diffMeta.labelEn}.
 - Vary integer "a" across 0, 1, 2, 3.
+- Keep ALL keys ("q","o","a","e","r","c") inside ONE {...} object per question with exactly 4 non-empty strings in "o".
 - Close array "o" with ONE "]" only before ,"a":.${electroGuide ? `\n${electroGuide}` : ""}`;
 
   const pollUserPrompt = isAr

@@ -640,6 +640,7 @@ export async function generateTestYourselfQuiz(params: {
       }
 
       const safeIdx = parseCorrectIndex(raw.correctIndex);
+      if (safeIdx === null) continue;
       const cleanedWrongNotes = Array.isArray(raw.wrongOptionNotes)
         ? raw.wrongOptionNotes.map((n) => cleanQuizText(n))
         : undefined;
