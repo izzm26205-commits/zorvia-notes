@@ -14,6 +14,7 @@ import {
   prunePdfPageBitmapCache,
   prunePdfPageProxies,
   renderPdfPageToCanvas,
+  runThumbnailRenderTask,
   storePdfPageBitmap,
 } from "@/lib/pdf/pdfEngine";
 import {
@@ -84,14 +85,34 @@ export const PdfPageRenderLayer = React.memo(function PdfPageRenderLayer({
   }, [onPageDimensionsDetected]);
 
   // Debounce zoom re-rasterization so active pinch/wheel runs at 60fps via GPU CSS transform,
-  // then re-renders at razor-sharp resolution matching the new zoom level (up to 4.5x)
+  // then re-renders at razor-sharp resolution matching the new zoom level (up to 3.5x)
   useEffect(() => {
-    const quantized = Math.max(0.75, Math.min(4.5, Math.round(zoom * 4) / 4));
+    const quantized = Math.max(0.75, Math.min(3.5, Math.round(zoom * 4) / 4));
     const timer = setTimeout(() => {
       setSettledZoom((prev) => (Math.abs(prev - quantized) >= 0.1 ? quantized : prev));
-    }, 140);
+    }, 160);
     return () => clearTimeout(timer);
   }, [zoom]);
+
+  // Explicitly free visible canvas backing RAM when unmounting or switching PDF document
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    return () => {
+      const task = renderTaskRef.current;
+      if (task) {
+        renderTaskRef.current = null;
+        try {
+          task.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+  }, [page.pdfDocId]);
 
   // Step 1: Load PDF document handle lazily (cached in memory per pdfDocId)
   useEffect(() => {
@@ -170,9 +191,9 @@ export const PdfPageRenderLayer = React.memo(function PdfPageRenderLayer({
     const rotation = page.pdfRotation ?? 0;
     const dpr =
       typeof window !== "undefined"
-        ? Math.min(2.5, Math.max(1, window.devicePixelRatio || 1))
+        ? Math.min(2, Math.max(1, window.devicePixelRatio || 1))
         : 1;
-    const scaleMultiplier = Math.max(1.25, Math.min(4.5, dpr * settledZoom));
+    const scaleMultiplier = Math.max(1, Math.min(3.5, dpr * settledZoom));
 
     const neighbors = adjacentKey
       ? adjacentKey
@@ -529,90 +550,152 @@ export const PdfPageRenderLayer = React.memo(function PdfPageRenderLayer({
 });
 
 /**
- * Lazy-rendered thumbnail background for PDF pages inside sidebar & grid overview.
- * Uses IntersectionObserver so 100+ page documents stay lightweight and never stall.
+ * Strictly lazy-rendered thumbnail background for PDF pages inside sidebar & grid overview.
+ * Uses continuous IntersectionObserver so 600+ page PDFs only keep visible thumbnails
+ * allocated in RAM; offscreen canvases are immediately cleared (width = 0, height = 0).
  */
-export function PdfPageThumbnailBg({ page }: { page: PageRecord }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [visible, setVisible] = useState(
-    () => typeof IntersectionObserver === "undefined"
-  );
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || visible || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setVisible(true);
-          io.disconnect();
-        }
-      },
-      { rootMargin: "120px" }
+export const PdfPageThumbnailBg = React.memo(
+  function PdfPageThumbnailBg({
+    page,
+    scrollRootRef,
+  }: {
+    page: PageRecord;
+    scrollRootRef?: React.RefObject<HTMLDivElement | null>;
+  }) {
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const [visible, setVisible] = useState(
+      () => typeof IntersectionObserver === "undefined"
     );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [visible]);
+    const [failed, setFailed] = useState(false);
 
-  useEffect(() => {
-    if (!visible || !page.pdfDocId || !page.pdfSourcePageNumber || !canvasRef.current) return;
-    let cancelled = false;
-    let activeTask: RenderTask | null = null;
+    useEffect(() => {
+      const el = containerRef.current;
+      if (!el || typeof IntersectionObserver === "undefined") return;
+      const io = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          setVisible((prev) =>
+            prev === entry.isIntersecting ? prev : entry.isIntersecting
+          );
+        },
+        {
+          root: scrollRootRef?.current ?? null,
+          rootMargin: "140px 0px",
+          threshold: 0,
+        }
+      );
+      io.observe(el);
+      return () => io.disconnect();
+    }, [scrollRootRef]);
 
-    getPdfDocumentById(page.pdfDocId)
-      .then(({ doc }) => {
-        if (cancelled || !canvasRef.current) return;
-        return renderPdfPageToCanvas({
-          pdfDoc: doc,
-          sourcePageNumber: page.pdfSourcePageNumber!,
-          canvas: canvasRef.current,
-          logicalWidth: 160,
-          logicalHeight: Math.round((page.height / Math.max(1, page.width)) * 160),
-          scaleMultiplier: 1,
-          rotation: page.pdfRotation ?? 0,
-          maxDim: 220,
-          maxPixels: 80_000,
-          onTaskCreated: (task) => {
-            activeTask = task;
-          },
-          isCancelled: () => cancelled,
-        });
-      })
-      .catch(() => {
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!visible || !page.pdfDocId || !page.pdfSourcePageNumber || !canvas) {
+        if (canvas && (canvas.width !== 0 || canvas.height !== 0)) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+        return;
+      }
+
+      let cancelled = false;
+      let activeTask: RenderTask | null = null;
+      const pdfDocId = page.pdfDocId;
+      const sourcePageNumber = page.pdfSourcePageNumber;
+      const logicalHeight = Math.max(
+        40,
+        Math.round((page.height / Math.max(1, page.width)) * 120)
+      );
+
+      runThumbnailRenderTask(
+        async () => {
+          const { doc } = await getPdfDocumentById(pdfDocId);
+          if (cancelled || !canvasRef.current) return;
+          await renderPdfPageToCanvas({
+            pdfDoc: doc,
+            pdfDocId,
+            sourcePageNumber,
+            canvas: canvasRef.current,
+            logicalWidth: 120,
+            logicalHeight,
+            scaleMultiplier: 1,
+            rotation: page.pdfRotation ?? 0,
+            maxDim: 160,
+            maxPixels: 45_000,
+            isThumbnail: true,
+            onTaskCreated: (task) => {
+              activeTask = task;
+            },
+            isCancelled: () => cancelled,
+          });
+        },
+        () => cancelled
+      ).catch(() => {
         if (!cancelled) setFailed(true);
       });
 
-    const canvas = canvasRef.current;
-    return () => {
-      cancelled = true;
-      if (activeTask) {
-        try {
-          activeTask.cancel();
-        } catch {
-          // ignore
+      return () => {
+        cancelled = true;
+        if (activeTask) {
+          try {
+            activeTask.cancel();
+          } catch {
+            // ignore
+          }
         }
-      }
-      if (canvas) {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
-    };
-  }, [visible, page.pdfDocId, page.pdfSourcePageNumber, page.pdfRotation, page.width, page.height]);
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      };
+    }, [
+      visible,
+      page.pdfDocId,
+      page.pdfSourcePageNumber,
+      page.pdfRotation,
+      page.width,
+      page.height,
+    ]);
 
-  return (
-    <div ref={containerRef} className="absolute inset-0 z-[1] bg-white overflow-hidden">
-      {page.pdfDocId && !failed ? (
-        <canvas ref={canvasRef} className="w-full h-full object-fill block" />
-      ) : page.pdfBackgroundDataUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={page.pdfBackgroundDataUrl} alt="" className="w-full h-full object-fill block" />
-      ) : (
-        <div className="w-full h-full flex items-center justify-center text-[9px] font-bold text-slate-400">
-          PDF {page.pdfSourcePageNumber ?? page.pageNumber}
-        </div>
-      )}
-    </div>
-  );
-}
+    return (
+      <div
+        ref={containerRef}
+        className="absolute inset-0 z-[1] bg-white overflow-hidden"
+      >
+        {page.pdfDocId && !failed ? (
+          visible ? (
+            <canvas ref={canvasRef} className="w-full h-full object-fill block" />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center bg-slate-100 text-[9px] font-mono font-bold text-slate-400">
+              {page.pdfSourcePageNumber ?? page.pageNumber}
+            </div>
+          )
+        ) : page.pdfBackgroundDataUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={page.pdfBackgroundDataUrl}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            className="w-full h-full object-fill block"
+          />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center text-[9px] font-bold text-slate-400">
+            PDF {page.pdfSourcePageNumber ?? page.pageNumber}
+          </div>
+        )}
+      </div>
+    );
+  },
+  (prev, next) =>
+    prev.scrollRootRef === next.scrollRootRef &&
+    prev.page.id === next.page.id &&
+    prev.page.pdfDocId === next.page.pdfDocId &&
+    prev.page.pdfSourcePageNumber === next.page.pdfSourcePageNumber &&
+    prev.page.pdfRotation === next.page.pdfRotation &&
+    prev.page.width === next.page.width &&
+    prev.page.height === next.page.height &&
+    prev.page.pdfBackgroundDataUrl === next.page.pdfBackgroundDataUrl
+);

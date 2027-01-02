@@ -595,9 +595,49 @@ export interface RenderPdfPageOptions {
   rotation?: number;
   maxDim?: number;
   maxPixels?: number;
+  isThumbnail?: boolean;
   onTaskCreated?: (task: RenderTask | null) => void;
   onPageDimensions?: (logicalWidth: number, logicalHeight: number, orientation: PageOrientation) => void;
   isCancelled?: () => boolean;
+}
+
+// Lightweight semaphore capping concurrent PDF.js thumbnail renders (keeps 600-page scrolling silky)
+const MAX_CONCURRENT_THUMB_RENDERS = 2;
+let activeThumbRenders = 0;
+const thumbRenderQueue: Array<() => void> = [];
+
+function drainThumbQueue() {
+  while (activeThumbRenders < MAX_CONCURRENT_THUMB_RENDERS && thumbRenderQueue.length > 0) {
+    const next = thumbRenderQueue.shift();
+    next?.();
+  }
+}
+
+export function runThumbnailRenderTask<T>(
+  work: () => Promise<T>,
+  isCancelled?: () => boolean
+): Promise<T | null> {
+  return new Promise<T | null>((resolve, reject) => {
+    const run = () => {
+      if (isCancelled?.()) {
+        resolve(null);
+        drainThumbQueue();
+        return;
+      }
+      activeThumbRenders += 1;
+      work()
+        .then(resolve, reject)
+        .finally(() => {
+          activeThumbRenders = Math.max(0, activeThumbRenders - 1);
+          drainThumbQueue();
+        });
+    };
+    if (activeThumbRenders < MAX_CONCURRENT_THUMB_RENDERS) {
+      run();
+    } else {
+      thumbRenderQueue.push(run);
+    }
+  });
 }
 
 export async function renderPdfPageToCanvas(
@@ -614,6 +654,7 @@ export async function renderPdfPageToCanvas(
     rotation = 0,
     maxDim = MAX_CANVAS_DIM,
     maxPixels = MAX_CANVAS_PIXELS,
+    isThumbnail = false,
     onTaskCreated,
     onPageDimensions,
     isCancelled,
@@ -621,17 +662,31 @@ export async function renderPdfPageToCanvas(
 
   const safePageNum = Math.max(1, Math.min(pdfDoc.numPages, Math.round(sourcePageNumber)));
   let page: PDFPageProxy;
+  const alreadyTracked = Boolean(
+    pdfDocId && activePageProxyMap.get(pdfDocId)?.has(safePageNum)
+  );
   try {
     page = await pdfDoc.getPage(safePageNum);
-    if (pdfDocId) {
+    if (pdfDocId && !isThumbnail) {
       registerPdfPageProxy(pdfDocId, safePageNum, page);
     }
   } catch (err) {
     throw classifyPdfError(err);
   }
 
+  const cleanupUntrackedThumbProxy = () => {
+    if (isThumbnail && !alreadyTracked) {
+      try {
+        page.cleanup();
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  };
+
   if (isCancelled?.()) {
     onTaskCreated?.(null);
+    cleanupUntrackedThumbProxy();
     return { status: "cancelled", width: 0, height: 0 };
   }
 
@@ -684,6 +739,7 @@ export async function renderPdfPageToCanvas(
     throw classified;
   } finally {
     onTaskCreated?.(null);
+    cleanupUntrackedThumbProxy();
   }
 }
 

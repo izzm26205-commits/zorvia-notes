@@ -11,7 +11,7 @@ interface PageStrokeThumbnailProps {
   isDarkPaper: boolean;
 }
 
-export function PageStrokeThumbnail({
+export const PageStrokeThumbnail = React.memo(function PageStrokeThumbnail({
   strokes,
   logicalWidth,
   logicalHeight,
@@ -22,14 +22,19 @@ export function PageStrokeThumbnail({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (strokes.length === 0) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return;
+    }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const thumbW = 160;
-    const thumbH = Math.round((logicalHeight / logicalWidth) * thumbW);
+    const thumbW = 140;
+    const thumbH = Math.max(1, Math.round((logicalHeight / Math.max(1, logicalWidth)) * thumbW));
     canvas.width = thumbW;
     canvas.height = thumbH;
-    const scale = thumbW / logicalWidth;
+    const scale = thumbW / Math.max(1, logicalWidth);
 
     renderStrokesToCanvas(
       ctx,
@@ -39,6 +44,11 @@ export function PageStrokeThumbnail({
       scale,
       isDarkPaper
     );
+
+    return () => {
+      canvas.width = 0;
+      canvas.height = 0;
+    };
   }, [strokes, logicalWidth, logicalHeight, isDarkPaper]);
 
   if (strokes.length === 0) return null;
@@ -50,4 +60,4 @@ export function PageStrokeThumbnail({
       className="absolute inset-0 w-full h-full pointer-events-none z-[5]"
     />
   );
-}
+});

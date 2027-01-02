@@ -89,8 +89,9 @@ const PINCH_ZOOM_DELTA_THRESHOLD_PX = 18;
 const STYLUS_RECENCY_MS = 15000;
 const TWO_FINGER_MIN_SEP_PX = 16;
 const HAND_CLUSTER_MIN_CONTACTS = 3;
-const PALM_REJECTION_WINDOW_MS = 420;
-const PEN_HOVER_PALM_WINDOW_MS = 320;
+const PALM_REJECTION_WINDOW_MS = 850;
+const PEN_HOVER_PALM_WINDOW_MS = 600;
+const FINE_FINGER_MAX_CONTACT_PX = 28;
 const STALE_DRAW_LOCK_MS = 1200;
 const MAX_STEP_DISTANCE_PX = 80;
 const SPIKE_FRAME_WINDOW_MS = 120;
@@ -474,12 +475,13 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
     if (!targetCtx) return;
     const dpr = cachedDprRef.current;
     const p = propsRef.current;
+    const safeZoom = Number.isFinite(p.zoom) && p.zoom > 0 ? p.zoom : 1;
     targetCtx.save();
     targetCtx.setTransform(
-      dpr * p.zoom,
+      dpr * safeZoom,
       0,
       0,
-      dpr * p.zoom,
+      dpr * safeZoom,
       dpr * p.panX,
       dpr * p.panY
     );
@@ -618,16 +620,17 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
 
       const dpr = cachedDprRef.current;
       const p = propsRef.current;
+      const safeZoom = Number.isFinite(p.zoom) && p.zoom > 0 ? p.zoom : 1;
 
       applyLiveLayerStyle(stroke);
       clearPredictedCanvasSync();
       liveCtx.setTransform(1, 0, 0, 1, 0, 0);
       liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
       liveCtx.setTransform(
-        dpr * p.zoom,
+        dpr * safeZoom,
         0,
         0,
-        dpr * p.zoom,
+        dpr * safeZoom,
         dpr * p.panX,
         dpr * p.panY
       );
@@ -668,25 +671,18 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       const pts = stroke.points;
       const brush = getBrushById(stroke.brushId);
       let lastR = renderLiveDot(liveCtx, stroke, pts[0]);
-      let lastMid = pts[0];
       let emaSpeed = 0;
       for (let i = 1; i < pts.length; i++) {
         const prev = pts[i - 1];
         const curr = pts[i];
-        const midCurr: StrokePoint = {
-          ...curr,
-          x: (prev.x + curr.x) * 0.5,
-          y: (prev.y + curr.y) * 0.5,
-        };
-        const segDist = Math.hypot(midCurr.x - lastMid.x, midCurr.y - lastMid.y);
+        const segDist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
         const segDt = Math.max(1, curr.timestamp - prev.timestamp);
         const instSpeed = segDist / segDt;
         emaSpeed = i === 1 ? instSpeed : emaSpeed * 0.72 + instSpeed * 0.28;
         const targetR = computeSmoothInkRadius(stroke.width, stroke, brush, curr, emaSpeed, 1);
-        lastR = renderLiveSegment(liveCtx, stroke, lastMid, prev, midCurr, lastR, targetR);
-        lastMid = midCurr;
+        lastR = renderLiveSegment(liveCtx, stroke, prev, curr, curr, lastR, targetR);
       }
-      liveMidRef.current = lastMid;
+      liveMidRef.current = pts[pts.length - 1];
       liveLastRadiusRef.current = lastR;
       liveSpeedRef.current = emaSpeed;
     } else {
@@ -834,7 +830,13 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       }
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    window.addEventListener("resize", refreshCachedRect, { passive: true });
+    window.addEventListener("scroll", refreshCachedRect, { passive: true, capture: true });
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", refreshCachedRect);
+      window.removeEventListener("scroll", refreshCachedRect, true);
+    };
   }, [
     computeDpr,
     drawLiveStrokeSync,
@@ -930,23 +932,18 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       const prevPt = !ignoreBounds
         ? activeStrokeRef.current?.points[activeStrokeRef.current.points.length - 1]
         : undefined;
-      let sx = x;
-      let sy = y;
       if (prevPt) {
         const d = Math.hypot(x - prevPt.x, y - prevPt.y);
-        if (d < 0.08 && Math.abs(performance.now() - prevPt.timestamp) < 1.5) return null;
-        if (d < 0.85) {
-          sx = prevPt.x + (x - prevPt.x) * 0.72;
-          sy = prevPt.y + (y - prevPt.y) * 0.72;
-        }
+        const dupThreshold = Math.min(0.15, 0.12 / Math.max(0.25, safeZoom));
+        if (d < dupThreshold && Math.abs(performance.now() - prevPt.timestamp) < 1.2) return null;
       }
       const rawPressure =
         isPen && typeof e.pressure === "number" && e.pressure > 0
           ? Math.pow(e.pressure, 0.92)
           : 0.52;
       return {
-        x: sx,
-        y: sy,
+        x,
+        y,
         pressure: Math.max(0.06, Math.min(1, rawPressure)),
         tiltX: isPen ? (e.tiltX ?? 0) : 0,
         tiltY: isPen ? (e.tiltY ?? 0) : 0,
@@ -998,12 +995,11 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       );
 
       let prevPt = pts[pts.length - 1];
-      let lastMid = liveMidRef.current ?? prevPt;
       let prevR = liveLastRadiusRef.current;
       let prevClientX = native.clientX;
       let prevClientY = native.clientY;
       let drewAny = false;
-      const maxPred = Math.min(3, predicted.length);
+      const maxPred = Math.min(2, predicted.length);
       for (let i = 0; i < maxPred; i++) {
         const pev = predicted[i];
         if (!pev || !isValidCanvasClientEvent(pev)) continue;
@@ -1031,23 +1027,16 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
         const predPt = toWorldPointFast(pev, false, true);
         if (!predPt) continue;
         const predDist = Math.hypot(predPt.x - prevPt.x, predPt.y - prevPt.y);
-        if (predDist > maxPredWorld || predDist < 0.4 / Math.max(0.5, safeZoom)) {
+        if (predDist > maxPredWorld || predDist < 0.3 / Math.max(0.25, safeZoom)) {
           continue;
         }
-        const mid: StrokePoint = {
-          ...predPt,
-          x: (prevPt.x + predPt.x) * 0.5,
-          y: (prevPt.y + predPt.y) * 0.5,
-        };
-        prevR = renderLiveSegment(predCtx, stroke, lastMid, prevPt, mid, prevR, prevR);
-        lastMid = mid;
+        prevR = renderLiveSegment(predCtx, stroke, prevPt, predPt, predPt, prevR, prevR);
         prevPt = predPt;
         prevClientX = pev.clientX;
         prevClientY = pev.clientY;
         drewAny = true;
       }
       if (drewAny) {
-        renderLiveSegment(predCtx, stroke, lastMid, prevPt, prevPt, prevR, prevR);
         predDirtyRef.current = true;
       }
     },
@@ -1483,11 +1472,22 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
         return;
       }
 
-      // EXACTLY 2 FINGERS = PINCH-TO-ZOOM & TWO-FINGER PAN (only when NOT palm/hand erasing!)
-      if (count === 2) {
+      const penActiveOrRecent =
+        stylusDownRef.current ||
+        (lastPenTimestampRef.current > 0 &&
+          nowMs - lastPenTimestampRef.current < PALM_REJECTION_WINDOW_MS) ||
+        (lastPenHoverTimestampRef.current > 0 &&
+          nowMs - lastPenHoverTimestampRef.current < PEN_HOVER_PALM_WINDOW_MS);
+
+      // EXACTLY 2 FINGERS = PINCH-TO-ZOOM & TWO-FINGER PAN (only when NOT palm/hand erasing
+      // AND NOT writing/hovering with the stylus, AND both touches are fine fingertips — never a resting palm!)
+      if (count === 2 && !penActiveOrRecent) {
         const pts = Array.from(touchPointersRef.current.values());
         const sep = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        if (sep > TWO_FINGER_MIN_SEP_PX || twoFingerGestureActiveRef.current) {
+        const bothFineFingers =
+          pts[0].contactSize <= FINE_FINGER_MAX_CONTACT_PX &&
+          pts[1].contactSize <= FINE_FINGER_MAX_CONTACT_PX;
+        if (bothFineFingers && (sep > TWO_FINGER_MIN_SEP_PX || twoFingerGestureActiveRef.current)) {
           e.preventDefault();
           twoFingerGestureActiveRef.current = true;
           cancelActiveDrawForGesture();
@@ -1773,12 +1773,22 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
         return;
       }
 
-      // 2-FINGER PINCH-TO-ZOOM & TWO-FINGER PAN (only when NOT erasing!)
-      if (count === 2 && activeEraseKindRef.current === "none") {
+      const penActiveOrRecent =
+        stylusDownRef.current ||
+        (lastPenTimestampRef.current > 0 &&
+          nowMs - lastPenTimestampRef.current < PALM_REJECTION_WINDOW_MS) ||
+        (lastPenHoverTimestampRef.current > 0 &&
+          nowMs - lastPenHoverTimestampRef.current < PEN_HOVER_PALM_WINDOW_MS);
+
+      // 2-FINGER PINCH-TO-ZOOM & TWO-FINGER PAN (only when NOT erasing & NOT writing/hovering with pen!)
+      if (count === 2 && activeEraseKindRef.current === "none" && !penActiveOrRecent) {
         const pts = Array.from(touchPointersRef.current.values());
         const sep = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const bothFineFingers =
+          pts[0].contactSize <= FINE_FINGER_MAX_CONTACT_PX &&
+          pts[1].contactSize <= FINE_FINGER_MAX_CONTACT_PX;
 
-        if (sep > TWO_FINGER_MIN_SEP_PX || twoFingerGestureActiveRef.current) {
+        if (bothFineFingers && (sep > TWO_FINGER_MIN_SEP_PX || twoFingerGestureActiveRef.current)) {
           e.preventDefault();
           if (!twoFingerGestureActiveRef.current) {
             twoFingerGestureActiveRef.current = true;
@@ -1960,7 +1970,7 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
       }
       const brush = getBrushById(stroke.brushId);
       const stab = p.brushStabilization;
-      const minStepWorld = 0.55 / Math.max(0.5, safeZoom);
+      const minStepWorld = Math.max(0.08, 0.35 / Math.max(0.25, safeZoom));
       let hadRejectedSpike = false;
 
       for (let i = 0; i < events.length; i++) {
@@ -2062,17 +2072,12 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
         lastRawScreenPtRef.current = { x: ev.clientX, y: ev.clientY, t: nowMs };
         if (dist < minStepWorld) continue;
 
-        const nextPt = smoothNextPoint(prev, rawPt, stab);
+        const prevPrev = pts.length >= 2 ? pts[pts.length - 2] : undefined;
+        const nextPt = smoothNextPoint(prev, rawPt, stab, prevPrev);
         pts.push(nextPt);
 
         if (liveCtx) {
-          const fromPt = liveMidRef.current ?? prev;
-          const midCurr: StrokePoint = {
-            ...nextPt,
-            x: (prev.x + nextPt.x) * 0.5,
-            y: (prev.y + nextPt.y) * 0.5,
-          };
-          const segDist = Math.hypot(midCurr.x - fromPt.x, midCurr.y - fromPt.y);
+          const segDist = Math.hypot(nextPt.x - prev.x, nextPt.y - prev.y);
           const segDt = Math.max(1, nextPt.timestamp - prev.timestamp);
           const instSpeed = segDist / segDt;
           const emaSpeed =
@@ -2090,13 +2095,13 @@ export const CanvasDrawingLayer = React.memo(function CanvasDrawingLayer({
           liveLastRadiusRef.current = renderLiveSegment(
             liveCtx,
             stroke,
-            fromPt,
             prev,
-            midCurr,
+            nextPt,
+            nextPt,
             fromR,
             targetR
           );
-          liveMidRef.current = midCurr;
+          liveMidRef.current = nextPt;
         }
       }
 

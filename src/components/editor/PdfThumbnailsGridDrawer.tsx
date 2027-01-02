@@ -40,15 +40,120 @@ function isPdfPage(page: PageRecord): boolean {
   );
 }
 
+interface PdfThumbnailCardProps {
+  page: PageRecord;
+  isActive: boolean;
+  thumbStrokes: StrokeRecord[];
+  scrollRootRef: React.RefObject<HTMLDivElement | null>;
+  activeCardRef: React.RefObject<HTMLButtonElement | null>;
+  onSelect: (pageId: string) => void;
+}
+
+const PdfThumbnailCard = React.memo(function PdfThumbnailCard({
+  page,
+  isActive,
+  thumbStrokes,
+  scrollRootRef,
+  activeCardRef,
+  onSelect,
+}: PdfThumbnailCardProps) {
+  const pageIsPdf = isPdfPage(page);
+  const realPdfPageNum = page.pdfSourcePageNumber ?? page.pageNumber;
+  const fallback = getPageDimensions(page.orientation ?? "portrait");
+  const thumbW = page.width || fallback.width;
+  const thumbH = page.height || fallback.height;
+  const isPortrait = thumbH >= thumbW;
+
+  return (
+    <button
+      ref={isActive ? activeCardRef : undefined}
+      type="button"
+      data-testid={`pdf-thumbnail-item-${realPdfPageNum}`}
+      aria-current={isActive ? "page" : undefined}
+      onClick={() => onSelect(page.id)}
+      style={{
+        contentVisibility: "auto",
+        containIntrinsicSize: "190px",
+      }}
+      className={`group flex flex-col items-center gap-1.5 rounded-2xl p-2 border text-center cursor-pointer transition-all active:scale-[0.98] ${
+        isActive
+          ? "border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/45 shadow-lg"
+          : "border-[var(--border-subtle)] bg-[var(--bg-input)]/70 hover:border-amber-400/60 hover:bg-amber-500/5"
+      }`}
+    >
+      <div className="w-full relative rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-white shadow-sm">
+        <div
+          className={`w-full relative ${
+            isPortrait ? "aspect-[3/4]" : "aspect-[4/3]"
+          }`}
+        >
+          {pageIsPdf ? (
+            <div className="w-full h-full relative bg-white overflow-hidden">
+              <PdfPageThumbnailBg page={page} scrollRootRef={scrollRootRef} />
+              <PageStrokeThumbnail
+                strokes={thumbStrokes}
+                logicalWidth={thumbW}
+                logicalHeight={thumbH}
+                isDarkPaper={false}
+              />
+            </div>
+          ) : (
+            <PaperTemplateSurface
+              templateId={page.templateId}
+              backgroundColor={page.backgroundColor}
+              spacingMm={page.paperSpacingMm}
+              lineOpacity={page.paperLineOpacity}
+              mini
+              className="w-full h-full"
+            >
+              <PageStrokeThumbnail
+                strokes={thumbStrokes}
+                logicalWidth={thumbW}
+                logicalHeight={thumbH}
+                isDarkPaper={isDarkPaperColor(page.backgroundColor)}
+              />
+            </PaperTemplateSurface>
+          )}
+        </div>
+
+        {!pageIsPdf && (
+          <span className="absolute top-1 start-1 z-10 px-1.5 py-0.5 rounded-full text-[8px] font-black bg-violet-600/90 text-white shadow">
+            جانبية
+          </span>
+        )}
+
+        {page.isBookmarked && (
+          <span className="absolute top-1 end-1 z-10 w-4 h-4 rounded-full bg-amber-500 text-white flex items-center justify-center shadow">
+            <Bookmark className="w-2.5 h-2.5 fill-white" />
+          </span>
+        )}
+      </div>
+
+      <div
+        data-testid={`pdf-thumbnail-label-${realPdfPageNum}`}
+        className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-black tabular-nums leading-tight ${
+          isActive
+            ? "bg-amber-500 text-slate-950 shadow-sm"
+            : "text-[var(--text-primary)] group-hover:text-amber-500"
+        }`}
+      >
+        {pageIsPdf ? realPdfPageNum : `ص ${page.pageNumber}`}
+      </div>
+    </button>
+  );
+});
+
+const EMPTY_STROKES: StrokeRecord[] = [];
+
 /**
  * Samsung-Notes-inspired PDF Page Thumbnails Grid Drawer.
  * - Shows ALL pages of the open PDF in a clean responsive grid (2, 3, or 4 columns).
  * - Displays the real PDF source page number directly under every thumbnail.
- * - Uses lazy IntersectionObserver rendering (via PdfPageThumbnailBg) + content-visibility
- *   so 100+ page documents remain fast, lightweight, and silky smooth.
+ * - Uses continuous IntersectionObserver rendering (via PdfPageThumbnailBg) + content-visibility
+ *   so 600+ page documents remain fast, lightweight, and immediately free offscreen RAM.
  * - Clicking any thumbnail immediately jumps to that page.
  */
-export function PdfThumbnailsGridDrawer({
+export const PdfThumbnailsGridDrawer = React.memo(function PdfThumbnailsGridDrawer({
   open,
   pages,
   activePageId,
@@ -65,6 +170,14 @@ export function PdfThumbnailsGridDrawer({
   const [pageQuery, setPageQuery] = useState("");
   const activeCardRef = useRef<HTMLButtonElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const handleSelectPage = React.useCallback(
+    (pageId: string) => {
+      onJumpToPage(pageId);
+      onClose();
+    },
+    [onJumpToPage, onClose]
+  );
 
   const pdfPages = useMemo(() => {
     const onlyPdf = pages.filter(isPdfPage);
@@ -312,110 +425,23 @@ export function PdfThumbnailsGridDrawer({
             </div>
           ) : (
             <div className={`grid ${gridClass} gap-3`}>
-              {filteredPages.map((page) => {
-                const isActive = page.id === activePageId;
-                const pageIsPdf = isPdfPage(page);
-                const realPdfPageNum = page.pdfSourcePageNumber ?? page.pageNumber;
-                const thumbDims = {
-                  width:
-                    page.width ||
-                    getPageDimensions(page.orientation ?? "portrait").width,
-                  height:
-                    page.height ||
-                    getPageDimensions(page.orientation ?? "portrait").height,
-                };
-                const thumbStrokes =
-                  optimisticStrokes[page.id] ?? strokesByPage[page.id] ?? [];
-                const isPortrait = thumbDims.height >= thumbDims.width;
-
-                return (
-                  <button
-                    key={page.id}
-                    ref={isActive ? activeCardRef : undefined}
-                    type="button"
-                    data-testid={`pdf-thumbnail-item-${realPdfPageNum}`}
-                    aria-current={isActive ? "page" : undefined}
-                    onClick={() => {
-                      onJumpToPage(page.id);
-                      onClose();
-                    }}
-                    style={{
-                      contentVisibility: "auto",
-                      containIntrinsicSize: "190px",
-                    }}
-                    className={`group flex flex-col items-center gap-1.5 rounded-2xl p-2 border text-center cursor-pointer transition-all active:scale-[0.98] ${
-                      isActive
-                        ? "border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/45 shadow-lg"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-input)]/70 hover:border-amber-400/60 hover:bg-amber-500/5"
-                    }`}
-                  >
-                    {/* Thumbnail Preview Frame */}
-                    <div className="w-full relative rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-white shadow-sm">
-                      <div
-                        className={`w-full relative ${
-                          isPortrait ? "aspect-[3/4]" : "aspect-[4/3]"
-                        }`}
-                      >
-                        {pageIsPdf ? (
-                          <div className="w-full h-full relative bg-white overflow-hidden">
-                            <PdfPageThumbnailBg page={page} />
-                            <PageStrokeThumbnail
-                              strokes={thumbStrokes}
-                              logicalWidth={thumbDims.width}
-                              logicalHeight={thumbDims.height}
-                              isDarkPaper={false}
-                            />
-                          </div>
-                        ) : (
-                          <PaperTemplateSurface
-                            templateId={page.templateId}
-                            backgroundColor={page.backgroundColor}
-                            spacingMm={page.paperSpacingMm}
-                            lineOpacity={page.paperLineOpacity}
-                            mini
-                            className="w-full h-full"
-                          >
-                            <PageStrokeThumbnail
-                              strokes={thumbStrokes}
-                              logicalWidth={thumbDims.width}
-                              logicalHeight={thumbDims.height}
-                              isDarkPaper={isDarkPaperColor(page.backgroundColor)}
-                            />
-                          </PaperTemplateSurface>
-                        )}
-                      </div>
-
-                      {!pageIsPdf && (
-                        <span className="absolute top-1 start-1 z-10 px-1.5 py-0.5 rounded-full text-[8px] font-black bg-violet-600/90 text-white shadow">
-                          جانبية
-                        </span>
-                      )}
-
-                      {page.isBookmarked && (
-                        <span className="absolute top-1 end-1 z-10 w-4 h-4 rounded-full bg-amber-500 text-white flex items-center justify-center shadow">
-                          <Bookmark className="w-2.5 h-2.5 fill-white" />
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Real PDF Page Number Directly Below Thumbnail */}
-                    <div
-                      data-testid={`pdf-thumbnail-label-${realPdfPageNum}`}
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-black tabular-nums leading-tight ${
-                        isActive
-                          ? "bg-amber-500 text-slate-950 shadow-sm"
-                          : "text-[var(--text-primary)] group-hover:text-amber-500"
-                      }`}
-                    >
-                      {pageIsPdf ? realPdfPageNum : `ص ${page.pageNumber}`}
-                    </div>
-                  </button>
-                );
-              })}
+              {filteredPages.map((page) => (
+                <PdfThumbnailCard
+                  key={page.id}
+                  page={page}
+                  isActive={page.id === activePageId}
+                  thumbStrokes={
+                    optimisticStrokes[page.id] ?? strokesByPage[page.id] ?? EMPTY_STROKES
+                  }
+                  scrollRootRef={scrollRef}
+                  activeCardRef={activeCardRef}
+                  onSelect={handleSelectPage}
+                />
+              ))}
             </div>
           )}
         </div>
       </aside>
     </div>
   );
-}
+});

@@ -101,7 +101,7 @@ export function SmartSearchBar() {
   const showDropdown = focused && searchQuery.trim().length > 0;
 
   return (
-    <div ref={containerRef} className="relative flex-1 max-w-lg">
+    <div ref={containerRef} className="relative flex-1 min-w-0 max-w-lg">
       <div className="relative">
         <Search className="w-4 h-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
         <input

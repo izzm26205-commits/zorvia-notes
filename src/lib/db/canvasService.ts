@@ -13,7 +13,7 @@ const storageSyncScheduler = createIdleScheduler(
   () => {
     syncStorageUsedBytes().catch(() => {});
   },
-  { debounceMs: 900, idleTimeoutMs: 2500 }
+  { debounceMs: 3500, idleTimeoutMs: 4000 }
 );
 
 function scheduleStorageSync() {

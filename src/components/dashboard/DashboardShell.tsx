@@ -774,7 +774,7 @@ export function DashboardShell() {
   }
 
   return (
-    <div className="zorvia-aura-bg min-h-screen w-full flex relative z-10">
+    <div className="zorvia-aura-bg min-h-screen w-full max-w-[100vw] overflow-x-hidden flex relative z-10">
       {/* Desktop / Tablet Landscape Sidebar */}
       <aside className="hidden lg:block w-64 xl:w-72 shrink-0 zorvia-glass-sidebar border-e sticky top-0 h-screen">
         {sidebarContent}
@@ -794,10 +794,12 @@ export function DashboardShell() {
       )}
 
       {/* Main Content Shell */}
-      <div className="flex-1 min-w-0 flex flex-col min-h-screen">
-        {/* Top Bar with Brand Logo, Instant Smart Search, Cloud Sync, Notifications, Owner Panel & Profile */}
-        <header className="sticky top-0 z-30 px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3 backdrop-blur-xl bg-[var(--bg-canvas)]/82 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 sm:gap-3">
-          <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
+      <div className="flex-1 min-w-0 max-w-full flex flex-col min-h-screen">
+        {/* Top Bar with Brand Logo, Instant Smart Search, Cloud Sync, Plans, Owner Panel, Notifications, Language/Theme & Profile */}
+        <header
+          className="sticky top-0 z-30 w-full max-w-[100vw] ps-[max(0.75rem,env(safe-area-inset-left))] pe-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 sm:px-6 lg:px-8 sm:py-3 backdrop-blur-xl bg-[var(--bg-canvas)]/82 border-b border-[var(--border-subtle)] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3"
+        >
+          <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
@@ -820,7 +822,7 @@ export function DashboardShell() {
             <SmartSearchBar />
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 w-full sm:w-auto max-w-full shrink-0">
             {/* Google Drive Cloud Sync Button */}
             <button
               type="button"
@@ -843,10 +845,10 @@ export function DashboardShell() {
                     : "Google Drive synced"
                   : t.dashboard.driveBanner.linkNow
               }
-              className={`h-9 rounded-full border flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer shrink-0 ${
+              className={`h-8 sm:h-9 rounded-full border flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
                 userProfile?.googleDriveLinked
-                  ? "w-9 sm:w-auto sm:px-3 bg-emerald-500/12 border-emerald-500/35 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20"
-                  : "w-9 sm:w-auto sm:px-3 bg-violet-500/12 border-violet-500/35 text-violet-700 dark:text-violet-300 hover:bg-violet-500/22"
+                  ? "w-8 sm:w-auto sm:px-3 bg-emerald-500/12 border-emerald-500/35 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20"
+                  : "w-8 sm:w-auto sm:px-3 bg-violet-500/12 border-violet-500/35 text-violet-700 dark:text-violet-300 hover:bg-violet-500/22"
               }`}
             >
               {userProfile?.googleDriveLinked ? (
@@ -865,6 +867,18 @@ export function DashboardShell() {
               </span>
             </button>
 
+            {/* Quick Plans Button (always accessible inside 100vw on mobile) */}
+            <button
+              type="button"
+              onClick={() => setPlansOpen(true)}
+              title={locale === "ar" ? "الباقات والاشتراك" : "Plans & Storage"}
+              aria-label={locale === "ar" ? "الباقات والاشتراك" : "Plans & Storage"}
+              className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1 hover:bg-amber-500/25 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Crown className="w-3.5 h-3.5 shrink-0" />
+              <span>{locale === "ar" ? "الباقات" : "Plans"}</span>
+            </button>
+
             {/* Exclusive Owner Control Panel Button (verified owner only) */}
             {isOwner && (
               <button
@@ -872,30 +886,30 @@ export function DashboardShell() {
                 onClick={() => setOwnerOpen(true)}
                 title={locale === "ar" ? "لوحة تحكم المالك" : "Owner Control Panel"}
                 aria-label={locale === "ar" ? "لوحة تحكم المالك" : "Owner Control Panel"}
-                className="h-9 w-9 sm:w-auto sm:px-3 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 text-black text-xs font-black flex items-center justify-center gap-1.5 shadow-md hover:brightness-110 cursor-pointer shrink-0"
+                className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 text-black text-[11px] font-black flex items-center justify-center gap-1 shadow-md hover:brightness-110 cursor-pointer shrink-0 whitespace-nowrap"
               >
-                <Crown className="w-4 h-4 shrink-0" />
-                <span className="hidden xl:inline">
+                <Crown className="w-3.5 h-3.5 shrink-0" />
+                <span>
                   {locale === "ar" ? "لوحة المالك" : "Owner"}
                 </span>
               </button>
             )}
 
             {/* Notification Bell */}
-            <div className="relative">
+            <div className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => setNotifOpen((v) => !v)}
                 aria-label="Notifications"
                 title={t.dashboard.notifications.title}
-                className="zorvia-glass w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-primary)] relative cursor-pointer hover:border-violet-400/50"
+                className="zorvia-glass w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-[var(--text-primary)] relative cursor-pointer hover:border-violet-400/50"
               >
                 <Bell className="w-4 h-4" />
-                <span className="w-2 h-2 rounded-full bg-rose-500 absolute top-1.5 end-2" />
+                <span className="w-2 h-2 rounded-full bg-rose-500 absolute top-1.5 end-1.5" />
               </button>
 
               {notifOpen && (
-                <div className="zorvia-dropdown absolute end-0 mt-2 w-72 sm:w-80 rounded-2xl p-4 z-40 space-y-3">
+                <div className="zorvia-dropdown absolute end-0 mt-2 w-[min(90vw,20rem)] rounded-2xl p-4 z-40 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-[var(--text-primary)]">
                       {t.dashboard.notifications.title}
@@ -952,9 +966,8 @@ export function DashboardShell() {
               )}
             </div>
 
-            <div className="hidden sm:flex">
-              <ThemeAndLangControls compact />
-            </div>
+            {/* Always-visible Language & Theme controls across mobile & desktop */}
+            <ThemeAndLangControls compact />
 
             {/* Profile / Settings Button */}
             <button
@@ -962,7 +975,7 @@ export function DashboardShell() {
               onClick={() => setActiveSection("settings")}
               title={t.dashboard.nav.settings}
               aria-label={t.dashboard.nav.settings}
-              className={`w-9 h-9 rounded-full border flex items-center justify-center overflow-hidden shrink-0 cursor-pointer transition-all ${
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center overflow-hidden shrink-0 cursor-pointer transition-all ${
                 activeSection === "settings"
                   ? "border-violet-400 ring-2 ring-violet-500/40"
                   : "border-[var(--border-glass)] bg-gradient-to-br from-violet-500/25 to-indigo-600/25 hover:border-violet-400/60"
@@ -1276,7 +1289,7 @@ export function DashboardShell() {
                       <button
                         type="button"
                         onClick={() => setOwnerOpen(true)}
-                        className="h-8 px-3 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 text-black text-[11px] font-black flex items-center gap-1.5 shadow-sm hover:brightness-110 cursor-pointer"
+                        className="h-8 px-3 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 text-black text-[11px] font-black flex items-center gap-1.5 shadow-sm hover:brightness-110 cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         <Crown className="w-3.5 h-3.5" />
                         <span>
@@ -1284,10 +1297,6 @@ export function DashboardShell() {
                         </span>
                       </button>
                     )}
-
-                    <div className="sm:hidden ms-auto">
-                      <ThemeAndLangControls compact />
-                    </div>
                   </div>
                 </section>
               )}

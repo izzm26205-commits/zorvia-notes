@@ -19,15 +19,15 @@ export function ThemeAndLangControls({
   const { locale, toggleLocale } = useTranslation();
 
   return (
-    <div className={`flex items-center gap-2 ${className}`}>
+    <div className={`flex items-center gap-1.5 sm:gap-2 shrink-0 max-w-full ${className}`}>
       {/* Bilingual RTL/LTR Switcher */}
       <button
         type="button"
         onClick={toggleLocale}
         aria-label="Switch language"
-        className="zorvia-glass h-9 px-3 rounded-full flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-violet-400/60 transition-all cursor-pointer"
+        className="zorvia-glass h-8 sm:h-9 px-2.5 sm:px-3 rounded-full flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[var(--text-primary)] hover:border-violet-400/60 transition-all cursor-pointer shrink-0 whitespace-nowrap"
       >
-        <Languages className="w-3.5 h-3.5 text-violet-400" />
+        <Languages className="w-3.5 h-3.5 text-violet-400 shrink-0" />
         <span>{locale === "en" ? "العربية" : "EN"}</span>
       </button>
 
@@ -35,7 +35,7 @@ export function ThemeAndLangControls({
       <div
         role="group"
         aria-label="Theme switcher"
-        className="zorvia-glass h-9 p-1 rounded-full flex items-center gap-1"
+        className="zorvia-glass h-8 sm:h-9 p-0.5 sm:p-1 rounded-full flex items-center gap-0.5 sm:gap-1 shrink-0"
       >
         <button
           type="button"

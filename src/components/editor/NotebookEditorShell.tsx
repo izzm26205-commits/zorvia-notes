@@ -176,7 +176,7 @@ interface NotebookEditorShellProps {
 
 const MAX_UNDO_STEPS = 50;
 const AUTO_APPEND_COOLDOWN_MS = 1800;
-const IDB_DEBOUNCE_MS = 800;
+const IDB_DEBOUNCE_MS = 3000;
 const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 6;
@@ -457,6 +457,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   >(new Map());
   const optimisticStrokesRef = useRef<Record<string, StrokeRecord[]>>({});
   const strokesByPageRef = useRef<Record<string, StrokeRecord[]>>({});
+  const undoStacksRef = useRef<Record<string, StrokeRecord[][]>>({});
+  const redoStacksRef = useRef<Record<string, StrokeRecord[][]>>({});
+  const saveStateRef = useRef<"saved" | "saving" | "drawing">("saved");
   const isErasingRef = useRef(false);
   const anyPopoverOpenRef = useRef(false);
   const zoomAnimRafRef = useRef<number | null>(null);
@@ -474,8 +477,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const prevViewportSizeRef = useRef<{ width: number; height: number } | null>(null);
 
   useEffect(() => {
-    optimisticStrokesRef.current = optimisticStrokes;
-  }, [optimisticStrokes]);
+    saveStateRef.current = saveState;
+  }, [saveState]);
 
   useEffect(() => {
     anyPopoverOpenRef.current =
@@ -588,7 +591,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     pdfMarginPopoverOpen,
   ]);
 
-  // Live Dexie query for notebook, pages, and all strokes in this notebook
+  // Live Dexie query for notebook & pages (never scans all strokes of 600+ pages!)
   const data = useLiveQuery(async () => {
     const db = getZorviaDb();
     const ownerId = getCurrentOwnerUserId();
@@ -597,19 +600,44 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       return {
         notebook: null,
         pages: [] as PageRecord[],
-        strokes: [] as StrokeRecord[],
       };
     }
-    const [pages, strokes] = await Promise.all([
-      db.pages.where("notebookId").equals(notebookId).sortBy("pageNumber"),
-      db.strokes.where("notebookId").equals(notebookId).toArray(),
-    ]);
-    strokes.sort((a, b) => a.createdAt - b.createdAt);
-    return { notebook, pages, strokes };
+    const pages = await db.pages.where("notebookId").equals(notebookId).sortBy("pageNumber");
+    return { notebook, pages };
   }, [notebookId]);
 
   const notebook = data?.notebook ?? null;
   const pages = useMemo(() => data?.pages ?? [], [data?.pages]);
+
+  const resolvedQueryPageId = useMemo(() => {
+    if (activePageId && pages.some((p) => p.id === activePageId)) return activePageId;
+    if (requestedPageId && pages.some((p) => p.id === requestedPageId)) return requestedPageId;
+    if (notebook?.lastActivePageId && pages.some((p) => p.id === notebook.lastActivePageId)) {
+      return notebook.lastActivePageId;
+    }
+    return pages[0]?.id ?? null;
+  }, [activePageId, requestedPageId, notebook?.lastActivePageId, pages]);
+
+  const needsAllStrokes =
+    sidebarOpen || overviewOpen || pdfThumbnailsOpen || exportState.active;
+
+  // Query ONLY the active page's strokes while writing (O(page) instead of O(600 pages)!)
+  const activePageDbStrokes = useLiveQuery(async () => {
+    if (!resolvedQueryPageId) return [] as StrokeRecord[];
+    const db = getZorviaDb();
+    const list = await db.strokes.where("pageId").equals(resolvedQueryPageId).toArray();
+    list.sort((a, b) => a.createdAt - b.createdAt);
+    return list;
+  }, [resolvedQueryPageId]);
+
+  // Lazy-load all-notebook strokes ONLY when overview/thumbnails/sidebar/export are open
+  const allDbStrokes = useLiveQuery(async () => {
+    if (!needsAllStrokes) return null;
+    const db = getZorviaDb();
+    const list = await db.strokes.where("notebookId").equals(notebookId).toArray();
+    list.sort((a, b) => a.createdAt - b.createdAt);
+    return list;
+  }, [notebookId, needsAllStrokes]);
 
   // Dynamic ResizeObserver for Infinite Canvas Viewport (attaches reliably once notebook loads)
   const hasNotebook = Boolean(notebook);
@@ -629,17 +657,20 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     return () => ro.disconnect();
   }, [hasNotebook, sidebarOpen, toolbarDockPosition]);
 
-  // Group strokes by pageId
+  // Group strokes by pageId (active page only during drawing; full map when thumbnails/export open)
   const strokesByPage = useMemo(() => {
     const map: Record<string, StrokeRecord[]> = {};
-    const list = data?.strokes ?? [];
-    for (let i = 0; i < list.length; i++) {
-      const s = list[i];
-      if (!map[s.pageId]) map[s.pageId] = [];
-      map[s.pageId].push(s);
+    if (allDbStrokes) {
+      for (let i = 0; i < allDbStrokes.length; i++) {
+        const s = allDbStrokes[i];
+        if (!map[s.pageId]) map[s.pageId] = [];
+        map[s.pageId].push(s);
+      }
+    } else if (resolvedQueryPageId && activePageDbStrokes) {
+      map[resolvedQueryPageId] = activePageDbStrokes;
     }
     return map;
-  }, [data?.strokes]);
+  }, [allDbStrokes, activePageDbStrokes, resolvedQueryPageId]);
 
   useEffect(() => {
     strokesByPageRef.current = strokesByPage;
@@ -1093,19 +1124,29 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   // Push snapshot onto Undo stack for a page
   const pushUndoSnapshot = useCallback(
     (pageId: string, snapshot: StrokeRecord[]) => {
-      setUndoStacks((prev) => ({
-        ...prev,
-        [pageId]: [...(prev[pageId] ?? []), snapshot].slice(-MAX_UNDO_STEPS),
-      }));
-      setRedoStacks((prev) => ({
-        ...prev,
-        [pageId]: [],
-      }));
+      const prevUndo = undoStacksRef.current[pageId] ?? [];
+      const wasUndoEmpty = prevUndo.length === 0;
+      const nextUndo = [...prevUndo, snapshot].slice(-MAX_UNDO_STEPS);
+      undoStacksRef.current = { ...undoStacksRef.current, [pageId]: nextUndo };
+
+      const prevRedo = redoStacksRef.current[pageId] ?? [];
+      const hadRedo = prevRedo.length > 0;
+      if (hadRedo) {
+        redoStacksRef.current = { ...redoStacksRef.current, [pageId]: [] };
+      }
+
+      // Only trigger React state update when undo/redo button enabledness actually flips!
+      if (wasUndoEmpty) {
+        setUndoStacks((prev) => ({ ...prev, [pageId]: nextUndo }));
+      }
+      if (hadRedo) {
+        setRedoStacks((prev) => ({ ...prev, [pageId]: [] }));
+      }
     },
     []
   );
 
-  // Flush queued stroke deltas to IndexedDB immediately (used by 800ms debounce, unmount, and tab hide)
+  // Flush queued stroke deltas to IndexedDB asynchronously (3s debounce, unmount, and tab hide)
   const flushPendingStrokeWrites = useCallback(async () => {
     if (idbFlushTimerRef.current) {
       clearTimeout(idbFlushTimerRef.current);
@@ -1119,6 +1160,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
     if (entries.length === 0) return;
     pendingWritesRef.current.clear();
 
+    // Sync buffered ref strokes into React state once after user stops writing
+    const snapshotOptimistic = { ...optimisticStrokesRef.current };
+    setOptimisticStrokes(snapshotOptimistic);
+
     try {
       await Promise.all(
         entries.map(([pageId, batch]) =>
@@ -1131,7 +1176,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         )
       );
     } finally {
-      if (pendingWritesRef.current.size === 0) {
+      if (pendingWritesRef.current.size === 0 && saveStateRef.current !== "saved") {
+        saveStateRef.current = "saved";
         setSaveState("saved");
       }
     }
@@ -1155,7 +1201,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       idbIdleCancelRef.current = runWhenIdle(() => {
         idbIdleCancelRef.current = null;
         flushPendingStrokeWrites().catch(() => {});
-      }, 1800);
+      }, 2000);
     }, IDB_DEBOUNCE_MS);
   }, [flushPendingStrokeWrites]);
 
@@ -1198,8 +1244,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         ...optimisticStrokesRef.current,
         [pageId]: next,
       };
-      setOptimisticStrokes((map) => ({ ...map, [pageId]: next }));
-      setActivePageId((curr) => (curr === pageId ? curr : pageId));
+      // Zero main-tree React re-render on every pen stroke!
+      // CanvasDrawingLayer already drew the stroke onto its committed layer;
+      // optimisticStrokes React state syncs cleanly during the 3s background idle flush.
 
       let batch = pendingWritesRef.current.get(pageId);
       if (!batch) {
@@ -1213,10 +1260,22 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       batch.deletes.delete(stroke.id);
       batch.upserts.set(stroke.id, stroke);
 
-      setSaveState("saving");
+      if (saveStateRef.current !== "saving") {
+        saveStateRef.current = "saving";
+        setSaveState("saving");
+      }
       scheduleDebouncedStrokeFlush();
     },
     [pushUndoSnapshot, scheduleDebouncedStrokeFlush]
+  );
+
+  // Separate callback for StraightLineDrawingOverlay, which clears itself and relies on React props to paint the committed line
+  const handleOverlayStrokeComplete = useCallback(
+    (pageId: string, stroke: StrokeRecord) => {
+      handleStrokeComplete(pageId, stroke);
+      setOptimisticStrokes({ ...optimisticStrokesRef.current });
+    },
+    [handleStrokeComplete]
   );
 
   const handleStrokesMutated = useCallback(
@@ -1283,7 +1342,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         batch.upserts.set(s.id, s);
       }
 
-      setSaveState("saving");
+      if (saveStateRef.current !== "saving") {
+        saveStateRef.current = "saving";
+        setSaveState("saving");
+      }
       scheduleDebouncedStrokeFlush();
     },
     [notebook, pages, pushUndoSnapshot, scheduleDebouncedStrokeFlush]
@@ -1336,7 +1398,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const handleUndo = useCallback(async () => {
     if (!activePage || !notebook) return;
     const pageId = activePage.id;
-    const undoStack = undoStacks[pageId] ?? [];
+    const undoStack = undoStacksRef.current[pageId] ?? undoStacks[pageId] ?? [];
     if (undoStack.length === 0) return;
 
     // Authoritative full-page replace supersedes any pending debounced delta for this page
@@ -1347,27 +1409,32 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       strokesByPageRef.current[pageId] ??
       [];
     const target = undoStack[undoStack.length - 1];
-    setUndoStacks((prev) => ({ ...prev, [pageId]: undoStack.slice(0, -1) }));
-    setRedoStacks((prev) => ({
-      ...prev,
-      [pageId]: [...(prev[pageId] ?? []), current].slice(-MAX_UNDO_STEPS),
-    }));
+    const nextUndo = undoStack.slice(0, -1);
+    const nextRedo = [...(redoStacksRef.current[pageId] ?? redoStacks[pageId] ?? []), current].slice(
+      -MAX_UNDO_STEPS
+    );
+    undoStacksRef.current = { ...undoStacksRef.current, [pageId]: nextUndo };
+    redoStacksRef.current = { ...redoStacksRef.current, [pageId]: nextRedo };
+    setUndoStacks((prev) => ({ ...prev, [pageId]: nextUndo }));
+    setRedoStacks((prev) => ({ ...prev, [pageId]: nextRedo }));
 
     optimisticStrokesRef.current = {
       ...optimisticStrokesRef.current,
       [pageId]: target,
     };
     setOptimisticStrokes((map) => ({ ...map, [pageId]: target }));
+    saveStateRef.current = "saving";
     setSaveState("saving");
     await replacePageStrokes(pageId, notebook.id, target);
+    saveStateRef.current = "saved";
     setSaveState("saved");
     // silent undo
-  }, [activePage, notebook, undoStacks, showToast, t.editor.canvas.undoDone]);
+  }, [activePage, notebook, undoStacks, redoStacks]);
 
   const handleRedo = useCallback(async () => {
     if (!activePage || !notebook) return;
     const pageId = activePage.id;
-    const redoStack = redoStacks[pageId] ?? [];
+    const redoStack = redoStacksRef.current[pageId] ?? redoStacks[pageId] ?? [];
     if (redoStack.length === 0) return;
 
     pendingWritesRef.current.delete(pageId);
@@ -1377,22 +1444,27 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       strokesByPageRef.current[pageId] ??
       [];
     const target = redoStack[redoStack.length - 1];
-    setRedoStacks((prev) => ({ ...prev, [pageId]: redoStack.slice(0, -1) }));
-    setUndoStacks((prev) => ({
-      ...prev,
-      [pageId]: [...(prev[pageId] ?? []), current].slice(-MAX_UNDO_STEPS),
-    }));
+    const nextRedo = redoStack.slice(0, -1);
+    const nextUndo = [...(undoStacksRef.current[pageId] ?? undoStacks[pageId] ?? []), current].slice(
+      -MAX_UNDO_STEPS
+    );
+    redoStacksRef.current = { ...redoStacksRef.current, [pageId]: nextRedo };
+    undoStacksRef.current = { ...undoStacksRef.current, [pageId]: nextUndo };
+    setRedoStacks((prev) => ({ ...prev, [pageId]: nextRedo }));
+    setUndoStacks((prev) => ({ ...prev, [pageId]: nextUndo }));
 
     optimisticStrokesRef.current = {
       ...optimisticStrokesRef.current,
       [pageId]: target,
     };
     setOptimisticStrokes((map) => ({ ...map, [pageId]: target }));
+    saveStateRef.current = "saving";
     setSaveState("saving");
     await replacePageStrokes(pageId, notebook.id, target);
+    saveStateRef.current = "saved";
     setSaveState("saved");
     // silent redo
-  }, [activePage, notebook, redoStacks, showToast, t.editor.canvas.redoDone]);
+  }, [activePage, notebook, undoStacks, redoStacks]);
 
   const handleClearPageInk = useCallback(async () => {
     if (!activePage || !notebook) return;
@@ -1409,8 +1481,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
       [pageId]: [],
     };
     setOptimisticStrokes((map) => ({ ...map, [pageId]: [] }));
+    saveStateRef.current = "saving";
     setSaveState("saving");
     await clearPageStrokes(pageId, notebook.id);
+    saveStateRef.current = "saved";
     setSaveState("saved");
     setOpenPopover("none");
     showToast(t.editor.canvas.pageCleared);
@@ -1740,6 +1814,29 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   const handleFocusPage = useCallback((id: string) => {
     setActivePageId((curr) => (curr === id ? curr : id));
   }, []);
+
+  const handleOpenPdfImport = useCallback(() => {
+    setPdfModalOpen(true);
+  }, []);
+
+  const resolvePageOnlyCoordSpace = useCallback((): StrokeCoordSpace => "page", []);
+  const resolveWorkspaceOnlyCoordSpace = useCallback((): StrokeCoordSpace => "workspace", []);
+  const activePageW = activePage?.width ?? 794;
+  const activePageH = activePage?.height ?? 1123;
+  const resolveSurroundCoordSpace = useCallback(
+    (pt: StrokePoint): StrokeCoordSpace =>
+      isPointOnPdfPage(pt.x, pt.y, activePageW, activePageH) ? "page" : "workspace",
+    [activePageW, activePageH]
+  );
+
+  // Sync any buffered freehand strokes into React state before rendering thumbnails/overview
+  useEffect(() => {
+    if (!pdfThumbnailsOpen && !overviewOpen && !sidebarOpen) return;
+    if (pendingWritesRef.current.size === 0) return;
+    queueMicrotask(() => {
+      setOptimisticStrokes({ ...optimisticStrokesRef.current });
+    });
+  }, [pdfThumbnailsOpen, overviewOpen, sidebarOpen]);
 
   const toggleFloatingPaperSettings = useCallback(() => {
     setFloatingPaperSettingsEnabled((prev) => {
@@ -3860,9 +3957,9 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
   return (
     <div className="zorvia-aura-bg h-screen flex flex-col relative z-10 overflow-hidden">
       {/* Slim Samsung-Notes-Grade Top Header Shell (h-11 = 44px, ~21% sleeker) */}
-      <header className="shrink-0 z-[63] h-11 px-2 sm:px-3 zorvia-glass-sidebar border-b border-[var(--border-subtle)] flex items-center justify-between gap-1.5">
+      <header className="shrink-0 z-[63] w-full max-w-[100vw] min-h-11 pt-[env(safe-area-inset-top)] ps-[max(0.5rem,env(safe-area-inset-left))] pe-[max(0.5rem,env(safe-area-inset-right))] sm:px-3 zorvia-glass-sidebar border-b border-[var(--border-subtle)] flex items-center justify-between gap-1.5">
         {/* Start: Back + Sidebar Toggle + Cover + Title */}
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 shrink">
           <Link
             href="/"
             className="h-9 min-h-[36px] px-2 sm:px-2.5 rounded-full zorvia-glass flex items-center gap-1 text-xs font-semibold text-[var(--text-primary)] hover:border-violet-400/60 shrink-0"
@@ -3987,7 +4084,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
         )}
 
         {/* End: Palm Erase Toggle + Popover + Canvas Lock Toggle + Actions + Theme/Lang */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 min-w-0 shrink">
+          <div className="flex items-center gap-1 min-w-0 overflow-x-auto [scrollbar-width:none] py-0.5">
           {/* Simultaneous Palm/Hand Eraser Toggle + Quick Threshold Popover Trigger */}
           <div className="inline-flex items-center rounded-full shrink-0 overflow-hidden">
             <button
@@ -4161,12 +4259,14 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             )}
           </button>
 
-          {/* Add Page dropdown */}
-          <div className="relative" ref={addMenuRef}>
+          </div>
+
+          {/* Add Page dropdown (kept outside overflow-x-auto so dropdown popover is never clipped!) */}
+          <div className="relative shrink-0" ref={addMenuRef}>
             <button
               type="button"
               onClick={() => setAddMenuOpen((v) => !v)}
-              className="zorvia-btn-primary h-9 min-h-[36px] px-2.5 rounded-full text-xs font-bold flex items-center gap-1 cursor-pointer"
+              className="zorvia-btn-primary h-9 min-h-[36px] px-2.5 rounded-full text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Plus className="w-[18px] h-[18px]" />
               <span className="hidden sm:inline">{t.editor.addPage}</span>
@@ -4196,7 +4296,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
             )}
           </div>
 
-          <div className="hidden xl:flex">
+          <div className="hidden xl:flex shrink-0">
             <ThemeAndLangControls compact />
           </div>
         </div>
@@ -4333,7 +4433,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   marginConfig={activePdfMarginConfig}
                   workspaceMode="pdf-only"
                   onPageDimensionsDetected={handlePageDimensionsDetected}
-                  onOpenPdfImport={() => setPdfModalOpen(true)}
+                  onOpenPdfImport={handleOpenPdfImport}
                 />
 
                 {/* Stamps, text boxes & legacy text pinned to PDF page coords */}
@@ -4411,7 +4511,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   logicalWidth={activePage.width}
                   logicalHeight={activePage.height}
                   unbounded={false}
-                  resolveStrokeCoordSpace={() => "page"}
+                  resolveStrokeCoordSpace={resolvePageOnlyCoordSpace}
                   workspacePageNumber={activePage.pageNumber}
                   panX={pan.x}
                   panY={pan.y}
@@ -4464,10 +4564,10 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   angleSnap={straightLineAngleSnap}
                   canvasLocked={canvasLocked}
                   spacePressed={spacePressed}
-                  resolveStrokeCoordSpace={() => "page"}
+                  resolveStrokeCoordSpace={resolvePageOnlyCoordSpace}
                   workspacePageNumber={activePage.pageNumber}
                   onStrokeStart={dismissAllPopovers}
-                  onStrokeComplete={handleStrokeComplete}
+                  onStrokeComplete={handleOverlayStrokeComplete}
                 />
 
                 {/* Subtle floating pane badge */}
@@ -4525,7 +4625,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   logicalWidth={Math.max(1024, activePage.width)}
                   logicalHeight={Math.max(768, activePage.height)}
                   unbounded={true}
-                  resolveStrokeCoordSpace={() => "workspace"}
+                  resolveStrokeCoordSpace={resolveWorkspaceOnlyCoordSpace}
                   workspacePageNumber={activePage.pageNumber}
                   panX={splitPan.x}
                   panY={splitPan.y}
@@ -4607,7 +4707,7 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                     marginConfig={activePdfMarginConfig}
                     workspaceMode={activePdfWorkspaceMode}
                     onPageDimensionsDetected={handlePageDimensionsDetected}
-                    onOpenPdfImport={() => setPdfModalOpen(true)}
+                    onOpenPdfImport={handleOpenPdfImport}
                   />
                 ) : (
                   <PaperBackgroundLayer
@@ -4821,11 +4921,8 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   resolveStrokeCoordSpace={
                     activePageIsPdf
                       ? activePdfWorkspaceMode === "surround"
-                        ? (pt: StrokePoint) =>
-                            isPointOnPdfPage(pt.x, pt.y, activePage.width, activePage.height)
-                              ? "page"
-                              : "workspace"
-                        : () => "page"
+                        ? resolveSurroundCoordSpace
+                        : resolvePageOnlyCoordSpace
                       : undefined
                   }
                   workspacePageNumber={activePageIsPdf ? activePage.pageNumber : undefined}
@@ -4891,16 +4988,13 @@ export function NotebookEditorShell({ notebookId }: NotebookEditorShellProps) {
                   resolveStrokeCoordSpace={
                     activePageIsPdf
                       ? activePdfWorkspaceMode === "surround"
-                        ? (pt: StrokePoint) =>
-                            isPointOnPdfPage(pt.x, pt.y, activePage.width, activePage.height)
-                              ? "page"
-                              : "workspace"
-                        : () => "page"
+                        ? resolveSurroundCoordSpace
+                        : resolvePageOnlyCoordSpace
                       : undefined
                   }
                   workspacePageNumber={activePageIsPdf ? activePage.pageNumber : undefined}
                   onStrokeStart={dismissAllPopovers}
-                  onStrokeComplete={handleStrokeComplete}
+                  onStrokeComplete={handleOverlayStrokeComplete}
                 />
                 </>
               )}
